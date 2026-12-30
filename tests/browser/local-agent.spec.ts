@@ -134,6 +134,8 @@ test('Codex async form stays accessible while tools stream, with explicit answer
   const { panel, calls, composer } = await workingSession(page);
   const section = panel.getByRole('region', { name: 'Agent 向你提问' });
   await expect(section).toBeVisible();
+  await expect(panel.locator('.local-agent-process > summary')).toContainText('1 次工具调用');
+  await expect(panel.getByText('正在读取素材信息')).toHaveCount(0);
   await expect(panel.getByText(questionTitle, { exact: true })).toHaveCount(1);
   await expect(section.getByRole('button', { name: '提交回答' })).toBeDisabled();
   await composer.fill('保留的补充说明');
@@ -146,6 +148,72 @@ test('Codex async form stays accessible while tools stream, with explicit answer
   }]);
   expect(calls.some((item) => ['cancel', 'prompt', 'permission'].includes(item.method))).toBe(false);
   await expect(composer).toHaveValue('保留的补充说明');
+});
+
+test('a long local turn collapses tool output, thoughts and plans without hiding failures or final results', async ({ page }) => {
+  const { panel } = await open(page, { permissions: false, siteTools: true });
+  const steps = Array.from({ length: 45 }, (_, index) => ({
+    type: 'tool', id: 'tool-' + index, kind: 'execute', title: '运行脚本 ' + index,
+    command: 'node render.cjs --shot ' + index, text: '日志第 ' + index + ' 行',
+    status: index === 4 ? 'failed' : 'completed',
+  }));
+  await page.route('**/api/local-agent/bridges/pc-1/call', (route) => {
+    const { method } = JSON.parse(route.request().postDataJSON().payload);
+    if (method !== 'open') return route.fallback();
+    return route.fulfill({ json: { result: {
+      agent: 'claude', sessionId: 's1', seq: 56, cwd: 'D:\\film', running: false, siteTools: true, images: true,
+      title: '桌面上的分镜讨论', items: [
+        { id: 'u', type: 'user', text: '请整理分镜和字幕。' },
+        { id: 'plan', type: 'plan', entries: [{ text: '检查字幕', status: 'completed' }] },
+        ...steps.slice(0, 20),
+        { id: 'thought', type: 'thought', text: '准备下一步' },
+        { id: 'err', type: 'error', text: '第 5 段字幕文件缺失' },
+        ...steps.slice(20),
+        { id: 'out', type: 'assistant', text: '已整理全部分镜，缺失的字幕已标注。' },
+      ],
+    } } });
+  });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const process = panel.locator('.local-agent-process');
+  const summary = process.locator(':scope > summary');
+  await expect(process).toHaveCount(1);
+  await expect(summary).toContainText('45 次工具调用');
+  await expect(summary).toContainText('1 次失败');
+  await expect(panel.getByRole('alert')).toContainText('第 5 段字幕文件缺失');
+  await expect(panel.getByText('已整理全部分镜，缺失的字幕已标注。')).toBeVisible();
+  await expect(process.locator('.local-agent-tool, .agent-reasoning, .local-agent-plan')).toHaveCount(0);
+  await summary.click();
+  await expect(process.locator('.local-agent-tool')).toHaveCount(45);
+  await expect(process.locator('.local-agent-tool.is-failed')).toHaveCount(1);
+  await expect(process.getByText('思考过程')).toBeVisible();
+  await expect(process.getByText('检查字幕')).toBeVisible();
+  await process.getByText('运行脚本 0', { exact: true }).click();
+  await expect(process.getByText('日志第 0 行', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: '同步本机最新内容' }).click();
+  await expect(process).toHaveAttribute('open', '');
+  await summary.click();
+  await expect(process.locator('.local-agent-tool')).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 740 });
+  await expect(summary).toBeInViewport();
+  await expect(panel.getByText('已整理全部分镜，缺失的字幕已标注。')).toBeInViewport();
+});
+
+test('an expanded process stays open across live tool updates and the end of the turn', async ({ page }) => {
+  const { panel, snapshot } = await workingSession(page, { ask: false });
+  const process = panel.locator('.local-agent-process');
+  const summary = process.locator(':scope > summary');
+  await expect(summary).toContainText('正在处理');
+  await expect(panel.locator('.local-agent .agent-typing')).toHaveCount(0);
+  await summary.click();
+  await expect(process.getByText('正在读取素材信息')).toBeVisible();
+  snapshot.items.push({ id: 'second', type: 'tool', title: '整理输出', kind: 'other', status: 'completed' });
+  snapshot.running = false;
+  snapshot.stopReason = 'end_turn';
+  snapshot.seq++;
+  await expect(summary).toContainText('2 次工具调用', { timeout: 10000 });
+  await expect(summary).toContainText('处理过程');
+  await expect(process.getByText('整理输出')).toBeVisible();
+  await expect(process.locator('.spin')).toHaveCount(0);
 });
 
 test('a narrow panel keeps the answer, stop and steer controls reachable and accepts a custom response', async ({ page }) => {
@@ -316,6 +384,7 @@ test('local outputs render inline and open through signed file IDs with a sandbo
   });
   await panel.getByText('桌面上的分镜讨论').click();
   const image = panel.getByRole('img', { name: '预览', exact: true });
+  await expect(panel.getByText('Editing files', { exact: true })).toHaveCount(0);
   await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   expect(requested).toEqual(['pic', 'pic']);
   await expect(panel.locator('.agent-markdown img')).toHaveCount(1);

@@ -1,11 +1,62 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applySessionUpdate, browserKey, connectCommand, createBrowserKey, detectPlatform, diffLines, folderName, saveBrowserKey, terminalCommand, windowsAssistant,
+  applySessionUpdate, browserKey, connectCommand, conversationRows, createBrowserKey, detectPlatform, diffLines, folderName, saveBrowserKey, terminalCommand, windowsAssistant,
 } from './localAgent.js';
 
 const conversation = { agent: 'claude', sessionId: 's', seq: 4, running: false, items: [{ id: 'a', type: 'assistant', text: '你' }] };
 const update = (seq, ops, changes = {}) => ({ agent: 'claude', sessionId: 's', seq, ops, ...changes });
+
+test('one expandable process per turn leaves messages, decisions, errors and edits in the main feed', () => {
+  const items = [
+    { id: 'first', type: 'user' },
+    { id: 'read', type: 'tool', status: 'completed' },
+    { id: 'thought', type: 'thought' },
+    { id: 'plan', type: 'plan' },
+    { id: 'progress', type: 'assistant' },
+    { id: 'approval', type: 'permission', state: 'pending' },
+    { id: 'interject', type: 'user', steered: true },
+    { id: 'failed', type: 'tool', status: 'failed' },
+    { id: 'err', type: 'error' },
+    { id: 'edit', type: 'tool', kind: 'edit', status: 'completed', paths: ['story.js'] },
+    { id: 'result', type: 'assistant', files: [{ name: 'demo.mp4' }] },
+    { id: 'next', type: 'user' },
+    { id: 'last', type: 'tool', status: 'in_progress' },
+    { id: 'copy', type: 'assistant' },
+    { id: 'form', type: 'question', state: 'pending' },
+  ];
+  const original = structuredClone(items);
+  const rows = conversationRows(items, true, new Set(['copy']));
+  assert.deepEqual(rows.map((row) => row.type), [
+    'user', 'process', 'assistant', 'permission', 'user', 'error', 'assistant', 'changes', 'user', 'process',
+  ]);
+  assert.deepEqual(rows[1].steps.map((step) => step.id), ['read', 'thought', 'plan', 'failed', 'edit']);
+  assert.equal(rows[1].tools, 3);
+  assert.equal(rows[1].failed, 1);
+  assert.ok(!rows[1].active);
+  assert.equal(rows.at(-1).active, true);
+  assert.equal(rows[6].files[0].name, 'demo.mp4');
+  assert.equal(rows[7].changes[0].path, 'story.js');
+  assert.deepEqual(items, original);
+});
+
+test('streaming updates keep the process row stable, including a turn ending in an edit', () => {
+  const initial = { ...conversation, items: [{ type: 'thought', id: 't', text: '分析' }] };
+  const step = { type: 'tool', id: 'e', kind: 'edit', status: 'in_progress' };
+  const during = applySessionUpdate(initial, update(5, [{ op: 'item', item: step }]));
+  const after = applySessionUpdate(during, update(6, [
+    { op: 'item', item: { ...step, status: 'completed', paths: ['example.md'] } },
+    { op: 'state', state: { running: false } },
+  ]));
+  const active = conversationRows(during.items, during.running);
+  const complete = conversationRows(after.items, after.running);
+  assert.equal(active.length, 1);
+  assert.equal(complete[0].id, active[0].id);
+  assert.equal(complete[0].tools, 1);
+  assert.equal(complete.at(-1).type, 'changes');
+  assert.equal(complete[0].steps.at(-1).status, 'completed');
+  assert.deepEqual(conversationRows([conversation.items[0]], false), conversation.items);
+});
 
 test('live updates extend, replace and append items in order', () => {
   const next = applySessionUpdate(conversation, update(5, [

@@ -1,11 +1,11 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, CircleDashed, FileText, Globe, Images, ListChecks,
+  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, ChevronRight, CircleDashed, FileText, Globe, Images, ListChecks,
   Loader2, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldQuestionMark, Square, SquareTerminal, Trash2, Unplug, Wrench, X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { backendKey } from '../utils/desktopSession';
-import { applySessionUpdate, browserKey, completedEdits, diffLines, folderName, saveBrowserKey, terminalCommand } from '../utils/localAgent';
+import { applySessionUpdate, browserKey, conversationRows, diffLines, folderName, saveBrowserKey, terminalCommand } from '../utils/localAgent';
 import { ConnectGuide, CopyButton, Reconnect } from './LocalAgentConnection';
 import LocalAgentImagePicker, { LibraryThumbnail } from './LocalAgentImagePicker';
 import LocalAgentQuestion from './LocalAgentQuestion';
@@ -140,13 +140,13 @@ function EditSummary({ changes, cwd }) {
   );
 }
 
-function ToolItem({ item }) {
+function ToolItem({ item, active }) {
   const Icon = TOOL_ICONS[item.kind] || Wrench;
-  const running = item.status === 'pending' || item.status === 'in_progress';
+  const running = active && (item.status === 'pending' || item.status === 'in_progress');
   const label = (
     <>
       {running ? <Loader2 className="spin" size={12} /> : item.status === 'failed' ? <AlertTriangle size={12} /> : <Icon size={12} />}
-      <span>{item.title}</span>
+      <span title={item.title}>{item.title}</span>
     </>
   );
   const command = item.command && item.command !== item.title ? item.command : '';
@@ -159,6 +159,26 @@ function ToolItem({ item }) {
       {command ? <pre>{command}</pre> : null}
       {item.diffs?.map((diff, index) => <DiffView diff={diff} key={index} />)}
       {item.text ? <pre>{item.text}</pre> : null}
+    </details>
+  );
+}
+
+function ProcessDetails({ item, working }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="local-agent-process" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>
+        <ChevronRight size={14} aria-hidden="true" />
+        {working && <Loader2 size={13} className="spin" aria-hidden="true" />}
+        {working ? '正在处理' : '处理过程'}
+        {item.tools > 0 && <span>· {item.tools} 次工具调用</span>}
+        {item.failed > 0 && <span className="local-agent-failures"><AlertTriangle size={12} />{item.failed} 次失败</span>}
+      </summary>
+      {expanded && (
+        <div className="local-agent-process-steps">
+          {item.steps.map((step) => <ConversationItem key={step.id} item={step} active={item.active} />)}
+        </div>
+      )}
     </details>
   );
 }
@@ -201,7 +221,7 @@ function memoryValue(value) {
     }).join(' · ') || '未指定';
 }
 
-const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentName, catalog, token, userId, read, fileLinks }) {
+const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentName, catalog, token, userId, read, fileLinks, active }) {
   switch (item.type) {
     case 'user': {
       const { text: raw, data } = splitStudioMemory(item.text);
@@ -242,7 +262,7 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentN
     case 'thought': return (
       <details className="agent-reasoning"><summary><Brain size={12} />思考过程</summary><p>{item.text}</p></details>
     );
-    case 'tool': return <ToolItem item={item} />;
+    case 'tool': return <ToolItem item={item} active={active} />;
     case 'plan': return (
       <section className="local-agent-plan">
         <header>
@@ -252,7 +272,7 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentN
         <ul aria-label="计划">
           {item.entries.map((entry, index) => (
             <li className={`is-${entry.status}`} key={index}>
-              {entry.status === 'completed' ? <Check size={14} /> : entry.status === 'in_progress' ? <Loader2 className="spin" size={14} /> : <CircleDashed size={14} />}
+              {entry.status === 'completed' ? <Check size={14} /> : active && entry.status === 'in_progress' ? <Loader2 className="spin" size={14} /> : <CircleDashed size={14} />}
               {entry.text}
             </li>
           ))}
@@ -261,7 +281,6 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentN
     );
     case 'permission': return <PermissionItem item={item} onAnswer={onAnswer} />;
     case 'question': {
-      if (item.state === 'pending' || item.state === 'followup') return null;
       if (item.state === 'answered') return (
         <div className="agent-message user"><p>{answerText(item, item.answers) || '已确认'}</p></div>
       );
@@ -398,14 +417,16 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
   const typedCommand = /^\/(\S*)$/.exec(input)?.[1];
   const suggestions = typedCommand === undefined ? []
     : commands.filter(({ name }) => name.toLowerCase().startsWith(typedCommand.toLowerCase())).slice(0, 6);
-  const questions = items.filter((item) => item.type === 'question' && ['pending', 'followup'].includes(item.state) && !dismissed.includes(item.id));
-  const legacy = !conversation.forms && textQuestion(items);
-  if (legacy && !dismissed.includes(legacy.id)) questions.push(legacy);
-  const copies = questionCopies(items, questions);
-  const edits = useMemo(() => completedEdits(items, running), [items, running]);
+  const { questions, rows } = useMemo(() => {
+    const questions = items.filter((item) => item.type === 'question' && ['pending', 'followup'].includes(item.state) && !dismissed.includes(item.id));
+    const legacy = !conversation.forms && textQuestion(items);
+    if (legacy && !dismissed.includes(legacy.id)) questions.push(legacy);
+    return { questions, rows: conversationRows(items, running, questionCopies(items, questions)) };
+  }, [items, running, conversation.forms, dismissed]);
   const question = questions.find((item) => item.state === 'pending' && !item.async) || questions[0];
   const waiting = running && !items.some(({ type, state }) => type === 'permission' && state === 'pending')
     && !(question?.state === 'pending' && !question.async);
+  const workingRow = waiting && rows.at(-1)?.type === 'process' ? rows.at(-1) : null;
   const enqueue = Boolean(queue.length || mustQueue(input.trim()));
   const sendLabel = enqueue ? '加入待发送' : running ? '立即插话' : '发送';
 
@@ -422,15 +443,15 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
           </div>
         ) : null}
         <PromptFillContext.Provider value={promptFill}>
-          {items.filter((item) => !copies.has(item.id)).map((item) => (
-            <Fragment key={item.id}>
-              <ConversationItem agentName={agentName} item={item} onAnswer={answer}
-                catalog={library.items} token={token} userId={userId} read={read} fileLinks={conversation.fileLinks} />
-              {edits.has(item.id) && <EditSummary changes={edits.get(item.id)} cwd={conversation.cwd} />}
-            </Fragment>
-          ))}
+          {rows.map((item) => {
+            const key = `${item.type}:${item.id}`;
+            if (item.type === 'process') return <ProcessDetails key={key} item={item} working={item === workingRow} />;
+            if (item.type === 'changes') return <EditSummary key={key} changes={item.changes} cwd={conversation.cwd} />;
+            return <ConversationItem key={key} agentName={agentName} item={item} onAnswer={answer}
+              catalog={library.items} token={token} userId={userId} read={read} fileLinks={conversation.fileLinks} />;
+          })}
         </PromptFillContext.Provider>
-        {waiting ? <span className="agent-typing" role="status" aria-label={`${agentName} 正在处理`}><i /><i /><i /></span> : null}
+        {waiting && !workingRow ? <span className="agent-typing" role="status" aria-label={`${agentName} 正在处理`}><i /><i /><i /></span> : null}
       </div>
       {question && <LocalAgentQuestion key={question.id} item={question} onReply={replyToQuestion} count={questions.length}
         disabled={sending || !online || Boolean(conversation.stale)}

@@ -804,6 +804,58 @@ aside.studio-agent-panel .local-agent-guide .local-agent-primary {
   text-align: center;
 }
 
+.local-agent-process {
+  min-width: 0;
+  margin-block: -.35rem;
+}
+
+.local-agent-process > summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem;
+  min-height: 2rem;
+  padding-inline: .2rem .45rem;
+  border-radius: var(--studio-radius-control);
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  list-style: none;
+}
+
+.local-agent-process > summary::-webkit-details-marker { display: none; }
+.local-agent-process > summary:is(:hover, :focus-visible) {
+  color: var(--studio-ink);
+  background: var(--studio-surface-soft);
+}
+.local-agent-process[open] > summary > svg:first-child { rotate: 90deg; }
+.local-agent-failures {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  color: var(--studio-danger-ink);
+  font-size: var(--studio-text-xs);
+}
+.local-agent-process-steps {
+  display: grid;
+  gap: .8rem;
+  padding: .45rem .35rem .45rem .75rem;
+  margin: .25rem 0 .25rem .6rem;
+  border-left: 2px solid var(--studio-line);
+  max-height: min(40dvh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.local-agent-process-steps > * { min-width: 0; }
+.local-agent-process-steps .local-agent-tool-label span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .local-agent-process > summary { min-height: 2.75rem; }
+}
+
 .local-agent-tool {
   padding: .5rem .7rem;
   border: 1px solid var(--studio-line);

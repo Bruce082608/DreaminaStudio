@@ -213,6 +213,34 @@ export function completedEdits(items, running) {
   return summaries;
 }
 
+// Group the noisy parts of a turn for display only. Keep the original items
+// intact for streaming deltas, edit summaries, question matching and replay.
+export function conversationRows(items, running, hidden = new Set()) {
+  const rows = [];
+  const edits = completedEdits(items, running);
+  let process;
+  for (const item of items) {
+    if (item.type === 'user' && !item.steered) process = null;
+    if (['tool', 'thought', 'plan'].includes(item.type)) {
+      if (!process) {
+        process = { type: 'process', id: item.id, steps: [], tools: 0, failed: 0 };
+        rows.push(process);
+      }
+      process.steps.push(item);
+      if (item.type === 'tool') {
+        process.tools += 1;
+        if (item.status === 'failed') process.failed += 1;
+      }
+    } else if (!hidden.has(item.id) && !(item.type === 'question' && ['pending', 'followup'].includes(item.state))) {
+      rows.push(item);
+    }
+    // A turn may end on a tool with no final assistant text.
+    if (edits.has(item.id)) rows.push({ type: 'changes', id: item.id, changes: edits.get(item.id) });
+  }
+  if (running && process) process.active = true;
+  return rows;
+}
+
 /** Lines of a small before / after view; agents already send only the changed part. */
 export function diffLines({ oldText = '', newText = '' }) {
   const before = oldText ? oldText.split('\n') : [];
