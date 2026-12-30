@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { runViewTransition } from '../utils/motion';
 import { useChat } from '@ai-sdk/react';
@@ -54,7 +54,6 @@ import useUploads from '../hooks/useUploads';
 import { createUploadKey } from '../utils/uploads';
 import { registerNativeBackHandler } from '../utils/nativeBridge';
 import AgentMarkdown from './AgentMarkdown';
-import LocalAgentPane from './LocalAgentPane';
 import StudioAgentActionCard from './StudioAgentActionCard';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
 import { StudioDirectorIcon } from './StudioIcons';
@@ -65,10 +64,12 @@ import useMediaQuery from '../hooks/useMediaQuery';
 import { PromptFillContext } from '../utils/promptFill';
 import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
+import '../styles/local-agent.css';
 import '../styles/studio-agent.css';
 import '../styles/studio-agent-actions.css';
 import '../styles/studio-plan.css';
 
+const LocalAgentPane = lazy(() => import('./LocalAgentPane'));
 const MAX_MESSAGE_CHARS = 4000;
 const CHOICE_FEEDBACK_MS = 240;
 const PAID_MODEL_REQUIREMENT = '由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。';
@@ -1707,6 +1708,8 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   ref,
   auth,
   agentWorkspace,
+  localLibrary,
+  onLocalModeChange,
   open,
   workspaceMode = false,
   assetsOpen,
@@ -1764,6 +1767,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     if (requestedConversation?.id || pendingInspiration || pendingAssets?.length) setSource('director');
   }
   const showingLocal = source === 'local';
+  useEffect(() => { onLocalModeChange?.(showingLocal); }, [onLocalModeChange, showingLocal]);
   const [unavailable, setUnavailable] = useState('');
   const [conversations, setConversations] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1965,7 +1969,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         AI 导演
       </button>
       <button type="button" aria-pressed={showingLocal} onClick={() => chooseSource('local')}
-        title="连接你电脑上的 Claude Code、Codex 或 dsh">
+        title="连接你电脑上的 Claude Code、Codex 或 DeepSeek Harness">
         我的 Agent
       </button>
     </span>
@@ -2027,9 +2031,11 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       {localMounted ? (
         // Kept mounted while the AI 导演 is showing, so a running reply keeps streaming.
         <div className="local-agent" hidden={!showingLocal}>
-          <LocalAgentPane key={userId} active={open && showingLocal} token={authToken} userId={userId} workspace={agentWorkspace}
-            role={auth?.user?.role} onChange={onCreditsChanged}
-            canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
+          <Suspense fallback={<p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在加载我的 Agent…</p>}>
+            <LocalAgentPane key={userId} active={open && showingLocal} token={authToken} userId={userId} workspace={agentWorkspace} library={localLibrary}
+              role={auth?.user?.role} onChange={onCreditsChanged}
+              canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
+          </Suspense>
         </div>
       ) : null}
 

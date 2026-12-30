@@ -16,7 +16,7 @@ function fromBase64Url(text) {
 
 // --- this browser's keys ----------------------------------------------------
 // Each key authorises this browser on one computer. It reaches the computer only
-// inside the connection command the user pastes there, never through the server.
+// inside the code the user pastes into the assistant or terminal, never through the server.
 
 export function createBrowserKey() {
   return toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -41,36 +41,112 @@ export function saveBrowserKey(userId, bridgeId, key, storage = window.localStor
   storage.setItem(backendKey(KEYS_STORAGE_KEY), JSON.stringify(keys));
 }
 
-export async function signCommand(key, method, params) {
-  const payload = JSON.stringify({ method, params, at: Date.now(), nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(12))) });
+async function signPayload(key, payload) {
   const hmac = await crypto.subtle.importKey('raw', fromBase64Url(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const signature = await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(payload));
-  return { payload, signature: toBase64Url(new Uint8Array(signature)) };
+  return toBase64Url(new Uint8Array(signature));
 }
 
-// A separate signature domain prevents a site-tool event from being replayed as a bridge command.
-export async function verifySiteEvent(key, event) {
+export async function signCommand(key, method, params) {
+  const payload = JSON.stringify({ method, params, at: Date.now(), nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(12))) });
+  return { payload, signature: await signPayload(key, payload) };
+}
+
+export async function launchUrl(key, bridgeId) {
+  if (!key || !/^[\w-]{1,64}$/.test(bridgeId)) throw new Error('请先授权这台电脑。');
+  const data = `${bridgeId}/${Date.now()}/${toBase64Url(crypto.getRandomValues(new Uint8Array(12)))}`;
+  const signature = await signPayload(key, 'dreamina-agent-start-v1:' + data);
+  return `dreamina-agent://start/${data}/${signature}`;
+}
+
+// Separate signatures keep bridge commands, site events and file data distinct.
+async function verifyPayload(key, event, domain) {
   if (!key || typeof event.payload !== 'string' || typeof event.signature !== 'string') return null;
   try {
     const hmac = await crypto.subtle.importKey('raw', fromBase64Url(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
     const ok = await crypto.subtle.verify('HMAC', hmac, fromBase64Url(event.signature),
-      new TextEncoder().encode('studio-tool-v1:' + event.payload));
+      new TextEncoder().encode(domain + event.payload));
     if (!ok) return null;
-    const data = JSON.parse(event.payload);
-    return Math.abs(Date.now() - data.at) < 60000 ? data : null;
+    return JSON.parse(event.payload);
   } catch {
     return null;
   }
 }
 
+export async function verifySiteEvent(key, event) {
+  const data = await verifyPayload(key, event, 'studio-tool-v1:');
+  return data && Math.abs(Date.now() - data.at) < 60000 ? data : null;
+}
+
+export async function readAgentFile(key, file, request, signal, onProgress) {
+  const parts = [];
+  let offset = 0;
+  let first;
+  do {
+    signal.throwIfAborted();
+    const reply = await request({ fileId: file.id, offset, version: first?.version });
+    const chunk = await verifyPayload(key, reply, 'studio-file-v1:');
+    signal.throwIfAborted();
+    if (!chunk || chunk.fileId !== file.id || chunk.offset !== offset || chunk.name !== file.name || chunk.mime !== file.mime
+        || !Number.isSafeInteger(chunk.size) || chunk.size < 0 || !chunk.version
+        || (first && (chunk.version !== first.version || chunk.size !== first.size))) {
+      throw new Error('文件校验失败，请同步会话后重试。');
+    }
+    first ??= chunk;
+    if (chunk.size > 512 * 1024 * 1024) throw new Error('文件超过 512 MB，请在本机打开。');
+    const binary = atob(chunk.data);
+    if ((!binary.length && chunk.size > offset) || offset + binary.length > chunk.size) throw new Error('收到的文件不完整。');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    parts.push(bytes);
+    offset += bytes.length;
+    onProgress?.(offset, chunk.size);
+  } while (offset < first.size);
+  return new Blob(parts, { type: first.mime });
+}
+
 // --- connecting ---------------------------------------------------------------
 
-/** One command that downloads the bridge and connects it. `$HOME` works in PowerShell and in bash. */
-export function connectCommand({ platform, siteUrl, apiUrl, code, key }) {
+function bridgeSource(siteUrl, apiUrl) {
+  // These are pasted into a shell. Only use simple, absolute site and API URLs.
+  for (const url of [siteUrl, apiUrl]) {
+    if (!/^https?:\/\/[\w.:[\]-]+(?:\/[\w./-]*)?$/.test(url)
+      || (!url.startsWith('https:') && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname))) {
+      throw new Error('连接地址无效，请使用 HTTPS 站点。');
+    }
+  }
+  return `${siteUrl}/downloads/${BRIDGE_FILE}`;
+}
+
+/** One command that downloads the bridge and connects it. */
+export function connectCommand({ platform, siteUrl, apiUrl, code, key, quick = true }) {
+  if (code && (!/^[\w-]+$/.test(code) || !key || !/^[\w-]+$/.test(key))) throw new Error('授权码格式无效。');
   const file = `"$HOME/${BRIDGE_FILE}"`;
-  const source = `${siteUrl}/downloads/${BRIDGE_FILE}`;
-  const run = `node ${file} --server ${apiUrl} --code ${code}.${key}`;
-  return platform === 'windows' ? `irm ${source} -OutFile ${file}; ${run}` : `curl -fsSL ${source} -o ${file} && ${run}`;
+  const source = bridgeSource(siteUrl, apiUrl);
+  const run = `node ${file}${quick ? ' --install' : ''} --server ${apiUrl}${code ? ` --code ${code}.${key}` : ''}`;
+  return platform === 'windows' ? `irm ${source} -OutFile ${file} -ErrorAction Stop; ${run}` : `curl -fsSL ${source} -o ${file} && ${run}`;
+}
+
+// Only public URLs go into the downloaded file. The user pastes the code
+// into a native prompt once. The downloaded file contains no credentials.
+export function windowsAssistant({ siteUrl, apiUrl }, pair) {
+  const source = bridgeSource(siteUrl, apiUrl);
+  const commands = [
+    "$ErrorActionPreference = 'Stop'",
+    "if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw '请先安装 Node.js 22 或更高版本。' }",
+    ...(pair ? [
+      'Add-Type -AssemblyName Microsoft.VisualBasic',
+      `$pair = [Microsoft.VisualBasic.Interaction]::InputBox('请粘贴「我的 Agent」复制的授权码。仅授权你信任的浏览器。', '连接到 ${siteUrl}').Trim()`,
+      'if (!$pair) { exit 0 }',
+      "if ($pair -cnotmatch '^[A-Z0-9]{12}\\.[A-Za-z0-9_-]{43}$') { throw '授权码不完整，请回到网页重新复制。' }",
+    ] : []),
+    `$file = Join-Path $HOME '${BRIDGE_FILE}'`,
+    `Invoke-RestMethod -Uri '${source}' -OutFile $file`,
+    `& node.exe $file --install --server '${apiUrl}'${pair ? ' --code $pair' : ''}`,
+    'exit $LASTEXITCODE',
+  ];
+  return ['@echo off', 'setlocal DisableDelayedExpansion', 'chcp 65001 >nul',
+    `powershell.exe -NoProfile -Command "${commands.join('; ')}"`, 'if errorlevel 1 pause', ''].join('\r\n');
 }
 
 export const START_COMMAND = `node "$HOME/${BRIDGE_FILE}"`;
@@ -110,6 +186,31 @@ export function applySessionUpdate(conversation, update) {
 
 export function folderName(folder) {
   return String(folder || '').split(/[\\/]/).filter(Boolean).at(-1) || folder || '';
+}
+
+// Place the reported edits after the last message of each finished turn.
+// Agent locations are display metadata only, never downloadable file ids.
+export function completedEdits(items, running) {
+  const summaries = new Map();
+  let changes = new Map();
+  let tail;
+  function finish() {
+    if (tail && changes.size) summaries.set(tail.id, [...changes.values()]);
+    changes = new Map();
+    tail = null;
+  }
+  for (const item of items) {
+    if (item.type === 'user' && !item.steered) finish();
+    if (item.type === 'tool' && item.status === 'completed' && (item.kind === 'edit' || item.diffs?.length)) {
+      for (const path of [...(item.paths || []), ...(item.diffs || []).map((diff) => diff.path)]) {
+        if (path && !changes.has(path)) changes.set(path, { path, diffs: [] });
+      }
+      for (const diff of item.diffs || []) changes.get(diff.path)?.diffs.push(diff);
+    }
+    if (item.type === 'assistant' || item.type === 'tool') tail = item;
+  }
+  if (!running) finish();
+  return summaries;
 }
 
 /** Lines of a small before / after view; agents already send only the changed part. */

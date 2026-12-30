@@ -71,10 +71,19 @@ npm run dev
 浏览器 ──HTTPS──> 网站（只转发） <──HTTPS 长轮询── 桥接程序（用户电脑） ──ACP──> Claude Code / Codex / dsh
 ```
 
-- **连接**：在「我的 agent」获取命令，粘贴到电脑终端运行一次（需要 Node.js 22+），窗口保持打开。以后运行 `node "$HOME/dreamina-agent-bridge.mjs"` 即可。`--dir <文件夹>` 添加允许新建对话的文件夹，`--help` 查看其余选项。
-- **桥接程序**：`public/downloads/dreamina-agent-bridge.mjs`，单文件、无依赖，随前端一起发布。它通过 [Agent Client Protocol](https://agentclientprotocol.com) 驱动 agent；首次使用 Claude Code / Codex 时会用 npm 把对应适配器装到 `~/.dreamina-agent/adapters`，版本固定在文件开头的 `PRESETS`，升级时改那里。dsh 使用官方自带的 `dsh --profile acp`。其他支持 ACP 的 agent 可写进 `~/.dreamina-agent/config.json`（格式见 `--help`）。
-- **授权**：连接命令里的密钥由浏览器生成，只存在浏览器和那台电脑上，不发给服务器。每条指令都带签名，桥接程序拒绝未授权浏览器的指令，因此只拿到网站账号或数据库不能操作用户的电脑。换浏览器或手机时，需要在电脑上再运行一次新命令。能修改网站前端代码的人仍可以冒用已授权的浏览器，请保护好发布权限。
-- **切换账号或服务器**：桥接 1.1.3 支持在运行中为同一账号追加浏览器。换账号或服务器前，请在原窗口按 Ctrl+C 停止桥接，等待原电脑显示离线，再运行新网页提供的连接命令。换绑会清除旧浏览器授权和默认完全访问偏好，本机 agent 的历史和工作目录仍保留。旧版用户可用网页的新连接命令更新，若旧服务器已创建多余的离线配对，请在网页移除后重新连接。
+- **首次连接**需要 Node.js 22+。Windows 用户点击「我的 Agent → 开始连接 → 复制授权码并下载助手」，在目标电脑双击 `Dreamina-Agent-Setup.cmd`，把授权码粘贴到弹窗并确认。下载文件只包含公开站点地址和安装逻辑。macOS / Linux 或偏好手动设置的用户可在「终端连接与高级设置」复制一次命令。默认设置会安装快捷启动，连接后可关闭窗口。
+- **断开与重连**。电脑栏和会话栏的「断开」会结束当前桥接和它启动的 Agent，保留配对、配置与历史。已提交的站内任务不会被撤回。Windows 在同一台电脑的授权浏览器点击「重新连接」，按系统提示允许打开应用。也可以双击用户目录里的 `Dreamina Agent.cmd`（Windows）或 `Dreamina Agent.command`（macOS / Linux，部分文件管理器需选择运行）。「移除」会撤销整台电脑的配对。
+- **升级旧版**。先在新版网页断开，展开「设置快捷启动」，下载助手或运行升级命令，原配对无需再次授权。前后端需同步更新。后端通过终止对应进程实例的长轮询实现断开，兼容旧版的 409 退出逻辑。
+- **回答提问**。桥接 1.3 支持 ACP 表单。问题固定在输入框上方，可选择选项、填写补充说明或拒绝。回答需要主动提交，完全访问不会代答。Codex 的异步问题允许边处理边回答，任务先完成时可将回答作为新消息发送。旧桥接的文字选项可作为快捷回复，无法恢复原始表单请求。
+- **处理中插话**。支持 `_session/steering` 的 Codex 和 Claude Code 可直接按 Enter 补充要求，保留当前工具授权。停止按钮独立保留。不支持即时插话的 Agent、斜杠命令或明确返回 `promptRequired` 的请求会进入当前页面的待发送队列，可撤回。请保留当前对话，离开会清空队列。停止任务会暂停待发送消息，未确认送达的消息不会自动重发。
+- **本机成果**。桥接 1.4 支持在回复里直接显示 Markdown 图片，点开音视频、纯文本、字幕与独立 HTML，下载原件或打包文件。升级后重新打开原会话即可解析历史回复，无需重新生成。图片滚动到可见区域时加载，其他文件点击才传输。电脑须保持在线，原文件须仍在会话目录内，且该目录位于默认工作区或本机 `--dir` 允许的目录下。网页只可按当前会话回复中的文件编号请求，不提供任意路径读取。文件经过站点分块中转并逐块校验，不保存为网站资产。浏览器单文件上限 512 MiB，超过 12 MiB 的文本或 HTML 直接下载。
+- **交互预览部署**。`public/agent-preview.html` 由专用 Nginx 路由提供，仅这个隔离页面允许内嵌脚本。网页主体继续禁止嵌入。交互 HTML 需自带资源，外部网络请求和内嵌下载受限，可从预览顶部下载原件。更新站点时同步发布 Nginx 中的 `location = /agent-preview.html` 和桥接程序。`scripts/release/pack.sh` 会打包该路由，发布脚本在现有配置中补充缺失的路由并校验响应头。
+- **本机设置**。浏览器按站点、账号和电脑记住 Agent，并为每个 Agent 记住工作文件夹。桥接 1.2 在 `~/.dreamina-agent/config.json` 中保存当前配对的模型和思考强度选择，只应用到新对话。旧对话沿用各自设置。`--dir <文件夹>` 添加允许新建对话的目录。`--install` 会保存启动文件，并在 Windows 当前用户下注册 `dreamina-agent://`，不设置开机自启。`--install --agent dsh` 可限定快捷启动启用的 Agent，`--agent` 可重复。`--background` 仅本次后台运行，`--uninstall` 移除快捷启动并保留配对。不带参数运行 `node "$HOME/dreamina-agent-bridge.mjs"` 可在前台查看诊断。
+- **DeepSeek Harness** 使用官方 `dsh --profile acp`。Windows 可自动找到默认安装目录中的桌面版 CLI。新对话在默认 API 通道、未设置 `DEEPSEEK_API_KEY` 且没有手选偏好时，优先选用 Harness 列出的账号 Flash 模型。桌面登录与 API Key 分属两个通道，已有对话可以在输入框上方切换到登录账号。切换模型不会自动重发消息。
+- **素材库参考图**。在「我的 Agent」输入框点「素材库」，可按名称、角色或场景筛选。也可以从资产库拖入图片，或点击素材卡片上的「发给我的 Agent」。本地图片和库内图片合计每条最多 4 张。支持识图的 Agent 会收到从原图缩放编码的图片和素材信息。DeepSeek Harness 等不支持图片的 Agent 只接收名称、分类和素材 ID，可用 `imageIds` 引用已有素材，无法直接看图。选图不会自动上传、发送消息、改变网站权限或提交生成。
+- **桥接程序** `public/downloads/dreamina-agent-bridge.mjs` 是随前端发布的单文件脚本，通过 [Agent Client Protocol](https://agentclientprotocol.com) 驱动 Agent。首次使用 Claude Code / Codex 时按需用 npm 把适配器装到 `~/.dreamina-agent/adapters`，版本固定在 `PRESETS`。其他支持 ACP 的 Agent 可写进 `~/.dreamina-agent/config.json`，格式见 `--help`。
+- **授权**。授权码中的密钥由浏览器生成，只存在浏览器和那台电脑上，不发给服务器。每条指令都带签名。网页快捷启动链接只允许当前配对在两分钟内启动一次，不包含密钥、服务器地址或任意参数。换浏览器或手机时，需在目标电脑上再授权一次。能修改网站前端代码的人仍可以冒用已授权的浏览器，请保护好发布权限。
+- **切换账号或服务器**。运行中可为同一账号追加浏览器。换账号或服务器前，请在原网页点「断开」或在前台窗口按 Ctrl+C 停止桥接，等待电脑离线，再运行新网页提供的连接助手或命令。换绑会清除旧浏览器授权、模型偏好和默认完全访问偏好，本机 Agent 的历史和工作目录仍保留。
 - 网页的「权限模式」控制本机文件、命令和网络。首次连接可勾选「记住完全访问」。已有配对停止旧桥接后用 `node "$HOME/dreamina-agent-bridge.mjs" --default-full-access` 启动一次即可记住。使用 `--restricted` 恢复默认限制，`--allow-full-access` 只在本次启动允许选择完全访问。请只在可信电脑和浏览器上启用。每次重新启动会使用本机默认值。
 - 「网站权限」可以关闭、仅读取或读写。读写允许按当前账号权限提交任务、消耗积分、修改和删除数据。只有超级管理员能使用超级管理员接口。服务端继续执行角色、二次验证和资源归属检查。网站权限仅限制这组工具，拥有本机完全访问的 agent 仍可使用其他本机工具。
 - 「工作记忆」独立于网站工具。在默认工作区开启，随每条非斜杠命令的消息附加最新预设、积分和创作信息。内容会进入所选 agent 的上下文和本机对话历史。关闭后不再附加新数据，旧消息仍保留。
@@ -84,7 +93,7 @@ npm run dev
 - **开关**：`DREAMINA_LOCAL_AGENT_ENABLED`（默认开）、`DREAMINA_LOCAL_AGENT_ADMIN_ONLY`（默认关，开启后仅管理员可用）。
 - **第三方条款**：用户使用自己安装、自己登录的 agent，网站不接触登录凭据，也不代付用量。面向公众开放 Claude Code 接入前，请先核对 [Claude Code 的使用条款](https://code.claude.com/docs/en/legal-and-compliance)：Anthropic 不允许第三方产品代用户转发 Pro / Max 订阅额度的请求，产品接入应使用 API Key。
 
-代码在 `backend/local_agent.py`、`backend/routes/local_agent_routes.py`、`src/components/LocalAgentPane.jsx`、`src/utils/localAgent.js`，测试在 `backend/test_local_agent.py`、`tools/agent_bridge/`、`tests/browser/local-agent.spec.ts`。
+代码在 `backend/local_agent.py`、`backend/routes/local_agent_routes.py`、`src/components/LocalAgentConnection.jsx`、`src/components/LocalAgentPane.jsx`、`src/utils/localAgent.js`，测试在 `backend/test_local_agent.py`、`tools/agent_bridge/`、`tests/browser/local-agent.spec.ts`。
 
 ## 即梦新版通道：jimeng-novel（即梦短剧 CLI）
 

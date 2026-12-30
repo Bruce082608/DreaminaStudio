@@ -92,6 +92,7 @@ class Connection:
     generation: int = 0
     polling: bool = False
     version: str = ""
+    quick_start: bool = False
     agents: List[Dict[str, Any]] = field(default_factory=list)
     commands: List[Dict[str, str]] = field(default_factory=list)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -99,7 +100,9 @@ class Connection:
 
     @property
     def online(self) -> bool:
-        return self.polling or time.monotonic() - self.seen_at < ONLINE_SECONDS
+        return self.instance not in self.retired and (
+            self.polling or time.monotonic() - self.seen_at < ONLINE_SECONDS
+        )
 
 
 _pairings: Dict[str, Pairing] = {}
@@ -245,6 +248,7 @@ def list_bridges(user_id: str) -> List[Dict[str, Any]]:
             "id": bridge["id"], "name": bridge["name"], "platform": bridge["platform"],
             "createdAt": bridge["createdAt"], "online": online,
             "version": live.version if online else "", "agents": live.agents if online else [],
+            "quickStart": live.quick_start if live else None,
         })
     return result
 
@@ -276,6 +280,26 @@ def drop_connection(bridge_id: str) -> None:
     _reject_pending(connection, "这台电脑的连接已被移除")
 
 
+async def disconnect_bridge(user: UserRecord, bridge_id: str) -> None:
+    """Retire just the running process. Even older bridges exit on poll 409.
+
+    Like removal this only revokes access. It never issues an agent command,
+    deletes the pairing, or gives the account a way to start a local process.
+    """
+    connection = _connections.get(bridge_id)
+    if not connection or connection.user_id != user.id:
+        raise HTTPException(404, "电脑已离线或已移除")
+    instance = connection.instance
+    owner = await _current_owner(connection)
+    if (owner.tokenVersion, owner.role) != (user.tokenVersion, user.role):
+        raise HTTPException(401, "授权已变更，请重新登录")
+    if instance != connection.instance:
+        raise HTTPException(409, "电脑已重新连接，请确认后再断开")
+    connection.retired.add(instance)
+    _reject_pending(connection, "这台电脑已断开，正在处理的操作请核对结果")
+    event_bus.publish(topic(user.id), {"type": "bridges"})
+
+
 async def _current_owner(connection: Connection) -> UserRecord:
     """Recheck both ends only when a command or answer is about to cross."""
     store = get_state_store()
@@ -296,21 +320,25 @@ async def _current_owner(connection: Connection) -> UserRecord:
 
 async def poll(
     bridge: Dict[str, Any], *, instance: str, version: str, agents: List[Dict[str, Any]],
-    disconnected: Callable[[], Awaitable[bool]], instance_on_send: bool = False,
+    disconnected: Callable[[], Awaitable[bool]], instance_on_send: bool = False, quick_start: bool = False,
 ) -> List[Dict[str, str]]:
     """Wait for commands. Only the newest poll of the newest bridge process gets them."""
     connection = _connections.get(bridge["id"])
     if connection is None:
         connection = _connections[bridge["id"]] = Connection(bridge["id"], bridge["userId"], instance=instance)
+    if instance == connection.instance and instance in connection.retired:
+        raise HTTPException(status_code=409, detail="已从网页断开连接")
     if instance in connection.retired:
         raise HTTPException(status_code=409, detail="另一个桥接已接管这台电脑的连接")
-    if connection.instance != instance:
+    replaced = connection.instance != instance
+    if replaced:
         connection.retired.add(connection.instance)
         connection.instance = instance
         _reject_pending(connection, "另一个桥接已接管连接，请重新核对指令结果")
     connection.instance_on_send = instance_on_send
-    announce = not connection.online or (connection.version, connection.agents) != (version, agents)
-    connection.version, connection.agents = version, agents
+    announce = (replaced or not connection.online or connection.version != version
+                or connection.agents != agents or connection.quick_start != quick_start)
+    connection.version, connection.agents, connection.quick_start = version, agents, quick_start
     # Send an earlier poll home: its network connection may be gone.
     connection.wake.set()
     wake = connection.wake = asyncio.Event()
@@ -367,6 +395,8 @@ def _current_poll(connection: Connection, instance: str, generation: int) -> boo
         raise HTTPException(status_code=401, detail="连接已被移除")
     if connection.instance != instance:
         raise HTTPException(status_code=409, detail="另一个桥接已接管这台电脑的连接")
+    if instance in connection.retired:
+        raise HTTPException(status_code=409, detail="已从网页断开连接")
     return connection.generation == generation
 
 
@@ -376,6 +406,11 @@ def receive(
 ) -> None:
     connection = _connections.get(bridge["id"])
     if connection is None:
+        return
+    if connection.instance in connection.retired:
+        # A fresh process probes /send with an empty body before its first poll.
+        if replies or events:
+            raise HTTPException(409, "这台电脑已断开")
         return
     if ((replies or events) and (instance is not None or connection.instance_on_send)
             and instance != connection.instance):
@@ -409,12 +444,14 @@ async def call(
     try:
         reply = await asyncio.wait_for(waiting, timeout=CALL_TIMEOUT_SECONDS)
     except asyncio.TimeoutError as exc:
-        raise HTTPException(status_code=504, detail="本机 agent 没有及时响应，请查看电脑上桥接窗口的提示") from exc
+        raise HTTPException(status_code=504, detail="本机 Agent 没有及时响应。请检查本机网络和登录状态，或断开后重新连接。") from exc
     finally:
         connection.calls.pop(command_id, None)
         connection.commands = [item for item in connection.commands if item["id"] != command_id]
-    if not pending.authorized(await _current_owner(connection)) or instance != connection.instance:
+    if not pending.authorized(await _current_owner(connection)):
         raise HTTPException(status_code=401, detail="授权已变更，请重新登录")
+    if instance != connection.instance or instance in connection.retired:
+        raise HTTPException(status_code=409, detail="电脑连接已变更，请核对指令结果")
     if reply.get("error"):
         raise HTTPException(status_code=422, detail=str(reply["error"])[:1000])
     return reply.get("result")

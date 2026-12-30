@@ -358,6 +358,39 @@ class LocalAgentTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len((await current).json()["commands"]), 1)
         call.cancel()
 
+    async def test_disconnect_retires_only_the_process_and_keeps_the_pairing(self):
+        paired, waiting = await self.connected()
+        path = f"/bridges/{paired['bridgeId']}"
+        token = paired["token"]
+        self.assertEqual((await self.web("POST", path + "/disconnect", self.bob)).status_code, 404)
+        feed = event_bus.subscribe(local_agent.topic(self.alice.id))
+        try:
+            self.assertEqual((await self.web("POST", path + "/disconnect")).status_code, 200)
+            self.assertEqual(feed.get_nowait()["type"], "bridges")
+            self.assertEqual((await asyncio.wait_for(waiting, 2)).status_code, 409)
+            self.assertEqual((await self.poll(token)).status_code, 409)
+            self.assertEqual((await self.bridge("/send", token, events=[{"late": True}])).status_code, 409)
+            self.assertTrue(feed.empty())
+            saved = (await self.web("GET", "/bridges")).json()["bridges"][0]
+            self.assertEqual(saved["id"], paired["bridgeId"])
+            self.assertFalse(saved["online"])
+            self.assertEqual(saved["agents"], [])
+            self.assertEqual((await self.bridge("/send", token)).status_code, 200)
+            with patch.object(local_agent, "POLL_SECONDS", 0):
+                self.assertEqual((await self.poll(token, instance="restarted")).status_code, 200)
+            self.assertTrue((await self.web("GET", "/bridges")).json()["bridges"][0]["online"])
+            self.assertEqual((await self.poll(token)).status_code, 409)
+        finally:
+            event_bus.unsubscribe(local_agent.topic(self.alice.id), feed)
+
+    async def test_disconnect_rejects_pending_calls_and_drops_unsent_commands(self):
+        paired = await self.idle_bridge()
+        pending = await self.queue_command(paired)
+        await self.web("POST", f"/bridges/{paired['bridgeId']}/disconnect")
+        self.assertEqual((await asyncio.wait_for(pending, 2)).status_code, 409)
+        with patch.object(local_agent, "POLL_SECONDS", 0):
+            self.assertEqual((await self.poll(paired["token"], instance="restarted")).json(), {"commands": []})
+
     async def test_removal_disconnects_at_once(self):
         paired, waiting = await self.connected()
         self.assertEqual((await self.web("DELETE", f"/bridges/{paired['bridgeId']}", self.bob)).status_code, 404)

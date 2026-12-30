@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applySessionUpdate, browserKey, connectCommand, createBrowserKey, detectPlatform, diffLines, folderName, saveBrowserKey, terminalCommand,
+  applySessionUpdate, browserKey, connectCommand, createBrowserKey, detectPlatform, diffLines, folderName, saveBrowserKey, terminalCommand, windowsAssistant,
 } from './localAgent.js';
 
 const conversation = { agent: 'claude', sessionId: 's', seq: 4, running: false, items: [{ id: 'a', type: 'assistant', text: '你' }] };
@@ -44,14 +44,30 @@ test('connection commands fit PowerShell and Unix shells', () => {
   const options = { siteUrl: 'https://site.example', apiUrl: 'https://site.example/api', code: 'CODE', key: 'KEY' };
   assert.equal(
     connectCommand({ platform: 'windows', ...options }),
-    'irm https://site.example/downloads/dreamina-agent-bridge.mjs -OutFile "$HOME/dreamina-agent-bridge.mjs"; '
-      + 'node "$HOME/dreamina-agent-bridge.mjs" --server https://site.example/api --code CODE.KEY',
+    'irm https://site.example/downloads/dreamina-agent-bridge.mjs -OutFile "$HOME/dreamina-agent-bridge.mjs" -ErrorAction Stop; '
+      + 'node "$HOME/dreamina-agent-bridge.mjs" --install --server https://site.example/api --code CODE.KEY',
   );
   assert.match(connectCommand({ platform: 'unix', ...options }), /^curl -fsSL .+ -o .+ && node /);
+  assert.doesNotMatch(connectCommand({ ...options, quick: false }), /--install/);
+  assert.doesNotMatch(connectCommand({ ...options, code: undefined }), /--code/);
+  assert.throws(() => connectCommand({ ...options, code: 'X;ls' }), /格式无效/);
   assert.equal(detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows');
   assert.equal(detectPlatform('Mozilla/5.0 (Macintosh)'), 'unix');
   assert.equal(terminalCommand({ cwd: 'C:\\work', resumeCommand: 'codex resume 1' }), 'cd "C:\\work"; codex resume 1');
   assert.equal(terminalCommand({ cwd: '/a', resumeCommand: '' }), '');
+});
+
+test('Windows setup includes public endpoints only and never reads the clipboard', () => {
+  const offer = { siteUrl: 'https://studio.example', apiUrl: 'https://studio.example/api', key: createBrowserKey(), code: 'ALICECODE123' };
+  const setup = windowsAssistant(offer, true);
+  assert.ok(!setup.includes(offer.key) && !setup.includes(offer.code));
+  assert.match(setup, /InputBox/);
+  assert.doesNotMatch(setup, /Clipboard|--default-full-access/i);
+  assert.match(setup, /--install --server 'https:\/\/studio\.example\/api' --code \$pair/);
+  assert.doesNotMatch(windowsAssistant(offer, false), /--code|InputBox/);
+  for (const siteUrl of ['http://remote.example', 'https://example/;echo', 'https://site/$x', "https://site/'", 'https://x/%USERNAME%']) {
+    assert.throws(() => windowsAssistant({ ...offer, siteUrl }, true), /连接地址无效/);
+  }
 });
 
 test('small diffs keep only the changed lines and their surroundings', () => {

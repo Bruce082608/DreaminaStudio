@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  Agent, StudioPipe, checkServer, CommandRouter, CommandVerifier, isFullAccess, Outbox, parseArguments, serve, sign, Site, versionAtLeast,
+  Agent, StudioPipe, checkServer, CommandRouter, CommandVerifier, findHarnessWindows, isFullAccess, launcherFile, Outbox, parseArguments,
+  questionForm, serve, Session, sign, Site, verifyLaunch, versionAtLeast,
 } from '../../public/downloads/dreamina-agent-bridge.mjs';
-import { applySessionUpdate, createBrowserKey, signCommand, verifySiteEvent } from '../../src/utils/localAgent.js';
+import { applySessionUpdate, completedEdits, createBrowserKey, launchUrl, readAgentFile, signCommand, verifySiteEvent } from '../../src/utils/localAgent.js';
 import { splitStudioMemory, withStudioMemory } from '../../src/utils/localAgentMemory.js';
 
 const FAKE_AGENT = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url));
@@ -87,6 +88,93 @@ test('an existing ACP bridge delivers the snapshot and keeps the question as the
   assert.equal(splitStudioMemory(snapshot.items[0].text).data.积分余额, 42);
 });
 
+function filesFixture(t) {
+  const { home, agent } = setup(t);
+  const cwd = path.join(home, 'workspace');
+  mkdirSync(cwd);
+  const session = agent.newSession('saved-session', cwd, '');
+  const router = new CommandRouter({ agents: new Map([['fake', agent]]), folders: [home] });
+  const key = createBrowserKey();
+  const read = (itemId, params) => router.run({ method: 'file', signingKey: key,
+    params: { agent: 'fake', sessionId: session.sessionId, itemId, ...params } });
+  return { cwd, home, key, session, read };
+}
+
+test('assistant file references work across split notifications, snapshots, Chinese paths and signed chunks', async (t) => {
+  const { session, cwd, key, read } = filesFixture(t);
+  const file = path.join(cwd, '分镜 (01).mp4');
+  const original = Buffer.alloc(2_500_045, 0x71);
+  writeFileSync(file, original);
+  const url = file.replaceAll('\\', '/').replaceAll(' ', '%20');
+  session.appendText('assistant', '下载 [样片](');
+  assert.equal(session.snapshot().items[0].files, undefined);
+  session.appendText('assistant', url + ')\n\n![封面](./封面.jpg)');
+  const item = session.snapshot().items[0];
+  const [video, image] = item.files;
+  assert.equal(video.name, '分镜 (01).mp4');
+  assert.equal(video.mime, 'video/mp4');
+  assert.equal(image.inline, true);
+  session.appendText('assistant', '\n[字幕](<字幕 1.srt>)');
+  assert.equal(session.snapshot().items[0].files[0].id, video.id);
+  const progress = [];
+  const blob = await readAgentFile(key, video, (params) => read(item.id, params), new AbortController().signal,
+    (bytes) => progress.push(bytes));
+  assert.ok(progress.length > 1);
+  assert.equal(progress.at(-1), original.length);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), original);
+  const part = await read(item.id, { fileId: video.id, offset: 0 });
+  assert.equal(await verifySiteEvent(key, part), null);
+  await assert.rejects(readAgentFile(createBrowserKey(), video, async () => part, new AbortController().signal), /校验失败/);
+  const first = JSON.parse(part.payload);
+  writeFileSync(file, 'updated');
+  await assert.rejects(read(item.id, { fileId: video.id, offset: 1, version: first.version }), /已更新/);
+  await assert.rejects(read(item.id, { fileId: image.id, offset: 0 }), /找不到/);
+  const cancelled = new AbortController();
+  await assert.rejects(readAgentFile(key, video, async () => { cancelled.abort(); return part; }, cancelled.signal), { name: 'AbortError' });
+});
+
+test('only assistant links to regular in-scope outputs are readable; arbitrary paths and file aliases are refused', async (t) => {
+  const { session, cwd, home, read } = filesFixture(t);
+  const file = path.join(cwd, 'example.txt');
+  writeFileSync(file, 'example');
+  const outside = path.join(home, 'other');
+  mkdirSync(outside);
+  writeFileSync(path.join(outside, 'report.txt'), 'out-of-scope');
+  symlinkSync(outside, path.join(cwd, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir');
+  linkSync(path.join(outside, 'report.txt'), path.join(cwd, 'alias.txt'));
+  const user = session.add({ type: 'user', text: '[user](./example.txt)' });
+  session.replaying = true;
+  session.appendText('assistant', ['[outside](../other/report.txt)', '[hidden](.private/data.txt)', '[remote](https://site.example/data.jpg)',
+    '[unsupported](tool.exe)', '`[sample](sample.txt)`', '[directory](redirect/report.txt)', '[link](alias.txt)',
+    '[ok](' + pathToFileURL(file).href + ')'].join('\n'));
+  session.replaying = false;
+  const item = session.snapshot().items.at(-1);
+  assert.equal(user.files, undefined);
+  assert.deepEqual(item.files.map((entry) => entry.name), ['report.txt', 'alias.txt', 'example.txt']);
+  for (const entry of item.files.slice(0, 2)) {
+    await assert.rejects(read(item.id, { fileId: entry.id, offset: 0 }), /链接|普通文件/);
+  }
+  await assert.rejects(read(user.id, { fileId: item.files[2].id, offset: 0 }), /已失效/);
+  await assert.rejects(read(item.id, { fileId: 'fake', path: file, offset: 0 }), /已失效/);
+  const chunk = JSON.parse((await read(item.id, { fileId: item.files[2].id, path: outside, offset: 0 })).payload);
+  assert.equal(Buffer.from(chunk.data, 'base64').toString(), 'example');
+});
+
+test('completed changes survive an empty tool update and group by turn without granting file access', () => {
+  const session = new Session({ cwd: process.cwd(), emit() {} });
+  session.apply({ sessionUpdate: 'tool_call', toolCallId: 'first', kind: 'edit', title: 'Editing files',
+    content: [{ type: 'diff', path: 'story.cjs', oldText: '', newText: 'draft' }] });
+  session.apply({ sessionUpdate: 'tool_call_update', toolCallId: 'first', status: 'completed', content: [],
+    locations: [{ path: 'story.cjs' }, { path: 'build.cjs' }] });
+  session.appendText('assistant', '已写入');
+  const { items } = session.snapshot();
+  assert.equal(completedEdits(items, true).size, 0);
+  const changes = completedEdits(items, false).get(items[1].id);
+  assert.deepEqual(changes.map((item) => item.path), ['story.cjs', 'build.cjs']);
+  assert.equal(changes[0].diffs[0].newText, 'draft');
+  assert.ok(items.every((item) => !item.files));
+});
+
 test('asks for approval on the page and reports the outcome', async (context) => {
   const { page, run, show } = setup(context);
   const { sessionId } = await show('create', {});
@@ -102,6 +190,100 @@ test('asks for approval on the page and reports the outcome', async (context) =>
   assert.equal(page.conversation.items.find(({ type }) => type === 'tool').status, 'completed');
   assert.equal(page.conversation.items.find(({ type }) => type === 'permission').answer, '允许一次');
   await assert.rejects(run('permission', { sessionId, id: permission.id, optionId: 'yes' }), /已经处理/);
+});
+
+test('active questions roundtrip through the ACP request, independently of local approval mode', async (t) => {
+  const { show, page, run } = setup(t, { allowFullAccess: true, defaultFullAccess: true });
+  const { sessionId, forms } = await show('create');
+  assert.equal(forms, true);
+  await run('prompt', { sessionId, text: 'async' });
+  const pending = await until(() => page.conversation.items.find((item) => item.type === 'question'), 'async question');
+  assert.ok(pending.async && page.conversation.running);
+  assert.equal(pending.fields[1].noteFor, 'question_0');
+  const reopened = await run('open', { sessionId });
+  assert.equal(reopened.items.at(-1).id, pending.id);
+  const params = { sessionId, id: pending.id, action: 'accept' };
+  await assert.rejects(run('answer', { ...params, answers: { question_0: '伪造选项' } }), /无效/);
+  await assert.rejects(run('answer', { ...params, answers: { other: 'extra' } }), /无效/);
+  const answers = { question_0: '只准备分镜', question_0_note: '先别生成' };
+  await run('answer', { ...params, answers });
+  await until(() => !page.conversation.running, 'accepted answer');
+  assert.deepEqual(JSON.parse(page.conversation.items.at(-1).text), { action: 'accept', content: answers });
+  assert.equal(page.conversation.items.find((i) => i.id === pending.id).state, 'answered');
+  await assert.rejects(run('answer', { ...params, answers }), /已结束/);
+});
+
+test('blocking questions can be declined, withdrawn or stopped, and late async answers need a fresh turn', async (t) => {
+  const { show, page, run, agent } = setup(t);
+  const { sessionId } = await show('create');
+  const session = agent.sessions.get(sessionId);
+  const ask = async (text) => {
+    await run('prompt', { sessionId, text });
+    return until(() => page.conversation.items.find((i) => i.type === 'question' && i.state === 'pending'), 'waiting');
+  };
+  const first = await ask('ask');
+  assert.equal(first.async, false);
+  await assert.rejects(run('answer', { sessionId, id: first.id, action: 'accept', answers: {} }), /请回答/);
+  await run('answer', { sessionId, id: first.id, action: 'decline' });
+  await until(() => !page.conversation.running, 'declined');
+  assert.deepEqual(JSON.parse(page.conversation.items.at(-1).text), { action: 'decline' });
+  await run('prompt', { sessionId, text: 'withdraw' });
+  await until(() => !page.conversation.running, 'withdrawn');
+  assert.equal(page.conversation.items.findLast((i) => i.type === 'question').state, 'cancelled');
+  await ask('async');
+  await run('cancel', { sessionId });
+  await until(() => !page.conversation.running, 'stopped');
+  assert.equal(page.conversation.items.findLast((i) => i.type === 'question').state, 'cancelled');
+  await run('prompt', { sessionId, text: 'later' });
+  await until(() => !page.conversation.running, 'finished before user reply');
+  assert.equal(page.conversation.items.at(-1).state, 'followup');
+  assert.equal(session.questions.size, 0);
+  await run('prompt', { sessionId, text: '我的回答' });
+  await until(() => !page.conversation.running, 'reply');
+  assert.equal(page.conversation.items.findLast((i) => i.type === 'question').state, 'closed');
+});
+
+test('form validation supports multiple choice, rejects secrets, and cancels invalid replies safely', async () => {
+  const form = { mode: 'form', message: '选择场景', requestedSchema: { type: 'object', properties: {
+    places: { type: 'array', items: { anyOf: [{ const: 'a', title: '海边' }, { const: 'b', title: '老街' }] }, minItems: 1 },
+    count: { type: 'integer', minimum: 1 }, approved: { type: 'boolean' },
+  } } };
+  const session = new Session({ sessionId: 'test', emit() {} });
+  session.setRunning(true);
+  const result = session.requestQuestion(form, 1);
+  const id = session.items.at(-1).id;
+  assert.throws(() => session.answerQuestion(id, 'accept', { places: ['b', 'b'] }), /无效/);
+  assert.throws(() => session.answerQuestion(id, 'accept', { count: 0 }), /无效/);
+  const answers = { places: ['a', 'b'], count: 2, approved: false };
+  session.answerQuestion(id, 'accept', answers);
+  assert.deepEqual(JSON.parse(JSON.stringify(await result)), { action: 'accept', content: answers });
+  assert.equal(questionForm({ ...form, mode: 'url' }), null);
+  form.requestedSchema.properties.secret = { type: 'string', _meta: { codex: { isSecret: true } } };
+  assert.equal(questionForm(form), null);
+});
+
+test('steering preserves the live turn and its site authorization, rejects stale commands and never repeats uncertain delivery', async (t) => {
+  const { page, agent, show, run } = setup(t, { flags: ['--steering'] });
+  const { sessionId, steering } = await show('create');
+  assert.equal(steering, true);
+  const session = agent.sessions.get(sessionId);
+  const { runId } = await run('prompt', { sessionId, text: 'wait' });
+  session.pipe.begin('current-grant', createBrowserKey());
+  const grant = session.pipe.active;
+  const steer = (text) => run('steer', { sessionId, runId, text });
+  assert.deepEqual(await steer('只调整最后一幕'), { outcome: 'injected' });
+  await until(() => page.conversation.items.at(-1).text === '补充：只调整最后一幕', 'steered reply');
+  assert.equal(session.running, true);
+  assert.equal(session.pipe.active, grant);
+  assert.deepEqual(await steer('busy'), { outcome: 'promptRequired' });
+  await assert.rejects(steer('reject'), /rejected/);
+  assert.deepEqual(session.items.filter((item) => item.type === 'user').map((item) => item.text), ['wait', '只调整最后一幕']);
+  await run('cancel', { sessionId });
+  await until(() => !page.conversation.running, 'cancel after steering');
+  assert.equal(session.pipe.active, null);
+  await run('prompt', { sessionId, text: 'wait' });
+  await assert.rejects(steer('过期'), /切换/);
+  await run('cancel', { sessionId });
 });
 
 test('stopping, a missing login and a crash all end the turn with a clear message', async (context) => {
@@ -211,6 +393,138 @@ test('only accepts fresh commands signed by an authorised browser', async () => 
   const old = await signCommand(key, 'sessions', {});
   now += 11 * 60_000;
   assert.throws(() => verifier.verify(old.payload, old.signature), /过期/);
+});
+
+test('a quick launch is bound to one paired computer and browser, expires and cannot be replayed', async () => {
+  const key = createBrowserKey();
+  const pairing = { bridgeId: 'pc-1', keys: [key], launcher: true };
+  const url = await launchUrl(key, pairing.bridgeId);
+  assert.ok(!url.includes(key));
+  const launchAt = verifyLaunch(url, pairing);
+  assert.ok(launchAt);
+  assert.ok(!verifyLaunch(url, { ...pairing, launchAt }));
+  assert.ok(!verifyLaunch(url, { ...pairing, keys: [createBrowserKey()] }));
+  assert.ok(!verifyLaunch(url, { ...pairing, launcher: false }));
+  assert.ok(!verifyLaunch(url, { ...pairing, bridgeId: 'pc-2' }));
+  assert.ok(!verifyLaunch(url, pairing, Date.now() + 121000));
+  assert.ok(!verifyLaunch(url + '?--default-full-access', pairing));
+  assert.ok(!verifyLaunch(url.replace('pc-1', 'pc-2'), { ...pairing, bridgeId: 'pc-2' }));
+  const [, cmd] = launcherFile('win32', 'C:\\Program Files\\node.exe', 'C:\\Users\\张三\\bridge.mjs');
+  assert.match(cmd, /"C:\\Program Files\\node.exe" "C:\\Users\\张三\\bridge.mjs" --background/);
+  const [, sh] = launcherFile('darwin', '/opt/node', "/Users/O'Neil/bridge.mjs");
+  assert.ok(sh.includes("O'\\''Neil"));
+});
+
+test('a background bridge exits on disconnect and a signed relaunch restores the same settings', async (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-launch-'));
+  const key = createBrowserKey();
+  const config = path.join(home, 'config.json');
+  const lockFile = path.join(home, 'bridge.pid');
+  const script = fileURLToPath(new URL('../../public/downloads/dreamina-agent-bridge.mjs', import.meta.url));
+  const instances = new Set();
+  const replies = [];
+  let disconnect = false;
+  const queue = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const data = JSON.parse(body);
+    const reply = (code, value) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(value));
+    };
+    assert.equal(req.headers.authorization, 'Bearer device');
+    if (req.url.endsWith('/send')) {
+      replies.push(...(data.replies || []));
+      return reply(200, {});
+    }
+    assert.ok(req.url.endsWith('/poll'));
+    assert.equal(data.quickStart, true);
+    instances.add(data.instance);
+    if (disconnect) return reply(409, { detail: '已断开' });
+    setTimeout(() => reply(200, { commands: queue.splice(0) }), 20);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const saved = () => JSON.parse(readFileSync(config, 'utf8'));
+  const stopped = () => !readFileSync(lockFile, 'utf8');
+  t.after(async () => {
+    disconnect = true;
+    if (existsSync(lockFile)) {
+      await until(stopped, 'background bridge shutdown');
+    }
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  writeFileSync(config, JSON.stringify({
+    server: 'http://127.0.0.1:' + server.address().port, bridgeId: 'pc', token: 'device', keys: [key],
+    launcher: true, enabledAgents: ['fake'], agents: { fake: { command: process.execPath, args: [FAKE_AGENT, '--harness'] } },
+  }));
+  async function start(...args) {
+    const child = spawn(process.execPath, [script, ...args], {
+      cwd: home, timeout: 8000, windowsHide: true, env: { ...process.env, DREAMINA_AGENT_HOME: home, HOME: home, USERPROFILE: home },
+    });
+    child.stdout.resume();
+    child.stderr.resume();
+    return (await once(child, 'close'))[0];
+  }
+  async function request(method, params = {}) {
+    const id = String(replies.length);
+    queue.push({ id, ...await signCommand(key, method, { agent: 'fake', ...params }) });
+    const result = await until(() => replies.find((r) => r.id === id), method);
+    assert.ok(!result.error, result.error);
+    return result.result;
+  }
+  assert.equal(await start('--background'), 0);
+  const { sessionId } = await request('create');
+  await request('configure', { sessionId, id: 'model', value: 'account-pro' });
+  disconnect = true;
+  await until(stopped, 'first disconnect');
+  assert.equal(saved().defaults.fake.model, 'account-pro');
+  assert.deepEqual(saved().keys, [key]);
+  disconnect = false;
+  assert.equal(await start('--launch', await launchUrl(createBrowserKey(), 'pc')), 1);
+  const url = await launchUrl(key, 'pc');
+  assert.equal(await start('--launch', url), 0);
+  assert.equal((await request('create')).config[0].value, 'account-pro');
+  assert.equal(instances.size, 2);
+  disconnect = true;
+  await until(stopped, 'second disconnect');
+  assert.equal(await start('--launch', url), 1);
+});
+
+test('Windows discovers Harness desktop even without PATH or an npm shim', () => {
+  const env = { LOCALAPPDATA: 'C:\\Users\\用户\\AppData\\Local', ProgramFiles: 'C:\\Program Files' };
+  const installed = env.LOCALAPPDATA + '\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd';
+  assert.equal(findHarnessWindows([], env, (file) => file === installed), installed);
+  assert.equal(findHarnessWindows(['C:\\tools\\dsh.exe'], env, () => true), 'C:\\tools\\dsh.exe');
+  assert.equal(findHarnessWindows(['dsh.cmd'], {}, () => true), undefined);
+});
+
+test('Harness prefers account Flash, remembers manual model and effort only for new conversations', async (t) => {
+  const previous = process.env.DEEPSEEK_API_KEY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = previous;
+  });
+  delete process.env.DEEPSEEK_API_KEY;
+  const { agent, show, run } = setup(t, { flags: ['--harness', '--no-load'] });
+  agent.preset.id = 'dsh';
+  let saved;
+  agent.remember = (prefs) => { saved = prefs; };
+  const first = await show('create');
+  assert.equal(first.config[0].value, 'account-flash');
+  assert.equal(first.config[0].options[0].provider, 'deepseek-official');
+  assert.equal(saved, undefined);
+  await run('configure', { sessionId: first.sessionId, id: 'model', value: 'account-pro' });
+  await run('configure', { sessionId: first.sessionId, id: 'reasoning_effort', value: 'low' });
+  assert.deepEqual(saved, { model: 'account-pro', thought_level: 'low' });
+  assert.deepEqual((await show('create')).config.map(({ value }) => value), ['account-pro', 'low']);
+  assert.equal((await show('open', { sessionId: 'old-1' })).config[0].value, 'api-flash');
+  await run('configure', { sessionId: first.sessionId, id: 'model', value: 'api-flash' });
+  assert.equal((await show('create')).config[0].value, 'api-flash');
+  agent.preferences = {};
+  process.env.DEEPSEEK_API_KEY = 'synthetic';
+  assert.equal((await show('create')).config[0].value, 'api-flash');
 });
 
 test('the site link answers commands, survives an outage and stops when removed', async (context) => {

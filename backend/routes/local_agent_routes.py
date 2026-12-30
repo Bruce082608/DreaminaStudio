@@ -72,6 +72,12 @@ async def remove_bridge(bridge_id: str, user: UserRecord = Depends(agent_user)) 
     return {"removed": True}
 
 
+@router.post("/bridges/{bridge_id}/disconnect")
+async def disconnect_bridge(bridge_id: str, user: UserRecord = Depends(agent_user)) -> Dict[str, bool]:
+    await local_agent.disconnect_bridge(user, bridge_id)
+    return {"disconnected": True}
+
+
 class Command(BaseModel):
     payload: str = Field(min_length=2, max_length=MAX_COMMAND_CHARS)
     signature: str = Field(min_length=20, max_length=100)
@@ -158,6 +164,7 @@ class AgentInfo(BaseModel):
 class PollRequest(BaseModel):
     instance: str = Field(min_length=8, max_length=64)
     instanceOnSend: bool = False
+    quickStart: bool = False
     version: str = Field(default="", max_length=20)
     agents: List[AgentInfo] = Field(default_factory=list, max_length=20)
 
@@ -168,7 +175,7 @@ async def poll(payload: PollRequest, request: Request, token: str = Depends(brid
     commands = await local_agent.poll(
         bridge, instance=payload.instance, version=payload.version,
         agents=[agent.model_dump() for agent in payload.agents], disconnected=request.is_disconnected,
-        instance_on_send=payload.instanceOnSend,
+        instance_on_send=payload.instanceOnSend, quick_start=payload.quickStart,
     )
     return {"commands": commands}
 

@@ -33,6 +33,9 @@ sed -e "s|@VERSION@|$(arg JIMENG_NOVEL_VERSION)|" -e "s|@PACKAGE_URL@|$(arg JIME
 if grep -q '=@' "$stage/backend/Dockerfile"; then echo 'CLI version missing in backend/Dockerfile' >&2; exit 1; fi
 arg JIMENG_NOVEL_VERSION > "$stage/cli-version.expected"
 cp scripts/release/{server.sh,check_baseline.py} "$stage/"
+# Carry only the new frame's location, never overwrite the site's TLS or API settings.
+sed -n '/^    location = \/agent-preview\.html {$/,/^    }$/p' dreamina_studio_tls.conf > "$stage/agent-preview.conf"
+test -s "$stage/agent-preview.conf"
 chmod +x "$stage/server.sh"
 tar --owner=0 --group=0 -C "$work" -czf "$out/$release.tgz" "$release"
 (cd "$out" && sha256sum "$release.tgz" | tee "$release.tgz.sha256")

@@ -1,17 +1,28 @@
 import { createHmac } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 
 const user = { id: 'browser-user', name: 'Browser User', email: 'browser@example.com', role: 'user', status: 'active', creditBalance: 10000 };
-const agents = [{ id: 'claude', name: 'Claude Code', problem: '', images: true, history: true }, { id: 'codex', name: 'Codex', problem: '', images: true, history: true }];
-const bridge = { id: 'pc-1', name: '书房电脑', platform: 'win32', createdAt: 1, online: true, version: '1.0.0', agents };
+const agents = [{ id: 'claude', name: 'Claude Code', problem: '', images: true, history: true },
+  { id: 'codex', name: 'Codex', problem: '', images: true, history: true },
+  { id: 'dsh', name: 'DeepSeek Harness', problem: '', images: false, history: false }];
+const bridge = { id: 'pc-1', name: '书房电脑', platform: 'win32', createdAt: 1, online: true, version: '1.4.0', quickStart: true, agents };
 const mode = { id: 'mode', name: 'Mode', category: 'mode', value: 'default', options: [{ value: 'default', name: 'Manual', description: '' }, { value: 'plan', name: 'Plan', description: '' }] };
+const photos = [
+  { id: 'portrait', name: '旅人.webp', category: 'character' },
+  { id: 'atmosphere', name: '雨夜街头.webp', category: 'scene' },
+  { id: 'product', name: '保温杯.webp', category: 'character' },
+  { id: 'turntable', name: '白色运动鞋.webp', category: 'scene' },
+].map((asset) => ({ ...asset, size: 32064, mediaType: 'image', thumbUrl: `/api/thumbs/_assets/${asset.id}?signature=private-thumb` }));
 
 /** The page with a fake site; `calls` collects what the browser asked the computer to do. */
-async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user' } = {}) {
+async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user', quickStart = true, library = false } = {}) {
   const account = { ...user, role };
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let connected = paired;
+  const pc = { ...bridge, quickStart, disconnects: 0 };
   await page.addInitScript(({ user, paired }) => {
+    if (window !== window.top) return;
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({ token: 'test-token', user }));
     localStorage.setItem('dreamina_studio_agent_open', '1');
     localStorage.setItem('dreamina_asset_library_open', '0');
@@ -29,9 +40,21 @@ async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions =
     if (path === '/submission-control') return reply({ paused: false });
     if (path === '/agent/upload-policy') return reply({ maxFileBytes: { image: 1, video: 1, audio: 1 }, maxTotalBytes: 1, maxReferences: 80, maxLibraryAssets: 200 });
     if (path === '/agent/history') return reply({ items: [], nextCursor: null, counts: { all: 0, single: 0, director: 0, failed: 0 }, total: 0 });
+    if (library && path === '/agent/assets') return reply(photos);
+    if (library && (path.startsWith('/thumbs/_assets/') || path.startsWith('/agent/uploads/'))) {
+      const asset = photos.find((item) => path.endsWith('/' + item.id));
+      if (!asset) return route.fulfill({ status: 404 });
+      if (path.startsWith('/agent/uploads/')) expect(request.headers().authorization).toBe('Bearer test-token');
+      return route.fulfill({ path: `src/assets/shot-templates/${asset.id}.webp`, contentType: 'image/webp' });
+    }
     if (['/notifications', '/agent/assets', '/agent/runs', '/studio-agent/conversations'].includes(path)) return reply([]);
     if (path.endsWith('/stream') || path === '/agent/events') return route.fulfill({ contentType: 'text/event-stream', body: ': ok\n\n' });
-    if (path === '/local-agent/bridges') return reply({ bridges: connected ? [bridge] : [] });
+    if (path === '/local-agent/bridges') return reply({ bridges: connected ? [{ ...pc, agents: pc.online ? agents : [] }] : [] });
+    if (path === '/local-agent/bridges/pc-1/disconnect' && request.method() === 'POST') {
+      pc.online = false;
+      pc.disconnects++;
+      return reply({ disconnected: true });
+    }
     if (path === '/local-agent/pairings') return reply({ id: 'pair-1', code: 'ABCDEFGH2345', expiresIn: 600 });
     if (path === '/local-agent/pairings/pair-1') { connected = true; return reply({ status: 'paired', bridgeId: 'pc-1' }); }
     if (path === '/local-agent/events') {
@@ -46,7 +69,14 @@ async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions =
     if (path === '/local-agent/bridges/pc-1/call') {
       const { method, params } = JSON.parse(request.postDataJSON().payload);
       calls.push({ method, params });
-      if (method === 'sessions') return reply({ result: { folders: ['D:\\film'], agent: agents[0], sessions: [{ sessionId: 's1', cwd: 'D:\\film', title: '桌面上的分镜讨论', updatedAt: null }] } });
+      if (method === 'sessions') return reply({ result: { folders: ['D:\\film', 'D:\\work\\剪辑'], agent: agents.find(a => a.id === params.agent), sessions: [{ sessionId: 's1', cwd: 'D:\\film', title: '桌面上的分镜讨论', updatedAt: null }] } });
+      if (method === 'create' && params.agent === 'dsh') return reply({ result: {
+        sessionId: 'dsh1', agent: 'dsh', cwd: params.cwd, seq: 0, title: '', running: false, images: false, siteTools: true, items: [],
+        config: [{ id: 'model', category: 'model', value: 'api', options: [
+          { provider: 'deepseek-official', name: 'deepseek-v4-flash', value: 'api' },
+          { provider: 'deepseek-account', name: 'DeepSeek-V4.1-Flash', value: 'account' },
+        ] }],
+      } });
       if (method === 'open') return reply({ result: { agent: 'claude', sessionId: 's1', seq: 7, cwd, siteTools, title: '桌面上的分镜讨论', running: false, images: true,
         config: [mode], commands: [{ name: 'compact', description: '压缩上下文' }], usage: null, resumeCommand: 'claude --resume s1',
         items: [{ id: 'u', type: 'user', text: calls.findLast((item) => item.method === 'prompt')?.params.text || '写第一镜' },
@@ -58,15 +88,143 @@ async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions =
   await page.goto('/workspace');
   const panel = page.locator('.studio-agent-panel');
   await panel.getByRole('button', { name: '我的 agent' }).click();
-  return { panel, calls };
+  return { panel, calls, pc };
 }
+
+const questionTitle = '剧本和三张参考图都收到了。你希望这次做到哪一步？视频试生成会用积分，工作记忆里的余额不代表扣费授权。';
+const choices = ['先给四段可直接复制的提示词、分镜和预排字幕，不扣积分', '核对报价和参考图后，先试生成第一段 15 秒', '先试第一段，通过后再做完整 60 秒成片'];
+async function workingSession(page: Page, { native = true, steering = true, ask = true } = {}) {
+  const { panel, calls } = await open(page, { permissions: false, siteTools: true });
+  await panel.getByRole('button', { name: 'Codex', exact: true }).click();
+  const question = { type: 'question', id: 'form-1', message: questionTitle, async: true, state: 'pending', fields: [
+    { key: 'question_0', title: questionTitle, type: 'string', options: [...choices, 'None of the above'].map((label) => ({ value: label, label })) },
+    { key: 'question_0_note', title: 'Additional answer or note', type: 'string', options: [], noteFor: 'question_0' },
+  ] };
+  const snapshot = {
+    agent: 'codex', sessionId: 's1', seq: 9, running: true, runId: 'turn-1', images: true, forms: native, steering,
+    cwd: 'D:\\film', title: '分镜创作测试', siteTools: true, config: [mode], stopReason: '',
+    items: [
+      { id: 'u', type: 'user', text: '根据剧本和参考图设计分镜' },
+      ...(ask ? [{ type: 'assistant', id: 'a', text: questionTitle + '\n\n- ' + choices.join('\n- ') }] : []),
+      ...(ask && native ? [question] : []),
+      { id: 'tool', type: 'tool', kind: 'other', title: '正在读取素材信息', status: 'in_progress' },
+    ],
+  };
+  const control = { outcome: 'injected', fail: false };
+  await page.route('**/api/local-agent/bridges/pc-1/call', async (route) => {
+    const { payload, signature } = route.request().postDataJSON();
+    const { method, params } = JSON.parse(payload);
+    if (method === 'sessions') return route.fallback();
+    expect(signature).toBe(createHmac('sha256', Buffer.from('A'.repeat(43), 'base64url')).update(payload).digest('base64url'));
+    calls.push({ method, params });
+    if (method === 'open') return route.fulfill({ json: { result: snapshot } });
+    if (control.fail) return route.fulfill({ status: 422, json: { detail: '未能确认送达' } });
+    if (method === 'answer') question.state = 'answered';
+    if (method === 'cancel') { snapshot.running = false; snapshot.stopReason = 'cancelled'; snapshot.seq++; }
+    if (method === 'steer') return route.fulfill({ json: { result: { outcome: control.outcome } } });
+    return route.fulfill({ json: { result: {} } });
+  });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const composer = panel.getByLabel('给 Codex 发消息');
+  await expect(composer).toBeVisible();
+  return { panel, calls, composer, snapshot, control };
+}
+
+test('Codex async form stays accessible while tools stream, with explicit answers and a separate draft', async ({ page }) => {
+  const { panel, calls, composer } = await workingSession(page);
+  const section = panel.getByRole('region', { name: 'Agent 向你提问' });
+  await expect(section).toBeVisible();
+  await expect(panel.getByText(questionTitle, { exact: true })).toHaveCount(1);
+  await expect(section.getByRole('button', { name: '提交回答' })).toBeDisabled();
+  await composer.fill('保留的补充说明');
+  await section.getByRole('button', { name: choices[0] }).click();
+  await section.getByLabel(/其他回答/).fill('先看方案');
+  await section.getByRole('button', { name: '提交回答' }).click();
+  await expect(section).toBeHidden();
+  expect(calls.filter((item) => item.method === 'answer').map((item) => item.params)).toEqual([{
+    agent: 'codex', sessionId: 's1', id: 'form-1', action: 'accept', answers: { question_0: choices[0], question_0_note: '先看方案' },
+  }]);
+  expect(calls.some((item) => ['cancel', 'prompt', 'permission'].includes(item.method))).toBe(false);
+  await expect(composer).toHaveValue('保留的补充说明');
+});
+
+test('a narrow panel keeps the answer, stop and steer controls reachable and accepts a custom response', async ({ page }) => {
+  const { panel, calls, composer } = await workingSession(page);
+  const section = panel.getByRole('region', { name: 'Agent 向你提问' });
+  await page.setViewportSize({ width: 375, height: 740 });
+  await expect(section.getByRole('button', { name: choices[2] })).toBeInViewport();
+  await page.setViewportSize({ width: 375, height: 500 });
+  await expect(section.getByRole('button', { name: '提交回答' })).toBeInViewport();
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeInViewport();
+  await expect(panel.getByRole('button', { name: '立即插话' })).toBeInViewport();
+  await section.getByLabel(/其他回答/).fill('只写字幕');
+  await section.getByRole('button', { name: '提交回答' }).click();
+  await expect(section).toBeHidden();
+  expect(calls.find((item) => item.method === 'answer')?.params.answers).toEqual({
+    question_0: 'None of the above', question_0_note: '只写字幕',
+  });
+  await expect(composer).toHaveValue('');
+});
+
+test('sending while busy steers without stopping the task and a failed send retains the text', async ({ page }) => {
+  const { panel, calls, composer, control } = await workingSession(page, { ask: false });
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+  await composer.fill('先不用配音');
+  await composer.press('Enter');
+  await expect(composer).toHaveValue('');
+  expect(calls.find((item) => item.method === 'steer')?.params).toEqual({
+    agent: 'codex', sessionId: 's1', text: '先不用配音', images: [], runId: 'turn-1',
+  });
+  control.fail = true;
+  await composer.fill('加一段空镜');
+  await panel.getByRole('button', { name: '立即插话' }).click();
+  await expect(panel.getByText('未能确认送达')).toBeVisible();
+  await expect(composer).toHaveValue('加一段空镜');
+  expect(calls.filter(({ method }) => ['prompt', 'cancel'].includes(method))).toHaveLength(0);
+  await expect(panel.getByRole('region', { name: '待发送消息' })).toHaveCount(0);
+});
+
+test('legacy question choices and typed notes queue until the current turn finishes and support withdrawal', async ({ page }) => {
+  const { panel, calls, composer, snapshot } = await workingSession(page, { native: false, steering: false });
+  const section = panel.getByRole('region', { name: '快捷回复' });
+  await section.getByRole('button', { name: choices[0] }).click();
+  await section.getByRole('button', { name: '加入待发送' }).click();
+  const queued = panel.getByRole('region', { name: '待发送消息' });
+  await expect(queued).toContainText(choices[0]);
+  await composer.fill('第二条消息');
+  await composer.press('Enter');
+  await expect(queued).toContainText('第二条消息');
+  await queued.getByRole('button', { name: '撤回第 1 条待发送消息' }).click();
+  expect(calls.some(({ method }) => ['answer', 'prompt', 'steer', 'cancel'].includes(method))).toBe(false);
+  snapshot.running = false;
+  snapshot.seq++;
+  snapshot.stopReason = 'end_turn';
+  await expect(queued).toBeHidden({ timeout: 10000 });
+  expect(calls.filter(({ method }) => method === 'prompt').map((item) => item.params.text)).toEqual(['第二条消息']);
+});
+
+test('a steering race queues only on promptRequired and Stop pauses further sends', async ({ page }) => {
+  const { panel, calls, composer, control } = await workingSession(page, { ask: false });
+  control.outcome = 'promptRequired';
+  await composer.fill('等这一轮结束再修改');
+  await composer.press('Enter');
+  const queue = panel.getByRole('region', { name: '待发送消息' });
+  await expect(queue).toContainText('等这一轮结束再修改');
+  await panel.getByRole('button', { name: '停止', exact: true }).click();
+  await expect(queue).toContainText('暂停');
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeHidden({ timeout: 10000 });
+  expect(calls.filter((c) => c.method === 'prompt')).toHaveLength(0);
+  await queue.getByRole('button', { name: /撤回/ }).click();
+  await expect(queue).toBeHidden();
+});
 
 test('connects a computer with one command and remembers the choice', async ({ page }) => {
   const { panel } = await open(page, { paired: false });
-  await panel.getByRole('button', { name: '获取连接命令' }).click();
+  await panel.getByRole('button', { name: '开始连接' }).click();
   const command = panel.locator('.local-agent-command code');
   await panel.getByRole('button', { name: 'Windows', exact: true }).click();
-  await expect(command).toHaveText(/^irm .+\/downloads\/dreamina-agent-bridge\.mjs .+ --server http:\/\/127\.0\.0\.1:4178\/api --code ABCDEFGH2345\.[\w-]{43}$/);
+  await panel.getByText('终端连接与高级设置').click();
+  await expect(command).toHaveText(/^irm .+\/downloads\/dreamina-agent-bridge\.mjs .+ --install --server http:\/\/127\.0\.0\.1:4178\/api --code ABCDEFGH2345\.[\w-]{43}$/);
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
   await page.reload();
   await expect(panel.getByRole('button', { name: '我的 agent' })).toHaveAttribute('aria-pressed', 'true');
@@ -80,13 +238,277 @@ test('a blocked clipboard offers manual copy and an expired pairing hides the co
     json: { id: 'offline', code: 'ABCDEFGH2345', expiresIn: 3 },
   }));
   await page.route('**/api/local-agent/pairings/offline', route => route.abort());
-  await panel.getByRole('button', { name: '获取连接命令' }).click();
+  await panel.getByRole('button', { name: '开始连接' }).click();
+  await panel.getByRole('button', { name: 'Windows', exact: true }).click();
+  await panel.getByText('终端连接与高级设置').click();
   await panel.getByRole('button', { name: '复制命令' }).click();
   const manual = panel.getByLabel('复制失败，请手动复制命令');
   await expect(manual).toHaveValue(/--code ABCDEFGH2345/);
   await expect(panel.getByText('上一个连接码已过期。')).toBeVisible({ timeout: 7000 });
   await expect(manual).toHaveCount(0);
   await expect(panel.locator('.local-agent-command')).toHaveCount(0);
+});
+
+test('a downloaded Windows assistant never contains the authorization secret', async ({ page }) => {
+  const { panel } = await open(page, { paired: false });
+  await page.route('**/api/local-agent/pairings/pair-1', route => route.fulfill({ json: { status: 'waiting' } }));
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+  await panel.getByRole('button', { name: '开始连接' }).click();
+  await panel.getByRole('button', { name: 'Windows', exact: true }).click();
+  const downloading = page.waitForEvent('download');
+  await panel.getByRole('button', { name: '复制授权码并下载助手' }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe('Dreamina-Agent-Setup.cmd');
+  const file = await readFile(await download.path(), 'utf8');
+  const code = await panel.getByLabel('请手动复制授权码').inputValue();
+  expect(code).toMatch(/^ABCDEFGH2345\.[\w-]{43}$/);
+  expect(file).not.toContain(code.split('.')[1]);
+  expect(file).toContain('InputBox');
+});
+
+test('local outputs render inline and open through signed file IDs with a sandboxed HTML preview', async ({ page }) => {
+  const { panel } = await open(page, { permissions: false });
+  const root = 'C:/Users/test/.dreamina-agent/workspace/';
+  const files = [
+    { id: 'pic', name: '封面.webp', mime: 'image/webp', inline: true },
+    { id: 'doc', name: '提示词 1.txt', mime: 'text/plain' },
+    { id: 'html', name: '预演.html', mime: 'text/html' },
+    { id: 'archive', name: '完整制作包.zip', mime: 'application/zip' },
+  ].map((file) => ({ ...file, href: root + file.name }));
+  const content = new Map([
+    ['pic', await readFile('src/assets/shot-templates/portrait.webp')],
+    ['doc', Buffer.from('测试提示词\n保留原有画面和构图。')],
+    ['html', Buffer.from('<button onclick="this.textContent = self.origin">下一镜</button>')],
+    ['archive', Buffer.from([80, 75, 3, 4, 255, 7, 0, 15])],
+  ]);
+  const text = `![预览](${files[0].href})\n\n[查看提示词](${files[1].href}) · [交互预演](${files[2].href}) · [下载制作包](${files[3].href})`
+    + '\n\n![外部图片](https://example.invalid/example.png) [安全链接](https://example.org/) [危险链接](javascript:alert)';
+  const requested: string[] = [];
+  const previewPolicy = (await readFile('dreamina_studio_tls.conf', 'utf8')).split('location = /agent-preview.html')[1]
+    .match(/Content-Security-Policy "([^"]+)"/)![1];
+  await page.route('**/agent-preview.html', async (route) => route.fulfill({
+    path: 'public/agent-preview.html', contentType: 'text/html; charset=utf-8',
+    headers: { 'Content-Security-Policy': previewPolicy, 'X-Frame-Options': 'SAMEORIGIN' },
+  }));
+  await page.route('**/api/local-agent/bridges/pc-1/call', async (route) => {
+    const { payload, signature } = route.request().postDataJSON();
+    const { method, params } = JSON.parse(payload);
+    if (method === 'sessions') return route.fallback();
+    if (method === 'open') return route.fulfill({ json: { result: {
+      agent: 'claude', sessionId: 's1', seq: 2, cwd: root, running: false, fileLinks: true, siteTools: true,
+      items: [
+        { id: 'edit', type: 'tool', title: 'Editing files', kind: 'edit', status: 'completed', paths: ['story.js', 'build.js'],
+          diffs: [{ path: 'story.js', oldText: '', newText: '写入分镜' }] },
+        { id: 'output', type: 'assistant', text, files },
+      ],
+    } } });
+    expect(method).toBe('file');
+    expect(params).toMatchObject({ itemId: 'output', sessionId: 's1', agent: 'claude' });
+    expect(payload).not.toMatch(/C:|workspace|test-token/);
+    const sign = (s: string) => createHmac('sha256', Buffer.from('A'.repeat(43), 'base64url')).update(s).digest('base64url');
+    expect(signature).toBe(sign(payload));
+    const file = files.find((entry) => entry.id === params.fileId)!;
+    requested.push(file.id);
+    const bytes = content.get(file.id)!;
+    const body = JSON.stringify({ fileId: file.id, name: file.name, mime: file.mime, size: bytes.length, version: '1',
+      offset: params.offset, data: bytes.subarray(params.offset, params.offset + 8192).toString('base64') });
+    return route.fulfill({ json: { result: { payload: body, signature: sign('studio-file-v1:' + body) } } });
+  });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const image = panel.getByRole('img', { name: '预览', exact: true });
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  expect(requested).toEqual(['pic', 'pic']);
+  await expect(panel.locator('.agent-markdown img')).toHaveCount(1);
+  await expect(panel.getByRole('link', { name: '安全链接' })).toHaveAttribute('href', 'https://example.org/');
+  await expect(panel.getByRole('link', { name: '危险链接' })).toHaveCount(0);
+  await image.click();
+  await page.getByRole('button', { name: '关闭图片预览' }).click();
+  await panel.getByRole('button', { name: '查看提示词' }).click();
+  await expect(page.getByRole('dialog').locator('pre')).toContainText('保留原有画面和构图');
+  await page.getByRole('button', { name: '关闭文件预览' }).click();
+  await panel.getByRole('button', { name: '交互预演' }).click();
+  const demo = page.frameLocator('.agent-result-dialog iframe').frameLocator('iframe').getByRole('button');
+  await demo.click();
+  await expect(demo).toHaveText('null');
+  expect(await demo.evaluate(() => {
+    try { return !!window.top?.document; } catch { return false; }
+  })).toBe(false);
+  await page.getByRole('button', { name: '关闭文件预览' }).click();
+  const [zip] = await Promise.all([page.waitForEvent('download'), panel.getByRole('button', { name: '下载制作包' }).click()]);
+  expect(zip.suggestedFilename()).toBe('完整制作包.zip');
+  expect(await readFile(await zip.path())).toEqual(content.get('archive'));
+  await panel.getByText('已编辑 2 个文件').click();
+  await panel.locator('.agent-result-changes summary').filter({ hasText: 'story.js' }).click();
+  await expect(panel.locator('.agent-result-changes pre')).toContainText('写入分镜');
+});
+
+test('disconnect from a chat, keep pairing, recover the selected agent and its own working folder', async ({ page }) => {
+  const { panel, calls, pc } = await open(page, { permissions: false });
+  const dsh = panel.getByRole('button', { name: 'DeepSeek Harness', exact: true });
+  await dsh.click();
+  const folders = panel.getByRole('button', { name: /工作文件夹/ });
+  await folders.click();
+  await panel.getByRole('option', { name: /剪辑/ }).click();
+  await panel.getByRole('button', { name: 'Claude Code', exact: true }).click();
+  await expect(folders).toContainText('film');
+  await dsh.click();
+  await expect(folders).toContainText('剪辑');
+  await panel.getByRole('button', { name: '新对话', exact: true }).click();
+  await panel.getByRole('button', { name: /切换至登录账号/ }).click();
+  await expect.poll(() => calls.find((call) => call.method === 'configure')?.params).toMatchObject({ agent: 'dsh', id: 'model', value: 'account' });
+  await panel.getByRole('button', { name: '断开', exact: true }).click();
+  await expect(panel.getByText('已断开连接')).toBeVisible();
+  expect(pc.disconnects).toBe(1);
+  await expect(panel.locator('.local-agent-saved')).toContainText('剪辑');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_local_agent_keys')!)['browser-user:pc-1'])).toBe('A'.repeat(43));
+  pc.online = true;
+  await page.reload();
+  await expect(dsh).toHaveAttribute('aria-pressed', 'true');
+  await expect(folders).toContainText('剪辑');
+});
+
+test('an older bridge can disconnect from home and upgrade without another pairing code', async ({ page }) => {
+  const { panel } = await open(page, { quickStart: false });
+  await panel.getByRole('button', { name: '断开', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '下载连接助手' })).toBeVisible();
+  const command = panel.locator('.local-agent-command code').first();
+  await expect(command).toContainText('--install --server');
+  await expect(command).not.toContainText('--code');
+});
+
+test('a failed disconnect keeps the computer available and shows the actual error', async ({ page }) => {
+  const { panel } = await open(page);
+  await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
+  await page.route('**/api/local-agent/bridges/pc-1/disconnect', route => route.fulfill({
+    status: 409, json: { detail: '电脑已重新连接，请确认后再断开' },
+  }));
+  await panel.getByRole('button', { name: '断开', exact: true }).click();
+  await expect(panel.getByRole('alert')).toContainText('请确认后再断开');
+  await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
+  await expect(panel.getByRole('button', { name: '断开', exact: true })).toBeEnabled();
+});
+
+test('library picker sends original images in selection order, without the thumbnail URL or another upload', async ({ page }) => {
+  const { panel, calls } = await open(page, { library: true, permissions: false, siteTools: true });
+  const originals: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes('/agent/uploads/')) originals.push(request.method() + ' ' + path);
+  });
+  await panel.getByText('桌面上的分镜讨论').click();
+  await panel.getByRole('button', { name: '从素材库选择图片' }).click();
+  const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
+  await dialog.getByRole('button', { name: '场景', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '旅人.webp' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '雨夜街头.webp' }).click();
+  await dialog.getByRole('button', { name: '全部', exact: true }).click();
+  await dialog.getByLabel('搜索素材库图片').fill('旅');
+  await dialog.getByRole('button', { name: '旅人.webp' }).click();
+  await dialog.getByRole('button', { name: '添加 2 / 4' }).click();
+  const composer = panel.locator('form.agent-composer:visible');
+  await expect(composer.locator('.local-agent-images img')).toHaveCount(2);
+  await expect(composer.getByRole('button', { name: '网站权限：关闭' })).toBeVisible();
+  expect(originals).toEqual([]);
+  await composer.getByRole('textbox').fill('用这两张图设计一组镜头');
+  await composer.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(composer.locator('.local-agent-images')).toHaveCount(0);
+  const prompt = calls.find(({ method }) => method === 'prompt')!.params;
+  expect(originals).toEqual(['GET /api/agent/uploads/atmosphere', 'GET /api/agent/uploads/portrait']);
+  expect(prompt.images).toEqual(Array(2).fill({ data: expect.stringMatching(/^\/9j\//), mimeType: 'image/jpeg' }));
+  expect(prompt.text).toMatch(/^用这两张图设计一组镜头[\s\S]+atmosphere.+portrait/);
+  expect(JSON.stringify(prompt)).not.toMatch(/private-thumb|test-token|thumbUrl|siteTurn/);
+  await panel.getByRole('button', { name: '同步本机最新内容' }).click();
+  await expect(panel.locator('.agent-message.user p')).toHaveText('用这两张图设计一组镜头');
+  await expect(panel.locator('.agent-message.user .local-agent-images img')).toHaveCount(2);
+});
+
+test('asset card and drag target My Agent without duplicating or leaking into the director', async ({ page }) => {
+  const { panel } = await open(page, { library: true });
+  await panel.getByText('桌面上的分镜讨论').click();
+  await page.getByRole('button', { name: '打开资产库', exact: true }).click();
+  const card = page.locator('[data-asset-id="portrait"]');
+  await card.hover();
+  await card.getByRole('button', { name: '将 旅人.webp 发给 我的 Agent' }).click();
+  const form = panel.locator('form.agent-composer:visible');
+  await expect(form.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
+  await card.locator('.asset-tile-thumb').dragTo(form.getByRole('textbox'));
+  await expect(form.locator('.local-agent-images img')).toHaveCount(1);
+  await page.locator('[data-asset-id="product"] .asset-tile-thumb').dragTo(form.getByRole('textbox'));
+  await expect(form.locator('.local-agent-images img')).toHaveCount(2);
+  await form.getByRole('button', { name: '移除 旅人.webp' }).click();
+  await panel.getByRole('button', { name: 'AI 导演', exact: true }).click();
+  await expect(panel.getByLabel('给 AI 导演发消息')).toBeVisible();
+  await expect(form.locator('.agent-reference-tile')).toHaveCount(0);
+  await card.hover();
+  await card.getByRole('button', { name: '将 旅人.webp 发给 AI 导演' }).click();
+  await expect(form.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
+  await panel.getByRole('button', { name: '我的 Agent', exact: true }).click();
+  await expect(form.getByRole('button', { name: '移除 保温杯.webp' })).toBeVisible();
+  await expect(form.locator('.local-agent-images img')).toHaveCount(1);
+});
+
+test('Harness accepts a library reference with no text or vision support and does not change permissions', async ({ page }) => {
+  const { panel, calls } = await open(page, { library: true, permissions: false });
+  await panel.getByRole('button', { name: 'DeepSeek Harness', exact: true }).click();
+  await panel.getByRole('button', { name: '新对话', exact: true }).click();
+  await panel.getByRole('button', { name: '从素材库选择图片' }).click();
+  const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
+  await dialog.getByRole('button', { name: '雨夜街头.webp' }).click();
+  await dialog.getByRole('button', { name: /添加 1/ }).click();
+  await expect(panel.getByText(/仅发送素材名称/)).toBeVisible();
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await expect.poll(() => calls.find((c) => c.method === 'prompt')?.params).toMatchObject({
+    agent: 'dsh', images: [], text: expect.stringMatching(/imageIds[\s\S]+atmosphere.+雨夜街头\.webp.+场景/),
+  });
+  expect(JSON.stringify(calls)).not.toMatch(/private-thumb|test-token|siteTurn/);
+});
+
+test('Windows workspace stages an asset before choosing a local chat and handles mixed attachments', async ({ page }) => {
+  const { calls } = await open(page, { library: true, permissions: false });
+  await page.goto('/?desktop=1#/create');
+  await page.reload();
+  await page.getByRole('radiogroup', { name: '工作模式' }).getByRole('radio', { name: '导演' }).click();
+  const panel = page.getByRole('main', { name: 'AI 导演' });
+  await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
+  await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '打开资产库' }).click();
+  await page.getByRole('button', { name: '将 旅人.webp 发给 我的 Agent' }).click();
+  await expect(panel.getByText(/已选 1 张素材库图片/)).toBeVisible();
+  await panel.getByText('桌面上的分镜讨论').click();
+  await expect(panel.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
+  await panel.locator('.local-agent .agent-composer-footer input[type=file]').setInputFiles('src/assets/shot-templates/turntable.webp');
+  await expect(panel.getByRole('button', { name: '移除 turntable.webp' })).toBeVisible();
+  const button = panel.getByRole('button', { name: '从素材库选择图片' });
+  await button.click();
+  const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
+  await expect(dialog.getByRole('button', { name: '旅人.webp' })).toBeDisabled();
+  await dialog.getByRole('button', { name: '雨夜街头.webp' }).click();
+  await dialog.getByRole('button', { name: '保温杯.webp' }).click();
+  await expect(dialog.getByRole('button', { name: '白色运动鞋.webp' })).toBeDisabled();
+  await dialog.getByRole('button', { name: '添加 2 / 2' }).click();
+  await expect(button).toBeDisabled();
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await expect.poll(() => calls.find(({ method }) => method === 'prompt')?.params.images).toHaveLength(4);
+  expect(calls.find(({ method }) => method === 'prompt')?.params.text).toContain('"index":3,"id":"atmosphere"');
+});
+
+test('a failed original download preserves the draft and never sends a partial message', async ({ page }) => {
+  const { panel, calls } = await open(page, { library: true, permissions: false });
+  await panel.getByText('桌面上的分镜讨论').click();
+  await panel.getByRole('button', { name: '从素材库选择图片' }).click();
+  const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
+  await dialog.getByRole('button', { name: '旅人.webp' }).click();
+  await dialog.getByRole('button', { name: /添加 1/ }).click();
+  await page.route('**/api/agent/uploads/portrait', route => route.fulfill({ status: 404, json: { detail: '文件已删除' } }), { times: 1 });
+  const composer = panel.getByLabel('给 Claude Code 发消息');
+  await composer.fill('描述这张图片');
+  await composer.press('Enter');
+  await expect(panel.getByRole('alert')).toContainText('无法读取「旅人.webp」');
+  expect(calls.some(({ method }) => method === 'prompt')).toBe(false);
+  await expect(composer).toHaveValue('描述这张图片');
+  await expect(panel.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
+  await composer.press('Enter');
+  await expect(composer).toHaveValue('');
+  expect(calls.filter(({ method }) => method === 'prompt')).toHaveLength(1);
 });
 
 test('continues a desktop conversation, answers a permission request and fills a prompt', async ({ page }) => {

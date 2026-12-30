@@ -848,8 +848,17 @@ function Workspace({
     query.addEventListener('change', handleChange);
     return () => query.removeEventListener('change', handleChange);
   }, [desktop]);
-  // Library images waiting to be attached to the AI director's next message.
+  // Keep the two destinations separate even while the side panel is loading.
   const [agentAssetQueue, setAgentAssetQueue] = useState([]);
+  const [localAgentSelected, setLocalAgentSelected] = useState(false);
+  const [localAssetQueue, setLocalAssetQueue] = useState([]);
+  const [libraryCatalog, setLibraryCatalog] = useState({ items: [], loading: true, error: '' });
+  const clearLocalAssets = useCallback((taken) => setLocalAssetQueue((current) => (
+    current.filter((item) => !taken.includes(item))
+  )), []);
+  const localLibrary = useMemo(() => ({
+    ...libraryCatalog, refresh: refreshAssetLibrary, pending: localAssetQueue, clearPending: clearLocalAssets,
+  }), [libraryCatalog, refreshAssetLibrary, localAssetQueue, clearLocalAssets]);
   const [assetDropActive, setAssetDropActive] = useState(false);
   const imageReferenceLimit = referenceLimits.image[1];
   const suggestedReferenceType = taskType === 'text2video' ? 'image2video' : taskType === 'text2image' ? 'image2image' : '';
@@ -943,7 +952,8 @@ function Workspace({
 
   function sendAssetToAgent(asset) {
     if (!asset?.id) return;
-    setAgentAssetQueue((current) => (
+    const enqueue = localAgentSelected ? setLocalAssetQueue : setAgentAssetQueue;
+    enqueue((current) => (
       current.some((item) => item.id === asset.id)
         ? current
         : [...current, { id: asset.id, name: asset.name, ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}) }]
@@ -957,7 +967,9 @@ function Workspace({
     updateAgentOpen(true);
   }
 
-  const handleLibraryAssetsChange = useCallback((readyAssets) => {
+  const handleLibraryAssetsChange = useCallback((readyAssets, state) => {
+    setLibraryCatalog({ ...state, items: readyAssets.filter((asset) => !asset.mediaType || asset.mediaType === 'image')
+      .map(({ id, name, category, thumbUrl }) => ({ id, name, category, thumbUrl })) });
     const previous = libraryAssetNamesRef.current;
     const next = new Map();
     for (const asset of readyAssets || []) {
@@ -3096,6 +3108,7 @@ function Workspace({
         onSwitchReferenceMode={handleReferenceMode}
         onUseInComposer={handleUseAssetInComposer}
         onSendToAgent={handleSendAssetToAgent}
+        agentTarget={localAgentSelected ? '我的 Agent' : 'AI 导演'}
         onAssetDeleted={handlePanelAssetDeleted}
         onAssetsChange={handleLibraryAssetsChange}
       />
@@ -3586,6 +3599,8 @@ function Workspace({
             requestedConversation={agentConversationRequest}
             onHistoryChange={desktop ? setDesktopAgentHistory : undefined}
             pendingAssets={agentAssetQueue}
+            localLibrary={localLibrary}
+            onLocalModeChange={setLocalAgentSelected}
             onPendingAssetsTaken={handleClearPendingAssets}
             pendingInspiration={agentInspiration}
             onPendingInspirationTaken={clearAgentInspiration}
