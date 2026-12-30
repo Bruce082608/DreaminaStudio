@@ -95,7 +95,7 @@ export async function withStudioMemory(text, token, workspace, signal, siteMode 
   signal.throwIfAborted();
   const data = studioSnapshot({ settings, billing, usage }, workspace);
   if (siteMode !== 'off') {
-    data.网站工具 = (siteMode === 'write' ? '读写' : '只读') + '。站内任务用 dreamina_studio 的 studio_search、studio_schema、studio_call、studio_result。可查 workspace_draft，勿向用户索要登录令牌。';
+    data.网站工具 = (siteMode === 'write' ? '读写' : '只读') + '。站内任务用 dreamina_studio 的 studio_search、studio_schema、studio_call、studio_result。可查 workspace_draft。查进度优先用 studio_run_status，旧版用 get_agent_run。网站工具断开时请用户在原会话恢复，勿改用窗口自动化、索取登录令牌或重复提交。';
   }
   const json = JSON.stringify(data).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return (text || '〔仅发送图片〕') + HEADER + GUIDE + json + END;

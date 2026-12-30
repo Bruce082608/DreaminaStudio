@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { CommandVerifier, StudioPipe } from '../../public/downloads/dreamina-agent-bridge.mjs';
 
 const user = { id: 'browser-user', name: 'Browser User', email: 'browser@example.com', role: 'user', status: 'active', creditBalance: 10000 };
 const agents = [{ id: 'claude', name: 'Claude Code', problem: '', images: true, history: true },
@@ -16,23 +17,23 @@ const photos = [
 ].map((asset) => ({ ...asset, size: 32064, mediaType: 'image', thumbUrl: `/api/thumbs/_assets/${asset.id}?signature=private-thumb` }));
 
 /** The page with a fake site; `calls` collects what the browser asked the computer to do. */
-async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user', quickStart = true, library = false } = {}) {
+async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user', quickStart = true, library = false, token = 'test-token' } = {}) {
   const account = { ...user, role };
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let connected = paired;
   const pc = { ...bridge, quickStart, disconnects: 0 };
-  await page.addInitScript(({ user, paired }) => {
+  await page.addInitScript(({ user, paired, token }) => {
     if (window !== window.top) return;
-    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({ token: 'test-token', user }));
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({ token, user }));
     localStorage.setItem('dreamina_studio_agent_open', '1');
     localStorage.setItem('dreamina_asset_library_open', '0');
     if (paired) localStorage.setItem('dreamina_local_agent_keys', JSON.stringify({ 'browser-user:pc-1': 'A'.repeat(43) }));
-  }, { user: account, paired });
+  }, { user: account, paired, token });
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api', '');
     const reply = (json: unknown) => route.fulfill({ json });
-    if (path === '/auth/refresh') return reply({ token: 'test-token', user: account });
+    if (path === '/auth/refresh') return reply({ token, user: account });
     if (path === '/billing/me') return reply({ balance: 10000, pricing: null, transactions: [], packages: [] });
     if (path === '/models/availability') return reply({ enabled: {}, defaultVideoModel: 'seedance2.0fast', updatedAt: 1 });
     if (path === '/agent/folders') return reply({ folders: [], unfiledKey: 'folder:unfiled' });
@@ -640,6 +641,41 @@ test('workspace memory refreshes before signing, supports opt-out and leaves sla
   await expect(toggle).not.toBeChecked();
 });
 
+test('the compact toolbar keeps permissions, memory, uploads and library on one row', async ({ page }) => {
+  const { panel } = await open(page, { permissions: false, siteTools: true, role: 'super_admin' });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const row = panel.getByRole('group', { name: '网站权限与参考素材' });
+  await expect(row.getByRole('button', { name: '网站权限：关闭' })).toHaveText('网站工具关闭');
+  await row.getByRole('button', { name: '网站权限：关闭' }).click();
+  const write = row.getByRole('option', { name: '读写 · 超级管理员' });
+  await expect(write).toHaveAccessibleDescription(/消耗积分/);
+  await write.click();
+  const access = row.getByRole('button', { name: '网站权限：读写 · 超级管理员' });
+  await expect(access).toHaveText('网站读写');
+  await expect(access).toHaveAccessibleDescription(/消耗积分/);
+  await row.getByRole('checkbox', { name: '工作记忆' }).check();
+  await row.getByLabel('网站工具文件').setInputFiles({ name: 'script.txt', mimeType: 'text/plain', buffer: Buffer.from('draft') });
+  const remove = row.getByRole('button', { name: '清空站内文件' });
+  const library = row.getByRole('button', { name: '从素材库选择图片' });
+  for (const width of [1440, 375, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expect(remove).toBeInViewport();
+    await expect(library).toBeInViewport({ ratio: 0.99 });
+    await expect.poll(() => row.evaluate((bar) => {
+      const label = bar.querySelector('strong')!;
+      return bar.scrollWidth <= bar.clientWidth && bar.clientHeight < 50 && label.scrollWidth <= label.clientWidth;
+    })).toBe(true);
+  }
+  await remove.click();
+  await expect(remove).toBeHidden();
+  await access.click();
+  await row.getByRole('option', { name: '仅读取' }).click();
+  await expect(row.getByLabel('网站工具文件')).toHaveCount(0);
+  await expect(row.getByRole('checkbox', { name: '工作记忆' })).toBeChecked();
+  await library.click();
+  await expect(page.getByRole('dialog', { name: '从素材库选择图片' })).toBeVisible();
+});
+
 test('only this tab can execute signed site tools, once, and return the result through the bridge', async ({ page }) => {
   const { panel, calls } = await open(page, { siteTools: true, role: 'super_admin', permissions: false });
   await panel.getByText('桌面上的分镜讨论').click();
@@ -676,6 +712,90 @@ test('only this tab can execute signed site tools, once, and return the result t
     .toMatchObject({ id: 'valid', result: { paused: false } });
   expect(writes).toBe(1);
   expect(JSON.stringify(calls)).not.toMatch(/test-token|hidden/);
+});
+
+test('hidden Agent handles a lost event, renewed login and lost acknowledgements without repeating a write', async ({ page }) => {
+  const token = (nonce: string) => Buffer.from(JSON.stringify({ email: user.email, tv: 1, nonce })).toString('base64url') + '.sig';
+  const { panel } = await open(page, { token: token('first'), siteTools: true, permissions: false });
+  const key = 'A'.repeat(43);
+  const verify = new CommandVerifier(() => [key]);
+  const pipe = new StudioPipe(() => {}); // Simulate an event stream with every tool event dropped.
+  let writes = 0, claims = 0, results = 0;
+  let authorized = '';
+  await page.route('**/api/local-agent/bridges/pc-1/call', async (route) => {
+    const { payload, signature } = route.request().postDataJSON();
+    const { method, params, signingKey } = verify.verify(payload, signature);
+    if (method === 'prompt') {
+      expect(params.siteProtocol).toBe(2);
+      pipe.begin(params.siteTurn, signingKey, params.siteMode);
+      return route.fulfill({ json: { result: { runId: 'turn', siteProtocol: 2 } } });
+    }
+    if (method === 'siteSync') return route.fulfill({ json: { result: pipe.sync(params.turn, signingKey) } });
+    if (method === 'siteClaim') {
+      const result = pipe.claim(params, signingKey);
+      if (++claims === 1) return route.abort('failed');
+      return route.fulfill({ json: { result } });
+    }
+    if (method === 'siteResult') {
+      pipe.answer(params, signingKey);
+      if (++results === 1) return route.abort('failed');
+      return route.fulfill({ json: { result: {} } });
+    }
+    return route.fallback();
+  });
+  await page.route('**/api/auth/me', async (route) => {
+    writes++;
+    authorized = route.request().headers().authorization;
+    return route.fulfill({ json: { user: { name: 'new-name' } } });
+  });
+  try {
+    await panel.getByText('桌面上的分镜讨论').click();
+    await panel.getByRole('button', { name: '网站权限：关闭' }).click();
+    await panel.getByRole('option', { name: '读写' }).click();
+    const input = panel.getByLabel('给 Claude Code 发消息');
+    await input.fill('更改昵称');
+    await input.press('Enter');
+    await expect.poll(() => pipe.active?.mode).toBe('write');
+    await panel.getByRole('button', { name: '全部对话' }).click();
+    await panel.getByRole('button', { name: 'AI 导演', exact: true }).click();
+    await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: { token: token('next'), user } }));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || '{}').token)).toBe(token('next'));
+    const task = pipe.request({ tool: 'studio_call', args: { operation: 'update_me', body: { name: 'new-name' } } });
+    await expect.poll(() => results, { timeout: 12000 }).toBe(2);
+    expect((await task).result).toEqual({ user: { name: 'new-name' } });
+    expect(claims).toBe(2);
+    expect(writes).toBe(1);
+    expect(authorized).toBe('Bearer ' + token('next'));
+  } finally {
+    pipe.end();
+  }
+});
+
+test('a reopened page can explicitly restore tools for the running turn with the original access only', async ({ page }) => {
+  const { panel } = await open(page, { permissions: false, siteTools: true });
+  let resume: Record<string, unknown> | null = null;
+  await page.route('**/api/local-agent/bridges/pc-1/call', async (route) => {
+    const { method, params } = JSON.parse(route.request().postDataJSON().payload);
+    if (method === 'open') return route.fulfill({ json: { result: {
+      agent: 'claude', sessionId: 's1', seq: 7, cwd: 'D:\\film', siteTools: true, siteAccess: 'read', running: true,
+      runId: 'running', config: [mode], items: [], title: '原对话',
+    } } });
+    if (method === 'siteResume') {
+      resume = params;
+      return route.fulfill({ json: { result: { siteProtocol: 2, runId: 'running' } } });
+    }
+    return route.fallback();
+  });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const restore = panel.getByRole('button', { name: '在此页恢复网站工具' });
+  await expect(restore).toBeVisible();
+  expect(resume).toBeNull();
+  await expect(panel.getByRole('button', { name: '网站权限：仅读取' })).toBeDisabled();
+  await restore.click();
+  await expect.poll(() => resume).toMatchObject({ siteMode: 'read', runId: 'running', sessionId: 's1', siteProtocol: 2 });
+  await expect(restore).toBeHidden();
+  expect(JSON.stringify(resume)).not.toContain('test-token');
 });
 
 test('the director comes back with its own conversation when chosen', async ({ page }) => {

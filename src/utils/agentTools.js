@@ -99,7 +99,7 @@ async function readResponse(response, name) {
 
 // An in-memory capability belongs to one sending tab, one account and one turn.
 // Keep large results here, so paging them never repeats a mutation.
-export function studioTurn({ token, role, mode, files = [], onChange, signal, workspace, onFillPrompt }) {
+export function studioTurn({ token, getToken = () => token, role, mode, files = [], onChange, signal, workspace, onFillPrompt }) {
   const pages = new Map();
   let draft = workspace?.draft;
   function page(id, offset = 0, search = '') {
@@ -109,7 +109,7 @@ export function studioTurn({ token, role, mode, files = [], onChange, signal, wo
     if (start < 0) return { found: false };
     return { resultId: id, offset: start, total: raw.length, text: raw.slice(start, start + PAGE) };
   }
-  return async ({ tool, args = {} }) => {
+  return async ({ tool, args = {} }, deadline) => {
     signal.throwIfAborted();
     if (tool === 'studio_search') {
       const words = String(args.query || '').trim().toLowerCase().split(/\s+/);
@@ -132,9 +132,23 @@ export function studioTurn({ token, role, mode, files = [], onChange, signal, wo
       data = { filled: true, submitted: false };
     } else if (tool === 'studio_call') {
       const { path, options } = buildStudioRequest(name, args, op, files);
-      options.headers.Authorization = 'Bearer ' + token;
-      const response = await backendFetch(API_BASE_URL + path, { ...options, signal });
-      data = await readResponse(response, name);
+      options.headers.Authorization = 'Bearer ' + getToken();
+      // Leave time to return even a slow response. Cover body reads as well
+      // as headers, and never submit another website action on timeout.
+      const timeout = new AbortController();
+      const limit = op.method === 'GET' ? 35000 : 130000;
+      const budget = deadline ? Math.min(limit, deadline - Date.now() - 10000) : limit;
+      if (budget <= 0) throw new Error('网站请求已过期，未执行。');
+      const timer = setTimeout(() => timeout.abort(), budget);
+      try {
+        const response = await backendFetch(API_BASE_URL + path, { ...options, signal: AbortSignal.any([signal, timeout.signal]) });
+        data = await readResponse(response, name);
+      } catch (error) {
+        if (!timeout.signal.aborted) throw error;
+        throw new Error(op.method === 'GET' ? '网站查询超时，请检查连接。' : '网站操作超时，结果未知，请先核对，勿重复提交。', { cause: error });
+      } finally {
+        clearTimeout(timer);
+      }
       if (op.method !== 'GET') onChange?.(op.path);
     } else throw new Error('未知网站工具');
     const raw = JSON.stringify(data, (key, value) => tool !== 'studio_schema' && secrets.test(key) ? undefined : value);

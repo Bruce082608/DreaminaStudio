@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  Agent, StudioPipe, checkServer, CommandRouter, CommandVerifier, findHarnessWindows, isFullAccess, launcherFile, Outbox, parseArguments,
+  Agent, StudioPipe, checkServer, childEnvironment, CommandRouter, CommandVerifier, findHarnessWindows, isFullAccess, launcherFile, Outbox, parseArguments,
   questionForm, serve, Session, sign, Site, verifyLaunch, versionAtLeast,
 } from '../../public/downloads/dreamina-agent-bridge.mjs';
 import { applySessionUpdate, completedEdits, createBrowserKey, launchUrl, readAgentFile, signCommand, verifySiteEvent } from '../../src/utils/localAgent.js';
@@ -325,6 +325,17 @@ test('full access requires local opt-in and uses the native mode for permission 
   await run('cancel', { sessionId });
 });
 
+test('standalone Windows Codex does not inherit a desktop-only sandbox provisioner', () => {
+  const parent = { CODEX_WINDOWS_REGISTERED_CORE: '1', CODEX_PERMISSION_PROFILE: 'workspace',
+    CODEX_HOME: 'D:\\user', PATH: 'D:\\tools' };
+  const env = childEnvironment({ CODEX_PATH: 'D:\\tools\\codex.exe' }, 'codex', parent, true);
+  assert.deepEqual(env, { CODEX_HOME: parent.CODEX_HOME, PATH: parent.PATH,
+    CODEX_PERMISSION_PROFILE: 'workspace', CODEX_PATH: 'D:\\tools\\codex.exe' });
+  assert.equal(parent.CODEX_WINDOWS_REGISTERED_CORE, '1');
+  assert.deepEqual(childEnvironment({}, 'dsh', parent, true), parent);
+  assert.deepEqual(childEnvironment({}, 'codex', parent, false), parent);
+});
+
 test('real MCP child, signed tool events and browser replies are scoped to the current turn', async (t) => {
   const events = [];
   const pipe = new StudioPipe((e) => events.push(e));
@@ -339,7 +350,8 @@ test('real MCP child, signed tool events and browser replies are scoped to the c
     return JSON.parse((await answer)[0]).result;
   };
   assert.equal((await ask('initialize', {})).serverInfo.name, 'dreamina_studio');
-  assert.equal((await ask('tools/list')).tools.length, 4);
+  assert.deepEqual((await ask('tools/list')).tools.map((tool) => tool.name).sort(),
+    ['studio_call', 'studio_result', 'studio_run_status', 'studio_schema', 'studio_search']);
   const input = { name: 'studio_call', arguments: { operation: 'get_users' } };
   assert.equal((await ask('tools/call', input)).isError, true);
   const key = createBrowserKey();
@@ -357,6 +369,108 @@ test('real MCP child, signed tool events and browser replies are scoped to the c
   pipe.end();
   assert.equal((await verifySiteEvent(key, events[1])).tool, 'end');
   assert.equal((await ask('tools/call', input)).isError, true);
+  const status = { name: 'studio_run_status', arguments: { run_id: 'run-1', follow_retry: true } };
+  assert.equal((await ask('tools/call', status)).isError, true);
+  pipe.begin('turn-2', key, 'read');
+  const query = ask('tools/call', status);
+  const event2 = await until(() => events[2], 'read-only status');
+  const read = await verifySiteEvent(key, event2);
+  assert.deepEqual(read.args, { operation: 'get_agent_run', params: { run_id: 'run-1', follow_retry: true } });
+  assert.equal(read.tool, 'studio_call');
+  assert.equal(read.claimRequired, true);
+  const claim = { ...read, claim: 'tab-2' };
+  pipe.claim(claim, key);
+  pipe.answer({ ...claim, result: { status: 'generating' } }, key);
+  assert.match((await query).content[0].text, /generating/);
+  assert.equal((await ask('tools/call', { ...status, arguments: { run_id: 'id', wait_seconds: 3600 } })).isError, true);
+});
+
+test('missed tool events are retrievable, claims are exclusive and lost reply receipts are safe', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() });
+  const events = [];
+  const pipe = new StudioPipe((event) => events.push(event));
+  const key = createBrowserKey();
+  pipe.begin('turn', key, 'write');
+  const task = pipe.request({ tool: 'studio_call', args: { operation: 'update_me' } });
+  const original = await verifySiteEvent(key, events[0]);
+  t.mock.timers.tick(4200);
+  const second = await verifySiteEvent(key, events[1]);
+  assert.equal(second.id, original.id);
+  assert.ok(second.at > original.at);
+  assert.equal(pipe.sync('turn', createBrowserKey()).active, false);
+  assert.equal(pipe.sync('other', key).active, false);
+  const pulled = pipe.sync('turn', key).events[0];
+  assert.deepEqual(await verifySiteEvent(key, pulled), { ...original, at: Date.now() });
+  const claim = { turn: 'turn', id: original.id, claim: 'receiver' };
+  assert.throws(() => pipe.answer(claim, key), /已结束/);
+  assert.throws(() => pipe.claim(claim, createBrowserKey()), /其他网页/);
+  const ack = pipe.claim(claim, key);
+  assert.deepEqual(pipe.claim(claim, key), ack);
+  assert.throws(() => pipe.claim({ ...claim, claim: 'other' }, key), /其他网页/);
+  assert.throws(() => pipe.answer({ ...claim, claim: 'other' }, key), /已结束/);
+  assert.deepEqual(pipe.sync('turn', key).events, []);
+  t.mock.timers.tick(45000);
+  assert.equal(events.length, 2);
+  pipe.answer({ ...claim, result: 1 }, key);
+  pipe.answer({ ...claim, result: 2 }, key);
+  assert.deepEqual(await task, { result: 1, error: undefined });
+  assert.equal(pipe.pending.size, 0);
+  pipe.end();
+  assert.throws(() => pipe.answer(claim, key), /已结束/);
+});
+
+test('the bridge stops waiting for an absent page, and cannot execute an expired request', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const events = [];
+  const pipe = new StudioPipe((event) => events.push(event));
+  const key = createBrowserKey();
+  pipe.begin('turn', key, 'read');
+  const task = pipe.request({ tool: 'studio_search', args: {} });
+  const request = await verifySiteEvent(key, events[0]);
+  t.mock.timers.tick(30001);
+  assert.match((await task).error, /未执行.*恢复网站工具/);
+  assert.throws(() => pipe.claim({ ...request, claim: 'late' }, key), /已结束/);
+  const count = events.length;
+  t.mock.timers.tick(200000);
+  assert.equal(events.length, count);
+  assert.equal(pipe.pending.size, 0);
+  const waiting = pipe.request({ tool: 'studio_run_status', args: { run_id: 'run-1', wait_seconds: 5 } });
+  assert.deepEqual(pipe.sync('turn', key).events, []);
+  assert.equal(pipe.pending.size, 1);
+  pipe.end();
+  pipe.begin('new', key, 'read');
+  t.mock.timers.tick(6000);
+  assert.match((await waiting).error, /已结束/);
+  assert.equal(pipe.pending.size, 0);
+});
+
+test('explicit recovery binds to the same run, key and mode without replaying writes or claimed reads', async () => {
+  const key = createBrowserKey();
+  const events = [];
+  const pipe = new StudioPipe((event) => events.push(event));
+  pipe.begin('before', key, 'read');
+  const router = new CommandRouter({ agents: new Map([['fake', { sessions: new Map([['s1', {
+    pipe, running: true, runId: 'running',
+  }]]) }]]), folders: [] });
+  const run = (params, signingKey = key) => router.run({ method: 'siteResume', signingKey,
+    params: { agent: 'fake', sessionId: 's1', siteTurn: 'after', siteMode: 'read', runId: 'running', ...params } });
+  await assert.rejects(run({ siteMode: 'write' }), /授权/);
+  await assert.rejects(run({ runId: 'stale' }), /已结束/);
+  await assert.rejects(run({}, createBrowserKey()), /授权/);
+  const claimed = pipe.request({ tool: 'studio_search' });
+  pipe.claim({ ...await verifySiteEvent(key, events[0]), claim: 'owner' }, key);
+  const write = pipe.request({ tool: 'studio_call', args: { operation: 'upload_library_asset' } });
+  const query = pipe.request({ tool: 'studio_call', args: { operation: 'get_agent_run' } });
+  await run({});
+  assert.match((await write).error, /已切换/);
+  assert.match((await claimed).error, /已切换/);
+  assert.equal(pipe.pending.size, 1);
+  assert.equal(pipe.sync('before', key).active, false);
+  const restored = await verifySiteEvent(key, events.at(-1));
+  assert.equal(restored.turn, 'after');
+  assert.equal(restored.args.operation, 'get_agent_run');
+  pipe.end();
+  assert.match((await query).error, /已结束/);
 });
 
 test('refuses folders, sessions and operations the computer did not offer', async (context) => {

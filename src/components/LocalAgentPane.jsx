@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, ChevronRight, CircleDashed, FileText, Globe, Images, ListChecks,
+  AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, ChevronRight, CircleDashed, CloudUpload, FileText, Globe, Images, ListChecks,
   Loader2, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldQuestionMark, Square, SquareTerminal, Trash2, Unplug, Wrench, X,
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
@@ -295,7 +295,7 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentN
 // One conversation
 // ---------------------------------------------------------------------------
 
-function Conversation({ conversation, agentName, online, request, onReload, canFillPrompt, onFillPrompt, token, userId, workspace, role, library }) {
+function Conversation({ conversation, agentName, online, request, onReload, canFillPrompt, onFillPrompt, token, userId, workspace, role, library, hasGrant }) {
   const [input, setInput] = useState('');
   const [images, setImages] = useState([]);
   const [picking, setPicking] = useState(false);
@@ -325,7 +325,12 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     return full ? 'write' : memoryEnabled(memoryKey, conversation.cwd) ? 'read' : 'off';
   });
   const [siteFiles, setSiteFiles] = useState([]);
+  const currentMode = running && conversation.siteAccess || siteMode;
+  const resumeSite = running && conversation.runId && !hasGrant && ['read', 'write'].includes(conversation.siteAccess);
   const [remember, setRemember] = useState(() => memoryEnabled(memoryKey, conversation.cwd));
+  const memoryHint = input.trim().startsWith('/') ? '斜杠命令不附带工作记忆'
+    : remember ? '随消息附带预设、积分和创作参数' : '开启后随消息附带预设、积分和创作参数';
+  const uploadHint = siteFiles.length ? siteFiles.map((file) => file.name).join('、') : '选择供网站工具上传的文件';
   const hasLibraryImages = images.some((image) => image.assetId);
   const [adopted, setAdopted] = useState(null);
   const { pending: incoming, clearPending } = library;
@@ -490,64 +495,71 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
           } else if (conversation.images) addImages(event.dataTransfer.files);
           else setError('当前 Agent 不支持本地图片，请从素材库选择参考图。');
         }}>
-        {conversation.siteTools ? (
-          <div className="local-agent-site">
-            <div className="local-agent-site-row">
-              <span className="local-agent-site-label">网站权限</span>
-              <div className="local-agent-picker is-site-mode">
-                <SingleDropdownControl
-                  compact
-                  type="director"
-                  label="网站权限"
-                  icon={SiteAccessReadIcon}
-                  value={siteMode}
-                  disabled={sending || running}
-                  options={[
-                    { value: 'off', label: '关闭', description: '不向本机 Agent 开放站内工具', icon: SiteAccessOffIcon },
-                    { value: 'read', label: '仅读取', description: '可查询余额、预设、任务与素材', icon: SiteAccessReadIcon },
-                    {
-                      value: 'write',
-                      label: role === 'super_admin' ? '读写 · 超级管理员' : role === 'admin' ? '读写 · 管理员' : '读写',
-                      description: '可提交创作、修改数据并消耗积分',
-                      icon: SiteAccessWriteIcon,
-                    },
-                  ]}
-                  onChange={(value) => {
-                    setSiteMode(value);
-                    setSiteFiles([]);
-                    try { localStorage.setItem(siteKey, value); } catch { /* Per visit only. */ }
-                  }}
-                />
-              </div>
-              {siteMode === 'write' ? (
-                <label className={`local-agent-files${siteFiles.length ? ' has-files' : ''}`}>
-                  <input aria-label="网站工具文件" type="file" multiple disabled={sending || running} onChange={(event) => {
+        {resumeSite && (
+          <div className="local-agent-resume-site">
+            <button type="button" className="local-agent-link" disabled={sending || !online}
+              onClick={() => act('siteResume', { runId: conversation.runId },
+                { mode: conversation.siteAccess, workspace, onFillPrompt })}>
+              <RefreshCw size={13} />在此页恢复网站工具
+            </button>
+            <small>原网页将断开。{currentMode === 'write' ? '可修改数据、消耗积分，原页文件不会转移。' : '仅可查询。'}</small>
+          </div>
+        )}
+        <div className="local-agent-reference-row" role="group" aria-label="网站权限与参考素材">
+          {conversation.siteTools && (
+            <div className="local-agent-picker is-site-mode">
+              <SingleDropdownControl
+                compact type="director" label="网站权限" icon={SiteAccessReadIcon}
+                value={currentMode} disabled={sending || running}
+                options={[
+                  { value: 'off', label: '关闭', triggerLabel: '网站工具关闭', description: '不开放站内工具，工作记忆单独设置', icon: SiteAccessOffIcon },
+                  { value: 'read', label: '仅读取', triggerLabel: '网站只读', description: '可查余额、预设、任务和素材。查询时请保持网页打开。', icon: SiteAccessReadIcon },
+                  {
+                    value: 'write', triggerLabel: '网站读写',
+                    label: role === 'super_admin' ? '读写 · 超级管理员' : role === 'admin' ? '读写 · 管理员' : '读写',
+                    description: '可提交创作、修改数据并消耗积分。操作时请保持网页打开。',
+                    icon: SiteAccessWriteIcon,
+                  },
+                ]}
+                onChange={(value) => {
+                  setSiteMode(value);
+                  setSiteFiles([]);
+                  try { localStorage.setItem(siteKey, value); } catch { /* Per visit only. */ }
+                }}
+              />
+            </div>
+          )}
+          <label className="local-agent-memory" title={memoryHint}>
+            <input type="checkbox" aria-label="工作记忆" aria-description={memoryHint} checked={remember}
+              disabled={sending} onChange={(event) => toggleMemory(event.target.checked)} />
+            <span><span className="local-memory-prefix">工作</span>记忆</span>
+          </label>
+          <div className="local-agent-reference-actions">
+            {conversation.siteTools && currentMode === 'write' && !running && (
+              <>
+                <label className="local-agent-files" title={uploadHint}>
+                  <input aria-label="网站工具文件" title={uploadHint} type="file" multiple disabled={sending} onChange={(event) => {
                     setSiteFiles(Array.from(event.target.files || []));
                     event.target.value = '';
                   }} />
-                  <Paperclip size={13} /><span>{siteFiles.length ? `已选 ${siteFiles.length} 份文件` : '添加站内上传文件'}</span>
+                  <CloudUpload size={15} />
+                  {siteFiles.length ? <span>{siteFiles.length}<span className="local-upload-label"> 个文件</span></span>
+                    : <span className="local-upload-label">站内上传</span>}
                 </label>
-              ) : null}
-              {siteFiles.length ? (
-                <button type="button" className="local-agent-site-clear" disabled={sending} onClick={() => setSiteFiles([])}>清空</button>
-              ) : null}
-            </div>
-            {siteMode === 'write' ? (
-              <small className="local-agent-site-hint">可直接修改站内数据、消耗积分。操作期间请保持网页打开。</small>
-            ) : null}
+                {siteFiles.length > 0 && (
+                  <button type="button" className="local-upload-clear" aria-label="清空站内文件" title="清空站内文件" disabled={sending} onClick={() => setSiteFiles([])}>
+                    <X size={14} />
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" aria-label="从素材库选择图片" title="从素材库选择图片" aria-haspopup="dialog"
+              disabled={sending || reading || images.length >= MAX_IMAGES} onClick={() => setPicking(true)}>
+              <Images size={15} /><span className="local-library-label">素材库</span>
+            </button>
           </div>
-        ) : <small className="local-agent-notice">更新本机桥接至 1.1 后可调用网站工具。</small>}
-        <div className="local-agent-reference-row">
-          <label className="local-agent-memory">
-            <input type="checkbox" checked={remember} disabled={sending} onChange={(event) => toggleMemory(event.target.checked)} />
-            工作记忆
-            <span>{remember ? (input.trim().startsWith('/') ? '斜杠命令不附带记忆' : '预设、积分和创作参数') : '不附带工作记忆'}</span>
-          </label>
-          <button type="button" className="local-agent-files" aria-label="从素材库选择图片" aria-haspopup="dialog"
-            disabled={sending || reading || images.length >= MAX_IMAGES} onClick={() => setPicking(true)}>
-            <Images size={14} />素材库
-          </button>
         </div>
+        {!conversation.siteTools && <small className="local-agent-notice">更新本机桥接至 1.1 后可调用网站工具。</small>}
         {images.length ? (
           <div className="local-agent-images">
             {images.map((image) => (
@@ -578,7 +590,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
             ))}
           </ul>
         ) : null}
-        <textarea rows={3} aria-label={`给 ${agentName} 发消息`} value={input}
+        <textarea rows={2} aria-label={`给 ${agentName} 发消息`} value={input}
           placeholder={!online ? '电脑离线，暂时不能发送' : running
             ? canSteer ? '输入补充说明，按 Enter 立即插话' : '输入补充说明，本轮完成后发送'
             : `给 ${agentName} 发消息，输入 / 查看命令`}
@@ -660,7 +672,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     if (conversationRef.current?.bridgeId === bridgeId) setConversation((current) => applySessionUpdate(current, update));
   }, []);
   const reopenRef = useRef(() => {});
-  const { bridges, error: listError, refresh, call, disconnect, forgetAccess } = useLocalAgent({
+  const { bridges, error: listError, refresh, call, disconnect, forgetAccess, grants } = useLocalAgent({
     active: active || Boolean(conversation?.running), token, userId, role, onChange, onUpdate, onReconnect: useCallback(() => reopenRef.current(), []),
   });
   useEffect(() => { conversationRef.current = conversation; }, [conversation]);
@@ -888,6 +900,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
         <>
           {problem ? <p className="local-agent-problem" role="alert">{problem}</p> : null}
           <Conversation key={`${conversation.bridgeId}:${conversation.agent}:${conversation.sessionId}`} conversation={conversation} agentName={agentName} online={!disconnecting}
+            hasGrant={grants.some((grant) => grant.bridgeId === conversation.bridgeId && grant.agent === conversation.agent && grant.sessionId === conversation.sessionId)}
             token={token} userId={userId} role={role} workspace={workspace} library={library}
             request={request} onReload={() => reopen()} canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
         </>

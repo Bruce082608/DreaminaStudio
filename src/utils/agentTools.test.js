@@ -76,3 +76,34 @@ test('large results are paged without repeating requests, revocation and failure
   controller.abort();
   await assert.rejects(admin('get_users'), /abort/i);
 });
+
+test('run status reads use the refreshed credential and only the existing read-only endpoint', async (t) => {
+  let token = 'first';
+  const get = tools('user', 'read', { getToken: () => token });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, { method, headers }) => {
+    requests.push([url, method, headers.Authorization]);
+    return Response.json({ status: 'generating' });
+  });
+  await get('get_agent_run', { params: { run_id: 'r1' } });
+  token = 'refreshed';
+  await get('get_agent_run', { params: { run_id: 'r1', follow_retry: true } });
+  assert.deepEqual(requests, [
+    ['/api/agent/runs/r1', 'GET', 'Bearer first'],
+    ['/api/agent/runs/r1?follow_retry=true', 'GET', 'Bearer refreshed'],
+  ]);
+});
+
+test('stalled website responses have a deadline, without repeating the original call', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mock = t.mock.method(globalThis, 'fetch', (_, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason));
+  }));
+  const get = tools('user', 'read')('get_agent_run', { params: { run_id: 'id' } });
+  const write = tools('user')('update_me', { body: { name: 'example' } });
+  t.mock.timers.tick(35001);
+  await assert.rejects(get, /查询超时/);
+  t.mock.timers.tick(100000);
+  await assert.rejects(write, /结果未知/);
+  assert.equal(mock.mock.callCount(), 2);
+});

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
-import { browserKey, readAgentFile, signCommand, verifySiteEvent } from '../utils/localAgent';
+import { agentSessionIdentity, browserKey, readAgentFile, signCommand, verifySiteEvent } from '../utils/localAgent';
+import { siteReceiver } from '../utils/localAgentSite';
 import { followLiveEvents } from '../utils/liveEvents';
 
 /** Computers the user connected, and a live feed of what their agents do. */
@@ -9,12 +10,19 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
   const [error, setError] = useState('');
   const [listError, setListError] = useState('');
   const turns = useRef(new Map());
-  useEffect(() => {
+  const [grants, setGrants] = useState([]);
+  const listening = active || grants.length > 0;
+  const identity = agentSessionIdentity(token);
+  const credentials = useRef({ token, identity, role, userId });
+  useLayoutEffect(() => {
+    credentials.current = { token, identity, role, userId };
+  }, [token, identity, role, userId]);
+  useLayoutEffect(() => {
     const current = turns.current;
     return () => {
       for (const turn of current.values()) turn.close();
     };
-  }, [userId, role, token]);
+  }, [userId, role, identity]);
 
   const callbacks = useRef({ onUpdate, onReconnect });
   const forgetAccess = useCallback((bridgeId) => {
@@ -25,7 +33,7 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
 
   const updateBridges = useCallback((next) => {
     for (const grant of turns.current.values()) {
-      if (!next.some((entry) => entry.id === grant.bridgeId && entry.online)) grant.close();
+      if (!next.some((entry) => entry.id === grant.bridgeId)) grant.close();
     }
     setBridges(next);
     setListError('');
@@ -54,37 +62,44 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
   }, [token, forgetAccess]);
 
   useEffect(() => {
-    if (!active || !token) return undefined;
+    if (!listening || !token) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     async function keepListening() {
-      await refresh(signal);
+      void refresh(signal);
       await followLiveEvents({
         url: `${API_BASE_URL}/local-agent/events`, token, signal,
-        onOpen: () => callbacks.current.onReconnect(),
+        onOpen: () => {
+          callbacks.current.onReconnect();
+          for (const grant of turns.current.values()) grant.sync();
+        },
         onEvent(message) {
           if (message?.type === 'bridges') {
             updateBridges(message.bridges);
           } else if (message?.type === 'update' && message.event?.type === 'studioTool') {
-            void callbacks.current.receiveTool(message.bridgeId, message.event)
-              .catch((cause) => setError('发送网站操作结果失败，重试前请核对网站状态。' + cause.message));
+            void callbacks.current.receiveTool(message.bridgeId, message.event).catch((cause) => setError(cause.message));
           } else if (message?.type === 'update') callbacks.current.onUpdate(message.bridgeId, message.event);
         },
       });
     }
     void keepListening();
     return () => controller.abort();
-  }, [active, refresh, token, updateBridges]);
+  }, [listening, refresh, token, updateBridges]);
 
   const send = useCallback(async (bridgeId, method, params, signal) => {
     const key = browserKey(userId, bridgeId);
     if (!key) throw new Error('这个浏览器还没有获得本机授权，请重新连接。');
     const command = await signCommand(key, method, params);
+    const latest = credentials.current;
+    if (!latest.token || latest.identity !== identity || latest.userId !== userId || latest.role !== role) {
+      throw new Error('登录状态已变更，请重新授权。');
+    }
     const { result } = await apiRequest(`/local-agent/bridges/${encodeURIComponent(bridgeId)}/call`, {
-      method: 'POST', authToken: token, body: JSON.stringify(command), signal,
+      method: 'POST', authToken: latest.token, body: JSON.stringify(command), signal,
+      requestPolicy: method.startsWith('site') ? { requestLabel: '网站工具回传', timeoutMs: 6000 } : undefined,
     });
     return result;
-  }, [token, userId]);
+  }, [identity, role, userId]);
 
   const call = useCallback(async (bridgeId, method, params, access) => {
     const { agent, sessionId } = params;
@@ -95,46 +110,67 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
         (part) => send(bridgeId, 'file', { agent, sessionId, itemId, ...part }, access.signal),
         access.signal, access.onProgress);
     }
-    if (method === 'cancel' || method === 'prompt') {
+    const authorize = method === 'prompt' || method === 'siteResume';
+    if (method === 'cancel' || authorize) {
       for (const grant of current.values()) {
         if (grant.bridgeId === bridgeId && grant.agent === agent && grant.sessionId === sessionId) grant.close();
       }
     }
-    if (method !== 'prompt' || !['read', 'write'].includes(access?.mode)) return send(bridgeId, method, params);
+    if (!authorize || !['read', 'write'].includes(access?.mode)) return send(bridgeId, method, params);
     const { studioTurn } = await import('../utils/agentTools');
     const id = crypto.randomUUID();
     const controller = new AbortController();
+    const { signal } = controller;
+    const address = { bridgeId, agent, sessionId, id };
+    let reliable = false;
+    let syncing = false;
+    let check;
     function close() {
+      if (signal.aborted) return;
       clearTimeout(timer);
+      clearInterval(check);
       controller.abort();
       current.delete(id);
+      setGrants((items) => items.filter((entry) => entry.id !== id));
     }
     const timer = setTimeout(close, 4 * 3600000);
-    current.set(id, { bridgeId, agent, sessionId, seen: new Set(), close,
-      invoke: studioTurn({ ...access, token, role, onChange, signal: controller.signal }) });
+    const post = (method, packet) => send(bridgeId, method, { agent, sessionId, ...packet }, signal);
+    const sync = () => {
+      if (!reliable || syncing || signal.aborted) return;
+      syncing = true;
+      void post('siteSync', { turn: id }).then((result) => {
+        if (result?.active === false) return close();
+        for (const event of result?.events || []) {
+          void callbacks.current.receiveTool(bridgeId, event).catch((cause) => setError(cause.message));
+        }
+      }).catch((cause) => {
+        // A restarted bridge no longer knows this session. Temporary network
+        // failures leave the original tab's grant in place.
+        if (cause.status === 422) close();
+      }).finally(() => { syncing = false; });
+    };
+    const invoke = studioTurn({ ...access, getToken: () => credentials.current.token, role, onChange, signal });
+    current.set(id, { ...address, close, sync, receive: siteReceiver({ invoke, send: post, signal }) });
+    setGrants((items) => [...items, address]);
     try {
-      return await send(bridgeId, method, { ...params, siteTurn: id });
+      const result = await send(bridgeId, method, { ...params, siteTurn: id, siteMode: access.mode, siteProtocol: 2 });
+      reliable = result?.siteProtocol === 2;
+      if (reliable && !signal.aborted) check = setInterval(sync, 15000);
+      return result;
     } catch (cause) {
       close();
       throw cause;
     }
-  }, [onChange, role, send, token, userId]);
+  }, [onChange, role, send, userId]);
 
   const receiveTool = useCallback(async (bridgeId, event) => {
     const request = await verifySiteEvent(browserKey(userId, bridgeId), event);
     const grant = request && turns.current.get(request.turn);
-    if (!grant || grant.bridgeId !== bridgeId || grant.seen.has(request.id)) return;
+    if (!grant || grant.bridgeId !== bridgeId) return;
     if (request.tool === 'end') return grant.close();
-    grant.seen.add(request.id);
-    const reply = { agent: grant.agent, sessionId: grant.sessionId, turn: request.turn, id: request.id };
-    try {
-      reply.result = await grant.invoke(request);
-    } catch (cause) {
-      reply.error = cause.message || '网站请求失败';
-    }
-    if (turns.current.has(request.turn)) await send(bridgeId, 'siteResult', reply);
-  }, [send, userId]);
-  useEffect(() => { callbacks.current = { receiveTool, onUpdate, onReconnect }; }, [receiveTool, onUpdate, onReconnect]);
+    return grant.receive(request);
+  }, [userId]);
+  useLayoutEffect(() => { callbacks.current = { receiveTool, onUpdate, onReconnect }; }, [receiveTool, onUpdate, onReconnect]);
 
-  return { bridges, error: listError || error, refresh, call, disconnect, forgetAccess };
+  return { bridges, error: listError || error, refresh, call, disconnect, forgetAccess, grants };
 }

@@ -14,6 +14,19 @@ function fromBase64Url(text) {
   return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
 }
 
+// Only for deciding when to discard this tab's in-memory turn. The server
+// authenticates every request, including the bridge claim and reply.
+export function agentSessionIdentity(token) {
+  try {
+    const [payload, signature, extra] = token.split('.');
+    if (signature && extra === undefined) {
+      const { email, tv } = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
+      if (typeof email === 'string' && email && Number.isSafeInteger(tv)) return JSON.stringify([email, tv]);
+    }
+  } catch { /* Opaque credentials cannot safely survive rotation. */ }
+  return token;
+}
+
 // --- this browser's keys ----------------------------------------------------
 // Each key authorises this browser on one computer. It reaches the computer only
 // inside the code the user pastes into the assistant or terminal, never through the server.
