@@ -366,6 +366,47 @@ class DirectorDeliveryRaceTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCas
         path.write_bytes(b"restored result after restart")
         await self.assert_fresh_review(aid, rid)
 
+    async def test_paused_legacy_rejection_does_not_restart_on_upgrade_or_poll(self):
+        aid, rid, _ = await self.reviewing()
+        plan = self.action(aid)["payload"]
+        plan["pauseReason"] = "有镜头未通过画面审阅，可查看原因、采用已有版本或重新生成"
+        shot = plan["shots"][0]
+        shot.update(
+            settledRunId=rid, outcome="review_rejected", qualityRunId=rid,
+            quality={"status": "rejected", "reason": "旧版审阅未通过"}, reviewPending=False,
+        )
+        for key in ("qualityRevision", "qualityDigest"):
+            shot.pop(key, None)
+        self.store.update_studio_action(aid, status="partial", payload=plan)
+        main.agent_runs.clear()
+        main.shots_db.clear()
+        app_config._state_store_cache = None
+        reviews = []
+
+        async def unavailable(*args):
+            reviews.append(asyncio.current_task())
+            return studio_media_review.Verdict(status="unavailable")
+
+        with patch.object(studio_media_review, "inspect_run", side_effect=unavailable):
+            for _ in range(2):
+                await studio_actions.dispatch_running_plans()
+                await self.drain_reviews(aid, reviews)
+                card = await self.card(aid)
+        self.assertEqual(len(reviews), 0)
+        current = self.action(aid)
+        self.assertEqual(current["status"], "partial")
+        self.assertEqual(current["payload"]["shots"][0]["outcome"], "review_rejected")
+        self.assertFalse(studio_actions.plans_waiting_for_director())
+        self.assertFalse(current["payload"].get("delivered"))
+        self.assertFalse(studio_actions._review_current(current["payload"]["shots"][0], main.agent_runs[rid]))
+        adopted = await self.client.post(
+            f"/studio-agent/actions/{aid}/shots/0/takes/select",
+            json={"runId": rid, "expectedUpdatedAt": card["updatedAt"]},
+        )
+        self.assertEqual(adopted.status_code, 200, adopted.text)
+        self.assertEqual(adopted.json()["shots"][0]["preferredRunId"], rid)
+        self.charged(rid)
+
     async def test_legacy_prepared_retake_without_digest_needs_review_before_charging(self):
         aid, rid, _ = await self.deferred_retake()
         payload = self.action(aid)["payload"]

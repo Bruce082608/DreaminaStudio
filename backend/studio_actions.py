@@ -1776,6 +1776,15 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
             continue
         if outcome == "succeeded" and run.mediaType == "video" and (payload.get("review") or {}).get("enabled") and not payload.get("reviewDisabled"):
             if shot.get("acceptedByUser") != run_id and shot.get("preferredRunId") != run_id:
+                # Older releases paused rejected shots without a file fingerprint.
+                # Keep that user decision pending on upgrade. The missing digest
+                # still prevents automatic delivery and a paid retake.
+                if (payload.get("pauseReason") and shot.get("outcome") == "review_rejected"
+                        and shot.get("qualityRunId") == shot.get("settledRunId") == run_id
+                        and (shot.get("quality") or {}).get("status") == "rejected"
+                        and not shot.get("qualityRevision") and not shot.get("qualityDigest")
+                        and not shot.get("reviewPending") and not shot.get("qualityRetryPending")):
+                    continue
                 if (shot.get("qualityRunId") != run_id
                         or (not payload.get("delivered") and not _review_current(shot, run))):
                     # Withdraw a stale rejection or pending delivery. A restored
