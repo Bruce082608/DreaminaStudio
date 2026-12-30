@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { API_BASE_URL, apiRequest } from '../utils/api';
-import { agentSessionIdentity, browserKey, readAgentFile, signCommand, verifySiteEvent } from '../utils/localAgent';
+import { agentSessionIdentity, browserKey, hasPairedComputer, readAgentFile, signCommand, verifySiteEvent } from '../utils/localAgent';
 import { siteReceiver } from '../utils/localAgentSite';
 import { followLiveEvents } from '../utils/liveEvents';
 
 /** Computers the user connected, and a live feed of what their agents do. */
-export default function useLocalAgent({ active, token, userId, onUpdate, onReconnect, role, onChange }) {
+export default function useLocalAgent({ active, discover, token, userId, onUpdate, onReconnect, role, onChange }) {
   const [bridges, setBridges] = useState(null);
   const [error, setError] = useState('');
   const [listError, setListError] = useState('');
   const turns = useRef(new Map());
   const [grants, setGrants] = useState([]);
   const listening = active || grants.length > 0;
+  const discoverOnly = !listening && discover;
   const identity = agentSessionIdentity(token);
   const credentials = useRef({ token, identity, role, userId });
   useLayoutEffect(() => {
@@ -61,12 +62,15 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
     setBridges((items) => items.map((item) => item.id === bridgeId ? { ...item, online: false, agents: [] } : item));
   }, [token, forgetAccess]);
 
+  // Populate the director model list without starting an adapter, authorizing
+  // a computer or opening a second event stream for a cloud conversation.
   useEffect(() => {
-    if (!listening || !token) return undefined;
+    if (!token || (!listening && !(discoverOnly && hasPairedComputer(userId)))) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     async function keepListening() {
       void refresh(signal);
+      if (!listening) return;
       await followLiveEvents({
         url: `${API_BASE_URL}/local-agent/events`, token, signal,
         onOpen: () => {
@@ -84,7 +88,7 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
     }
     void keepListening();
     return () => controller.abort();
-  }, [listening, refresh, token, updateBridges]);
+  }, [discoverOnly, listening, refresh, token, updateBridges, userId]);
 
   const send = useCallback(async (bridgeId, method, params, signal) => {
     const key = browserKey(userId, bridgeId);
@@ -116,7 +120,7 @@ export default function useLocalAgent({ active, token, userId, onUpdate, onRecon
         if (grant.bridgeId === bridgeId && grant.agent === agent && grant.sessionId === sessionId) grant.close();
       }
     }
-    if (!authorize || !['read', 'write'].includes(access?.mode)) return send(bridgeId, method, params);
+    if (!authorize || !['read', 'write', 'director'].includes(access?.mode)) return send(bridgeId, method, params);
     const { studioTurn } = await import('../utils/agentTools');
     const id = crypto.randomUUID();
     const controller = new AbortController();

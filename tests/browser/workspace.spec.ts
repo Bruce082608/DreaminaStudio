@@ -5037,6 +5037,7 @@ test('the director composer defaults to 全托管 execution mode and sends execu
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;
   const sentModes: string[] = [];
+  const qualityPolicies: (string | undefined)[] = [];
   await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
     json: { id: 'conversation-test', updatedAt: 1, executionMode: savedExecutionMode, messages: [] },
   }));
@@ -5045,6 +5046,7 @@ test('the director composer defaults to 全托管 execution mode and sends execu
   }));
   await page.route('**/api/studio-agent/chat', (route) => {
     savedExecutionMode = route.request().postDataJSON().executionMode;
+    qualityPolicies.push(route.request().postDataJSON().qualityPolicy);
     sentModes.push(savedExecutionMode ?? '');
     return route.fulfill({
       contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
@@ -5068,6 +5070,7 @@ test('the director composer defaults to 全托管 execution mode and sends execu
   await input.fill('下一条先让我确认');
   await send.click();
   await expect.poll(() => sentModes).toEqual(['auto', 'confirm']);
+  expect(qualityPolicies).toEqual(['director-v1', undefined]);
 
   await page.reload();
   await expect(mode).toHaveText('确认');

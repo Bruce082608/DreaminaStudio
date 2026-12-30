@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowUp, Brain, Check, ChevronLeft, ChevronRight, CircleDashed, CloudUpload, FileText, Globe, Images, ListChecks,
   Loader2, Paperclip, Pencil, Plus, RefreshCw, Search, ShieldQuestionMark, Square, SquareTerminal, Trash2, Unplug, Wrench, X,
@@ -15,8 +15,8 @@ import { assetStem, isAssetDrag, readDraggedAsset } from '../utils/assetLibrary'
 import { addLibraryImages, MAX_IMAGES, readImage, splitLibraryReferences } from '../utils/localAgentImages';
 import { PromptFillContext } from '../utils/promptFill';
 import { memoryEnabled, splitStudioMemory } from '../utils/localAgentMemory';
-import useLocalAgent from '../hooks/useLocalAgent';
 import LocalAgentResults from './LocalAgentResults';
+import StudioAgentActionCard from './StudioAgentActionCard';
 import {
   ClaudeBrandIcon, ComputerDeviceIcon, DeepSeekBrandIcon, GeminiBrandIcon, OpenAiBrandIcon,
   ModeAutoEditIcon, ModeFullAccessIcon, ModeManualIcon, ModePlanIcon, ModeReadOnlyIcon,
@@ -25,7 +25,6 @@ import {
 } from './LocalAgentIcons';
 import { SingleDropdownControl } from './workspace/WorkspaceControls';
 
-const CHOICE_STORAGE_KEY = 'dreamina_local_agent_choice';
 const TOOL_ICONS = { read: FileText, edit: Pencil, delete: Trash2, search: Search, execute: SquareTerminal, fetch: Globe };
 const CONFIG_LABELS = { model: '模型', thought_level: '思考强度', mode: '权限模式' };
 const CONFIG_ICONS = { mode: ModeManualIcon, model: ModelChipIcon, thought_level: ThoughtMediumIcon };
@@ -72,29 +71,6 @@ function localConfigOptionIcon(category, option = {}, agentHint = '', allOptions
     return ThoughtMediumIcon;
   }
   return ModelChipIcon;
-}
-
-function readChoice(userId) {
-  try {
-    const saved = JSON.parse(window.localStorage.getItem(backendKey(`${CHOICE_STORAGE_KEY}:${userId}`)));
-    if (saved?.devices) return saved;
-    // Migrate the old account-independent selection only for its paired owner.
-    const old = JSON.parse(window.localStorage.getItem(backendKey(CHOICE_STORAGE_KEY)));
-    if (old?.bridgeId && browserKey(userId, old.bridgeId)) {
-      return { bridgeId: old.bridgeId, devices: { [old.bridgeId]: { agent: old.agent } } };
-    }
-  } catch {
-    // A blocked storage area should not break the rest of the panel.
-  }
-  return { devices: {} };
-}
-
-function writeChoice(userId, choice) {
-  try {
-    window.localStorage.setItem(backendKey(`${CHOICE_STORAGE_KEY}:${userId}`), JSON.stringify(choice));
-  } catch {
-    // Only a convenience; the pane works without storage.
-  }
 }
 
 function formatTime(value) {
@@ -295,7 +271,8 @@ const ConversationItem = memo(function ConversationItem({ item, onAnswer, agentN
 // One conversation
 // ---------------------------------------------------------------------------
 
-function Conversation({ conversation, agentName, online, request, onReload, canFillPrompt, onFillPrompt, token, userId, workspace, role, library, hasGrant }) {
+function Conversation({ conversation, agentName, online, request, startSession, onReload, canFillPrompt, onFillPrompt,
+  token, userId, workspace, role, library, hasGrant, onOpenRun, onOpenShot, onChange, draftOffer, onDraftTaken }) {
   const [input, setInput] = useState('');
   const [images, setImages] = useState([]);
   const [picking, setPicking] = useState(false);
@@ -303,8 +280,21 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
   const [dismissed, setDismissed] = useState([]);
+  const productionPrefix = `dreamina_production:${userId}:${conversation.bridgeId}:${conversation.agent}:`;
+  const [production, setProduction] = useState(() => {
+    if (!conversation.sessionId) return null;
+    try {
+      const actionId = localStorage.getItem(backendKey(productionPrefix + conversation.sessionId));
+      if (actionId) return { actionId, kind: 'generation_plan', status: 'pending', updatedAt: 0, title: '导演托管' };
+    } catch { /* Only keep this session's card. */ }
+    return null;
+  });
+  const onProduction = useCallback((plan, targetId) => {
+    setProduction(plan);
+    try { localStorage.setItem(backendKey(productionPrefix + targetId), plan.actionId); } catch { /* The director history is still available. */ }
+  }, [productionPrefix]);
   const { send, sending, canSteer, mustQueue, queue, remove, paused, sendFirst, stopDelivery } = useLocalAgentDelivery({
-    conversation, online, request, token, userId, workspace, library, onFillPrompt,
+    conversation, online, request, startSession, token, userId, workspace, library, onFillPrompt, onProduction,
   });
   const listRef = useRef(null);
   const fileRef = useRef(null);
@@ -319,14 +309,14 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     if (!conversation.siteTools) return 'off';
     try {
       const stored = localStorage.getItem(siteKey);
-      if (['off', 'read', 'write'].includes(stored)) return stored;
+      if (['off', 'read', 'write', 'director'].includes(stored)) return stored;
     } catch { /* Per visit only. */ }
     const full = config.some((option) => option.category === 'mode' && /full[-_ ]?access|bypass|yolo/i.test(option.value));
     return full ? 'write' : memoryEnabled(memoryKey, conversation.cwd) ? 'read' : 'off';
   });
   const [siteFiles, setSiteFiles] = useState([]);
   const currentMode = running && conversation.siteAccess || siteMode;
-  const resumeSite = running && conversation.runId && !hasGrant && ['read', 'write'].includes(conversation.siteAccess);
+  const resumeSite = running && conversation.runId && !hasGrant && ['read', 'write', 'director'].includes(conversation.siteAccess);
   const [remember, setRemember] = useState(() => memoryEnabled(memoryKey, conversation.cwd));
   const memoryHint = input.trim().startsWith('/') ? '斜杠命令不附带工作记忆'
     : remember ? '随消息附带预设、积分和创作参数' : '开启后随消息附带预设、积分和创作参数';
@@ -341,8 +331,8 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     setAdopted(incoming);
   }
   useEffect(() => {
-    if (incoming.length) clearPending(incoming);
-  }, [incoming, clearPending]);
+    if (sessionId && incoming.length) clearPending(incoming);
+  }, [sessionId, incoming, clearPending]);
 
   function attachAssets(assets) {
     const result = addLibraryImages(images, assets, library.items);
@@ -385,7 +375,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     if (!pictures.length || !room) return;
     setReading(true);
     try {
-      const read = await Promise.all(pictures.slice(0, room).map(readImage));
+      const read = await Promise.all(pictures.slice(0, room).map(async (file) => ({ ...await readImage(file), file })));
       setImages((current) => [...current, ...read].slice(0, MAX_IMAGES));
     } catch {
       setError('无法读取这张图片，请换成 PNG 或 JPEG。');
@@ -400,7 +390,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     setError('');
     stickRef.current = true;
     try {
-      await send({ text, images, siteMode, files: siteFiles, remember });
+      await send({ text, images, siteMode: conversation.siteTools ? siteMode : 'off', files: siteFiles, remember });
       setInput((current) => (current.trim() === text ? '' : current));
       setImages((current) => current.filter((item) => !images.includes(item)));
       setSiteFiles([]);
@@ -413,7 +403,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
     if (item.state === 'pending') {
       await request('answer', { agent, sessionId, id: item.id, action, ...(action === 'accept' && { answers }) });
     } else if (action === 'accept') {
-      await send({ text, images: [], siteMode, files: [], remember });
+      await send({ text, images: [], siteMode: conversation.siteTools ? siteMode : 'off', files: [], remember });
     }
     setDismissed((current) => [...current, item.id]);
     stickRef.current = true;
@@ -437,7 +427,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
 
   return (
     <>
-      <div className="agent-message-list" ref={listRef} onScroll={({ currentTarget: list }) => {
+      {sessionId && <div className="agent-message-list" ref={listRef} onScroll={({ currentTarget: list }) => {
         stickRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
       }}>
         {conversation.truncated ? <p className="local-agent-notice">较早的消息请在本机查看</p> : null}
@@ -457,7 +447,9 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
           })}
         </PromptFillContext.Provider>
         {waiting && !workingRow ? <span className="agent-typing" role="status" aria-label={`${agentName} 正在处理`}><i /><i /><i /></span> : null}
-      </div>
+      </div>}
+      {production && <StudioAgentActionCard key={production.actionId} pinned initial={production} token={token}
+        onCreditsChanged={onChange} onOpenRun={onOpenRun} onOpenShot={onOpenShot} canOpenShot={canFillPrompt} />}
       {question && <LocalAgentQuestion key={question.id} item={question} onReply={replyToQuestion} count={questions.length}
         disabled={sending || !online || Boolean(conversation.stale)}
         queued={question.state !== 'pending' && (mustQueue('') || Boolean(queue.length))} />}
@@ -520,6 +512,11 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
                     description: '可提交创作、修改数据并消耗积分。操作时请保持网页打开。',
                     icon: SiteAccessWriteIcon,
                   },
+                  {
+                    value: 'director', triggerLabel: '全托管', label: '全托管 · 视频制作',
+                    description: '参考图上传到本站，导演后台逐镜验收和联审。未设限时自动重拍不限次，成功后重拍也扣积分。',
+                    icon: ModeAutoEditIcon,
+                  },
                 ]}
                 onChange={(value) => {
                   setSiteMode(value);
@@ -568,13 +565,19 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
                   ? <LibraryThumbnail asset={library.items.find((asset) => asset.id === image.assetId)} token={token} userId={userId} name={image.name} />
                   : <img src={image.url} alt={image.name} />}
                 <small>{assetStem(image.name)}</small>
-                <button type="button" disabled={sending} aria-label={`移除 ${image.name}`} onClick={() => setImages((current) => current.filter(({ id }) => id !== image.id))}><X size={11} /></button>
+                <button type="button" disabled={sending} aria-label={`移除 ${image.name}`} onClick={() => {
+                  if (!sessionId && image.assetId) clearPending(incoming.filter(item => item.id === image.assetId));
+                  setImages((current) => current.filter(({ id }) => id !== image.id));
+                }}><X size={11} /></button>
               </span>
             ))}
           </div>
         ) : null}
+        {currentMode === 'director' && !running && input.trim() && !input.trim().startsWith('/') && (
+          <small className="local-agent-notice">参考图将上传至本站。后台验收，未设限时自动重拍不限次，另扣积分。</small>
+        )}
         {hasLibraryImages && !conversation.images ? (
-          <p className="local-agent-notice">当前 Agent 不支持识图，仅发送素材名称、分类和 ID。{siteMode !== 'write' && '站内生成需开启读写权限。'}</p>
+          <p className="local-agent-notice">当前 Agent 不支持识图，仅发送素材名称、分类和 ID。{!['write', 'director'].includes(siteMode) && '站内生成需开启读写权限。'}</p>
         ) : null}
         {error ? <p className="agent-attach-error" role="alert">{error}</p> : null}
         {usingApi && accountModel ? (
@@ -591,7 +594,7 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
           </ul>
         ) : null}
         <textarea rows={2} aria-label={`给 ${agentName} 发消息`} value={input}
-          placeholder={!online ? '电脑离线，暂时不能发送' : running
+          placeholder={!online ? '电脑离线，暂时不能发送' : !sessionId ? `给 ${agentName} 发消息，开始新对话` : running
             ? canSteer ? '输入补充说明，按 Enter 立即插话' : '输入补充说明，本轮完成后发送'
             : `给 ${agentName} 发消息，输入 / 查看命令`}
           onChange={(event) => setInput(event.target.value)}
@@ -616,6 +619,14 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
             </>
           ) : null}
           <div className="agent-composer-tools">
+            {!sessionId && !input && !images.length && draftOffer.trim() && (
+              <button type="button" className="local-agent-link" title="只填入未发送的文字，不包含附件或对话记录"
+                onClick={(event) => {
+                  setInput(draftOffer);
+                  onDraftTaken();
+                  event.currentTarget.form.querySelector('textarea').focus();
+                }}>带入站内草稿</button>
+            )}
             {config.filter(({ category }) => CONFIG_LABELS[category]).map((option) => (
               <SingleDropdownControl key={option.id} compact type="director" label={CONFIG_LABELS[option.category]}
                 icon={option.category === 'model' ? (brandIconForToken(`${agent} ${agentName}`) || CONFIG_ICONS.model) : CONFIG_ICONS[option.category]}
@@ -654,12 +665,13 @@ function Conversation({ conversation, agentName, online, request, onReload, canF
 // The pane
 // ---------------------------------------------------------------------------
 
-export default function LocalAgentPane({ active, token, userId, canFillPrompt, onFillPrompt, workspace, role, onChange, library }) {
-  const [choice, setChoice] = useState(() => readChoice(userId));
+export default function LocalAgentPane({ ref, active, token, userId, canFillPrompt, onFillPrompt, workspace, role, onChange, library,
+  onOpenRun, onOpenShot, connection, computer, choice, setChoice, onBack, onRunning, draftOffer, onDraftTaken }) {
   const [connecting, setConnecting] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [listing, setListing] = useState(null);
   const [conversation, setConversation] = useState(null);
+  const [draftSession, setDraftSession] = useState(null);
   const [loading, setLoading] = useState('');
   const [error, setError] = useState('');
   // Updates that arrive while a conversation is being opened, replayed on its snapshot.
@@ -671,27 +683,17 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     if (openingRef.current?.bridgeId === bridgeId) openingRef.current.updates.push(update);
     if (conversationRef.current?.bridgeId === bridgeId) setConversation((current) => applySessionUpdate(current, update));
   }, []);
-  const reopenRef = useRef(() => {});
-  const { bridges, error: listError, refresh, call, disconnect, forgetAccess, grants } = useLocalAgent({
-    active: active || Boolean(conversation?.running), token, userId, role, onChange, onUpdate, onReconnect: useCallback(() => reopenRef.current(), []),
-  });
+  const { bridges, error: listError, refresh, call, disconnect, forgetAccess, grants } = connection;
   useEffect(() => { conversationRef.current = conversation; }, [conversation]);
+  useEffect(() => { onRunning(Boolean(conversation?.running)); }, [conversation?.running, onRunning]);
 
-  const bridge = bridges?.find(({ id }) => id === choice.bridgeId)
-    || bridges?.find(({ id, online }) => online && browserKey(userId, id))
-    || bridges?.find(({ id }) => browserKey(userId, id)) || bridges?.[0];
+  const { bridge, agent, device, authorised } = computer;
   const bridgeId = bridge?.id;
   const quickStart = bridge?.quickStart;
-  const device = choice.devices[bridgeId] || {};
-  const agents = bridge?.agents || [];
-  const agent = agents.find(({ id }) => id === device.agent) || agents.find(({ problem }) => !problem) || agents[0];
-  const authorised = Boolean(bridge && browserKey(userId, bridge.id));
   const agentId = agent?.id;
   const preferred = device.folders?.[agentId];
   const folder = listing?.folders.includes(preferred) ? preferred : listing?.folders[0] || '';
   const request = useCallback((method, params, access) => call(bridgeId, method, params, access), [bridgeId, call]);
-
-  useEffect(() => { writeChoice(userId, choice); }, [choice, userId]);
 
   function rememberDevice(changes) {
     setChoice((current) => ({
@@ -705,15 +707,16 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     setLoading('');
     conversationRef.current = null;
     setConversation(null);
+    setDraftSession(null);
+    setConnecting(false);
     setListing(null);
     setError('');
   }, []);
 
-  function choose(id, nextAgent) {
+  function choose(id) {
     if (bridgeId) forgetAccess(bridgeId);
     resetView();
-    if (nextAgent) rememberDevice({ agent: nextAgent.id, name: nextAgent.name });
-    else setChoice((current) => ({ ...current, bridgeId: id }));
+    setChoice((current) => ({ ...current, bridgeId: id }));
   }
 
   const loadSessions = useCallback(async () => {
@@ -737,7 +740,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     } finally {
       if (version === requestVersion.current) setLoading('');
     }
-  }, [agentId, bridgeId, quickStart, call]);
+  }, [agentId, bridgeId, quickStart, call, setChoice]);
 
   const show = useCallback(async (method, params) => {
     const version = ++requestVersion.current;
@@ -747,8 +750,15 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     try {
       const snapshot = await call(bridgeId, method, params);
       if (version !== requestVersion.current) return;
+      if (!snapshot?.sessionId || snapshot.agent !== params.agent || (params.sessionId && snapshot.sessionId !== params.sessionId)) {
+        throw new Error('本机会话与所选模型不匹配，请重新加载。');
+      }
       const updates = openingRef.current?.updates || [];
-      setConversation(updates.reduce(applySessionUpdate, { ...snapshot, bridgeId }));
+      const opened = updates.reduce(applySessionUpdate, { ...snapshot, bridgeId });
+      if (method === 'create') setDraftSession(opened.sessionId);
+      conversationRef.current = opened;
+      setConversation(opened);
+      return opened;
     } catch (requestError) {
       if (version === requestVersion.current) setError(requestError.message);
     } finally {
@@ -758,15 +768,20 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
       }
     }
   }, [bridgeId, call]);
+  const startSession = useCallback(() => show('create', { agent: agentId, cwd: folder }), [agentId, folder, show]);
 
   const reopen = useCallback((reload = false) => {
     const current = conversationRef.current;
     if (current) show('open', { agent: current.agent, sessionId: current.sessionId, reload });
   }, [show]);
-  useEffect(() => { reopenRef.current = () => reopen(); }, [reopen]);
-
   const online = Boolean(bridge?.online);
   const usable = active && online && authorised && agentId && !agent.problem;
+  const newChat = useCallback(() => {
+    if (!usable || connecting) return;
+    resetView();
+    loadSessions();
+  }, [usable, connecting, resetView, loadSessions]);
+  useImperativeHandle(ref, () => ({ onUpdate, reopen, resetView, newChat }), [onUpdate, reopen, resetView, newChat]);
   useEffect(() => {
     if (online) return undefined;
     const timer = setTimeout(resetView, 0);
@@ -790,7 +805,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     resetView();
     setChoice((current) => ({ ...current, bridgeId: connectedId }));
     refresh();
-  }, [refresh, resetView]);
+  }, [refresh, resetView, setChoice]);
 
   async function disconnectBridge() {
     setDisconnecting(true);
@@ -830,10 +845,11 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
     </div>;
   }
   if (connecting || !bridge || !authorised) {
+    if (!active) return null;
     const alternate = bridges.find(({ id }) => id !== bridgeId && browserKey(userId, id));
     return (
       <ConnectGuide token={token} userId={userId} reconnecting={Boolean(bridge) && !authorised && !connecting} onConnected={onConnected}
-        onCancel={connecting ? () => setConnecting(false) : alternate ? () => choose(alternate.id) : undefined} />
+        onCancel={connecting ? () => setConnecting(false) : alternate ? () => choose(alternate.id) : onBack} />
     );
   }
 
@@ -846,12 +862,20 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
       {disconnecting ? <Loader2 size={14} className="spin" /> : <Unplug size={14} />}断开
     </button>
   );
-  const chatting = online && conversation?.bridgeId === bridgeId;
+  const chatting = online && conversation?.bridgeId === bridgeId && conversation.agent === agentId;
+  const ready = online && !agent?.problem && agentId && listing?.agent?.id === agentId;
+  const editor = chatting ? conversation : ready ? {
+    bridgeId, agent: agentId, sessionId: null, cwd: folder, seq: 0, items: [], running: false,
+    images: Boolean(listing.agent.images), siteTools: !/^1\.0\./.test(bridge.version),
+  } : null;
+  // Keep the composer alive when the first message creates its session. A
+  // deliberate history selection gets that conversation's own permissions.
+  const editorKey = chatting && conversation.sessionId !== draftSession ? conversation.sessionId : 'new:' + folder;
   return (
     <>
       {chatting ? (
         <div className="local-agent-bar">
-          <button type="button" className="agent-icon-button" title="全部对话" aria-label="全部对话" onClick={() => { setConversation(null); loadSessions(); }}>
+          <button type="button" className="agent-icon-button" title="全部对话" aria-label="全部对话" onClick={newChat}>
             <ChevronLeft size={16} />
           </button>
           <span className={`local-agent-dot ${online ? 'is-online' : ''}`} aria-hidden="true" />
@@ -896,17 +920,9 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
         </div>
       )}
 
-      {chatting ? (
-        <>
-          {problem ? <p className="local-agent-problem" role="alert">{problem}</p> : null}
-          <Conversation key={`${conversation.bridgeId}:${conversation.agent}:${conversation.sessionId}`} conversation={conversation} agentName={agentName} online={!disconnecting}
-            hasGrant={grants.some((grant) => grant.bridgeId === conversation.bridgeId && grant.agent === conversation.agent && grant.sessionId === conversation.sessionId)}
-            token={token} userId={userId} role={role} workspace={workspace} library={library}
-            request={request} onReload={() => reopen()} canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
-        </>
-      ) : (
+      {chatting ? (problem && <p className="local-agent-problem" role="alert">{problem}</p>) : (
         <div className="local-agent-home">
-          {library.pending.length > 0 && (
+          {!ready && library.pending.length > 0 && (
             <p className="local-agent-notice">已选 {library.pending.length} 张素材库图片，请打开或新建对话。{' '}
               <button type="button" className="local-agent-link" onClick={() => library.clearPending(library.pending)}>清空</button>
             </p>
@@ -916,14 +932,6 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
               agentIcon={<AgentBrandIcon token={device.name} size={16} fallbackTerminal />} onPair={() => setConnecting(true)} />
           ) : (
             <>
-              <div className="local-agent-tabs" role="group" aria-label="选择 agent">
-                {agents.map(({ id, name }) => (
-                  <button key={id} type="button" aria-label={name} aria-pressed={id === agentId} disabled={disconnecting}
-                    onClick={() => { if (id !== agentId) choose(bridgeId, { id, name }); }}>
-                    <AgentBrandIcon token={`${id} ${name}`} size={14} />{id === 'dsh' ? <span title={name}>DeepSeek</span> : name}
-                  </button>
-                ))}
-              </div>
               {listing ? (
                 <div className="local-agent-new">
                   <div className="local-agent-picker is-folder-picker">
@@ -942,7 +950,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
                       onChange={(value) => rememberDevice({ folders: { ...device.folders, [agentId]: value } })}
                     />
                   </div>
-                  <button type="button" className="local-agent-primary" disabled={Boolean(loading)} onClick={() => show('create', { agent: agentId, cwd: folder })}>
+                  <button type="button" className="local-agent-primary" disabled={Boolean(loading)} onClick={startSession}>
                     {loading === 'create' ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}新对话
                   </button>
                 </div>
@@ -951,7 +959,7 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
                 <p className="local-agent-notice">当前桥接 {bridge.version}。等本轮完成后断开，更新至 1.4 可预览和下载本机文件、回答问题及即时插话。</p>
               ) : quickStart === false ? (
                 <p className="local-agent-notice">断开后可设置快捷启动，保留配对。</p>
-              ) : <p className="local-agent-notice">已记住 Agent 和工作文件夹。新对话沿用上次选择的模型和思考强度。</p>}
+              ) : null}
             </>
           )}
           {problem ? (
@@ -977,10 +985,19 @@ export default function LocalAgentPane({ active, token, userId, canFillPrompt, o
                     </li>
                   ))}
                 </ul>
-              ) : <p className="local-agent-empty">还没有对话，从上面新建一个。</p>}
+              ) : <p className="local-agent-empty">直接发送消息，开始第一段对话。</p>}
             </>
           ) : null}
         </div>
+      )}
+      {editor && (
+        <Conversation key={`${bridgeId}:${agentId}:${editorKey}`} conversation={editor} agentName={agentName}
+          draftOffer={draftOffer} onDraftTaken={onDraftTaken}
+          online={!disconnecting && (chatting || !loading)} startSession={startSession}
+          hasGrant={grants.some((grant) => grant.bridgeId === bridgeId && grant.agent === agentId && grant.sessionId === editor.sessionId)}
+          token={token} userId={userId} role={role} workspace={workspace} library={library}
+          onOpenRun={onOpenRun} onOpenShot={onOpenShot} onChange={onChange}
+          request={request} onReload={() => reopen()} canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
       )}
     </>
   );

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CommandVerifier, StudioPipe } from '../../public/downloads/dreamina-agent-bridge.mjs';
 
 const user = { id: 'browser-user', name: 'Browser User', email: 'browser@example.com', role: 'user', status: 'active', creditBalance: 10000 };
@@ -16,8 +16,13 @@ const photos = [
   { id: 'turntable', name: '白色运动鞋.webp', category: 'scene' },
 ].map((asset) => ({ ...asset, size: 32064, mediaType: 'image', thumbUrl: `/api/thumbs/_assets/${asset.id}?signature=private-thumb` }));
 
+async function selectModel(panel: Locator, name: string) {
+  await panel.getByRole('button', { name: /^导演模型：/ }).click();
+  await panel.getByRole('listbox', { name: '选择导演模型' }).getByRole('option', { name, exact: true }).click();
+}
+
 /** The page with a fake site; `calls` collects what the browser asked the computer to do. */
-async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user', quickStart = true, library = false, token = 'test-token' } = {}) {
+async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions = true, siteTools = false, role = 'user', quickStart = true, library = false, token = 'test-token', startLocal = true } = {}) {
   const account = { ...user, role };
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let connected = paired;
@@ -78,7 +83,9 @@ async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions =
           { provider: 'deepseek-account', name: 'DeepSeek-V4.1-Flash', value: 'account' },
         ] }],
       } });
-      if (method === 'open') return reply({ result: { agent: 'claude', sessionId: 's1', seq: 7, cwd, siteTools, title: '桌面上的分镜讨论', running: false, images: true,
+      if (method === 'create') return reply({ result: { agent: params.agent, sessionId: 'new-session', cwd: params.cwd,
+        seq: 0, siteTools, title: '', running: false, images: true, items: [], config: [mode] } });
+      if (method === 'open') return reply({ result: { agent: params.agent, sessionId: params.sessionId, seq: 7, cwd, siteTools, title: '桌面上的分镜讨论', running: false, images: true,
         config: [mode], commands: [{ name: 'compact', description: '压缩上下文' }], usage: null, resumeCommand: 'claude --resume s1',
         items: [{ id: 'u', type: 'user', text: calls.findLast((item) => item.method === 'prompt')?.params.text || '写第一镜' },
           { id: 'a', type: 'assistant', text: '好的：\n\n```\n雨夜街头，慢推镜头\n```' }] } });
@@ -88,7 +95,7 @@ async function open(page: Page, { paired = true, cwd = 'D:\\film', permissions =
   });
   await page.goto('/workspace');
   const panel = page.locator('.studio-agent-panel');
-  await panel.getByRole('button', { name: '我的 agent' }).click();
+  if (startLocal) await selectModel(panel, paired ? 'Claude Code' : '本机 Agent');
   return { panel, calls, pc };
 }
 
@@ -96,7 +103,7 @@ const questionTitle = '剧本和三张参考图都收到了。你希望这次做
 const choices = ['先给四段可直接复制的提示词、分镜和预排字幕，不扣积分', '核对报价和参考图后，先试生成第一段 15 秒', '先试第一段，通过后再做完整 60 秒成片'];
 async function workingSession(page: Page, { native = true, steering = true, ask = true } = {}) {
   const { panel, calls } = await open(page, { permissions: false, siteTools: true });
-  await panel.getByRole('button', { name: 'Codex', exact: true }).click();
+  await selectModel(panel, 'Codex');
   const question = { type: 'question', id: 'form-1', message: questionTitle, async: true, state: 'pending', fields: [
     { key: 'question_0', title: questionTitle, type: 'string', options: [...choices, 'None of the above'].map((label) => ({ value: label, label })) },
     { key: 'question_0_note', title: 'Additional answer or note', type: 'string', options: [], noteFor: 'question_0' },
@@ -287,6 +294,97 @@ test('a steering race queues only on promptRequired and Stop pauses further send
   await expect(queue).toBeHidden();
 });
 
+test('first local selection explains pairing without starting it or losing the director draft', async ({ page }) => {
+  const { panel, calls } = await open(page, { paired: false, startLocal: false });
+  await expect(panel.getByRole('button', { name: '我的 Agent' })).toHaveCount(0);
+  const draft = panel.getByRole('textbox', { name: '给 AI 导演发消息' });
+  await draft.fill('只保留在站内的导演草稿');
+  let pairings = 0;
+  await page.route('**/api/local-agent/pairings', (route) => { pairings++; return route.fallback(); });
+  await selectModel(panel, '本机 Agent');
+  await expect(panel.getByRole('heading', { name: '连接本机 Agent' })).toBeVisible();
+  await expect(panel.getByText(/首次使用本机模型/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: '开始连接' })).toBeVisible();
+  await panel.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(draft).toHaveValue('只保留在站内的导演草稿');
+  expect(pairings).toBe(0);
+  expect(calls).toEqual([]);
+});
+
+test('the director model list routes straight to the paired engine and keeps both drafts', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  const { panel, calls } = await open(page, { startLocal: false, permissions: false });
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
+  const draft = panel.getByRole('textbox', { name: '给 AI 导演发消息' });
+  await draft.fill('站内草稿');
+  await selectModel(panel, 'Claude Code');
+  await panel.getByText('桌面上的分镜讨论').click();
+  const localDraft = panel.getByLabel('给 Claude Code 发消息');
+  await expect(localDraft).toHaveValue('');
+  await localDraft.fill('本机草稿');
+  await selectModel(panel, '正常');
+  await expect(draft).toHaveValue('站内草稿');
+  await selectModel(panel, 'Claude Code');
+  await expect(localDraft).toHaveValue('本机草稿');
+  expect(calls.some(call => call.method === 'prompt')).toBe(false);
+  expect(calls.filter(call => call.method === 'sessions').every(call => call.params.agent === 'claude')).toBe(true);
+});
+
+test('choosing a local director model provides a composer and binds the first send to exactly one new session', async ({ page }) => {
+  const { panel, calls } = await open(page, { startLocal: false, permissions: false, siteTools: true });
+  await panel.getByLabel('给 AI 导演发消息').fill('根据这份剧本列出分镜');
+  await selectModel(panel, 'Codex');
+  const input = panel.getByLabel('给 Codex 发消息');
+  await expect(input).toBeVisible();
+  await expect(panel.getByRole('button', { name: '导演模型：Codex' })).toBeVisible();
+  expect(calls.map(call => call.method)).toEqual(['sessions']);
+  expect(calls[0].params.agent).toBe('codex');
+  await expect(input).toHaveValue('');
+  await panel.getByRole('button', { name: '带入站内草稿' }).click();
+  await expect(input).toHaveValue('根据这份剧本列出分镜');
+  expect(calls.some(call => call.method === 'prompt')).toBe(false);
+  await input.press('Enter');
+  await expect.poll(() => calls.filter(call => call.method === 'prompt').length).toBe(1);
+  expect(calls.filter(call => call.method === 'create')).toEqual([{ method: 'create', params: { agent: 'codex', cwd: 'D:\\film' } }]);
+  expect(calls.find(call => call.method === 'prompt')?.params).toMatchObject({
+    agent: 'codex', sessionId: 'new-session', text: '根据这份剧本列出分镜',
+  });
+  await expect(input).toHaveValue('');
+  await expect(panel.getByRole('button', { name: '全部对话' })).toBeVisible();
+});
+
+test('an unsuccessful local session creation does not forward the draft or silently fall back to the cloud', async ({ page }) => {
+  const { panel, calls } = await open(page, { permissions: false });
+  const input = panel.getByLabel('给 Claude Code 发消息');
+  await expect(input).toBeVisible();
+  let attempts = 0;
+  let cloudCalls = 0;
+  await page.route('**/api/studio-agent/chat', (route) => { cloudCalls++; return route.abort(); });
+  await page.route('**/api/local-agent/bridges/pc-1/call', (route) => {
+    const { method } = JSON.parse(route.request().postDataJSON().payload);
+    if (method !== 'create') return route.fallback();
+    attempts++;
+    return route.fulfill({ status: 409, json: { detail: '本机不可用' } });
+  });
+  await input.fill('这条消息只发给本机');
+  await input.press('Enter');
+  await expect(panel.getByText(/消息尚未发送/)).toBeVisible();
+  await expect(input).toHaveValue('这条消息只发给本机');
+  expect(attempts).toBe(1);
+  expect(calls.some(c => c.method === 'prompt')).toBe(false);
+  expect(cloudCalls).toBe(0);
+});
+
+test('local models remain reachable if the online director is unavailable', async ({ page }) => {
+  const { panel } = await open(page, { startLocal: false, permissions: false });
+  await page.route('**/api/studio-agent/conversations', (route) => route.fulfill({ status: 503, json: { detail: '暂时维护' } }));
+  await page.reload();
+  await expect(panel.getByText('AI 导演暂不可用')).toBeVisible();
+  await selectModel(panel, 'Codex');
+  await expect(panel.getByLabel('给 Codex 发消息')).toBeVisible();
+  await expect(panel.getByText('AI 导演暂不可用')).toBeHidden();
+});
+
 test('connects a computer with one command and remembers the choice', async ({ page }) => {
   const { panel } = await open(page, { paired: false });
   await panel.getByRole('button', { name: '开始连接' }).click();
@@ -296,7 +394,7 @@ test('connects a computer with one command and remembers the choice', async ({ p
   await expect(command).toHaveText(/^irm .+\/downloads\/dreamina-agent-bridge\.mjs .+ --install --server http:\/\/127\.0\.0\.1:4178\/api --code ABCDEFGH2345\.[\w-]{43}$/);
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
   await page.reload();
-  await expect(panel.getByRole('button', { name: '我的 agent' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByRole('button', { name: '导演模型：Claude Code' })).toBeVisible();
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
 });
 
@@ -414,14 +512,13 @@ test('local outputs render inline and open through signed file IDs with a sandbo
 
 test('disconnect from a chat, keep pairing, recover the selected agent and its own working folder', async ({ page }) => {
   const { panel, calls, pc } = await open(page, { permissions: false });
-  const dsh = panel.getByRole('button', { name: 'DeepSeek Harness', exact: true });
-  await dsh.click();
+  await selectModel(panel, 'DeepSeek Harness');
   const folders = panel.getByRole('button', { name: /工作文件夹/ });
   await folders.click();
   await panel.getByRole('option', { name: /剪辑/ }).click();
-  await panel.getByRole('button', { name: 'Claude Code', exact: true }).click();
+  await selectModel(panel, 'Claude Code');
   await expect(folders).toContainText('film');
-  await dsh.click();
+  await selectModel(panel, 'DeepSeek Harness');
   await expect(folders).toContainText('剪辑');
   await panel.getByRole('button', { name: '新对话', exact: true }).click();
   await panel.getByRole('button', { name: /切换至登录账号/ }).click();
@@ -433,7 +530,7 @@ test('disconnect from a chat, keep pairing, recover the selected agent and its o
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_local_agent_keys')!)['browser-user:pc-1'])).toBe('A'.repeat(43));
   pc.online = true;
   await page.reload();
-  await expect(dsh).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByRole('button', { name: '导演模型：DeepSeek Harness' })).toBeVisible();
   await expect(folders).toContainText('剪辑');
 });
 
@@ -492,13 +589,13 @@ test('library picker sends original images in selection order, without the thumb
   await expect(panel.locator('.agent-message.user .local-agent-images img')).toHaveCount(2);
 });
 
-test('asset card and drag target My Agent without duplicating or leaking into the director', async ({ page }) => {
+test('the shared AI director asset button routes to the selected model without duplicating or mixing drafts', async ({ page }) => {
   const { panel } = await open(page, { library: true });
   await panel.getByText('桌面上的分镜讨论').click();
   await page.getByRole('button', { name: '打开资产库', exact: true }).click();
   const card = page.locator('[data-asset-id="portrait"]');
   await card.hover();
-  await card.getByRole('button', { name: '将 旅人.webp 发给 我的 Agent' }).click();
+  await card.getByRole('button', { name: '将 旅人.webp 发给 AI 导演' }).click();
   const form = panel.locator('form.agent-composer:visible');
   await expect(form.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
   await card.locator('.asset-tile-thumb').dragTo(form.getByRole('textbox'));
@@ -506,20 +603,20 @@ test('asset card and drag target My Agent without duplicating or leaking into th
   await page.locator('[data-asset-id="product"] .asset-tile-thumb').dragTo(form.getByRole('textbox'));
   await expect(form.locator('.local-agent-images img')).toHaveCount(2);
   await form.getByRole('button', { name: '移除 旅人.webp' }).click();
-  await panel.getByRole('button', { name: 'AI 导演', exact: true }).click();
+  await selectModel(panel, '正常');
   await expect(panel.getByLabel('给 AI 导演发消息')).toBeVisible();
   await expect(form.locator('.agent-reference-tile')).toHaveCount(0);
   await card.hover();
   await card.getByRole('button', { name: '将 旅人.webp 发给 AI 导演' }).click();
   await expect(form.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
-  await panel.getByRole('button', { name: '我的 Agent', exact: true }).click();
+  await selectModel(panel, 'Claude Code');
   await expect(form.getByRole('button', { name: '移除 保温杯.webp' })).toBeVisible();
   await expect(form.locator('.local-agent-images img')).toHaveCount(1);
 });
 
 test('Harness accepts a library reference with no text or vision support and does not change permissions', async ({ page }) => {
   const { panel, calls } = await open(page, { library: true, permissions: false });
-  await panel.getByRole('button', { name: 'DeepSeek Harness', exact: true }).click();
+  await selectModel(panel, 'DeepSeek Harness');
   await panel.getByRole('button', { name: '新对话', exact: true }).click();
   await panel.getByRole('button', { name: '从素材库选择图片' }).click();
   const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
@@ -541,8 +638,8 @@ test('Windows workspace stages an asset before choosing a local chat and handles
   const panel = page.getByRole('main', { name: 'AI 导演' });
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
   await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: '打开资产库' }).click();
-  await page.getByRole('button', { name: '将 旅人.webp 发给 我的 Agent' }).click();
-  await expect(panel.getByText(/已选 1 张素材库图片/)).toBeVisible();
+  await page.getByRole('button', { name: '将 旅人.webp 发给 AI 导演' }).click();
+  await expect(panel.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
   await panel.getByText('桌面上的分镜讨论').click();
   await expect(panel.getByRole('button', { name: '移除 旅人.webp' })).toBeVisible();
   await panel.locator('.local-agent .agent-composer-footer input[type=file]').setInputFiles('src/assets/shot-templates/turntable.webp');
@@ -757,7 +854,7 @@ test('hidden Agent handles a lost event, renewed login and lost acknowledgements
     await input.press('Enter');
     await expect.poll(() => pipe.active?.mode).toBe('write');
     await panel.getByRole('button', { name: '全部对话' }).click();
-    await panel.getByRole('button', { name: 'AI 导演', exact: true }).click();
+    await selectModel(panel, '正常');
     await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: { token: token('next'), user } }));
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || '{}').token)).toBe(token('next'));
@@ -798,15 +895,86 @@ test('a reopened page can explicitly restore tools for the running turn with the
   expect(JSON.stringify(resume)).not.toContain('test-token');
 });
 
+test('managed local production hands off one signed plan and restores its live review card', async ({ page }) => {
+  const { panel } = await open(page, { siteTools: true, permissions: false, library: true });
+  await panel.getByText('桌面上的分镜讨论').click();
+  const form = panel.locator('.local-agent .agent-composer');
+  await form.getByRole('button', { name: '网站权限：关闭' }).click();
+  await form.getByRole('option', { name: /全托管/ }).click();
+  await form.getByRole('button', { name: '从素材库选择图片' }).click();
+  const dialog = page.getByRole('dialog', { name: '从素材库选择图片' });
+  await dialog.getByRole('button', { name: /旅人/ }).first().click();
+  await dialog.getByRole('button', { name: /添加|插入/ }).last().click();
+  const key = 'A'.repeat(43);
+  const verify = new CommandVerifier(() => [key]);
+  const events: unknown[] = [];
+  const pipe = new StudioPipe((event: unknown) => events.push(event));
+  let submitted = 0;
+  const plan = { kind: 'generation_plan', actionId: 'act-managed', title: '山谷晨光', updatedAt: 2, status: 'running',
+    autoFollow: true, autoExecute: true, totalCredits: 20, managedQuality: { threshold: 90 },
+    directorBook: { cast: '蓝衣旅人', look: '清晨逆光' }, filmReview: { status: 'reviewing' },
+    shots: [1, 2].map(i => ({ title: '旅人 ' + i, index: i-1, mediaType: 'video', taskType: 'text2video', duration: 5,
+      credits: 10, references: [], attempt: 1, state: 'succeeded', prompt: '旅人穿过晨雾',
+      quality: { status: 'passed', score: 95, reason: '主体清晰' }, run: { id: 'run-' + i, status: 'completed' } })) };
+  await page.route('**/api/studio-agent/actions/act-managed', (route) => route.fulfill({ json: plan }));
+  await page.route('**/api/studio-agent/managed-plans', (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.brief).toBe('制作一条旅人短片');
+    expect(body.referenceIds).toEqual(['portrait']);
+    expect(body.requestId).not.toBe('from-model');
+    submitted++;
+    return route.fulfill({ json: plan });
+  });
+  await page.route('**/api/local-agent/events', (route) => route.fulfill({ contentType: 'text/event-stream',
+    body: events.map(event => 'data: ' + JSON.stringify({ type: 'update', bridgeId: 'pc-1', event }) + '\n\n').join('') || ': ok\n\n' }));
+  await page.route('**/api/local-agent/bridges/pc-1/call', async (route) => {
+    const { payload, signature } = route.request().postDataJSON();
+    const { method, params, signingKey } = verify.verify(payload, signature);
+    if (method === 'prompt') {
+      expect(params.siteMode).toBe('director');
+      expect(params.text).toContain('direct_production');
+      pipe.begin(params.siteTurn, signingKey, params.siteMode);
+      return route.fulfill({ json: { result: { siteProtocol: 2, runId: 'running' } } });
+    }
+    if (method === 'siteSync') return route.fulfill({ json: { result: pipe.sync(params.turn, signingKey) } });
+    if (method === 'siteClaim') return route.fulfill({ json: { result: pipe.claim(params, signingKey) } });
+    if (method === 'siteResult') {
+      pipe.answer(params, signingKey);
+      return route.fulfill({ json: { result: {} } });
+    }
+    return route.fallback();
+  });
+  try {
+    await form.getByRole('textbox').fill('制作一条旅人短片');
+    await form.getByRole('textbox').press('Enter');
+    await expect.poll(() => pipe.active?.mode).toBe('director');
+    const task = pipe.request({ tool: 'studio_call', args: { operation: 'direct_production',
+      body: { title: '山谷晨光', requestId: 'from-model', brief: '伪造指令', referenceIds: [] } } });
+    await expect.poll(() => submitted, { timeout: 9000 }).toBe(1);
+    expect((await task).result.actionId).toBe('act-managed');
+    pipe.end();
+    await expect(panel.locator('.agent-pinned-status')).toContainText('整片联审中');
+    await panel.getByRole('button', { name: /山谷晨光/ }).first().click();
+    await panel.locator('.director-review summary').click();
+    await expect(panel.locator('.director-review')).toContainText('蓝衣旅人');
+    await panel.getByRole('button', { name: '全部对话' }).click();
+    await panel.getByText('桌面上的分镜讨论').click();
+    await expect(panel.locator('.agent-pinned-status')).toContainText('整片联审中');
+    expect(submitted).toBe(1);
+  } finally {
+    pipe.end();
+  }
+});
+
 test('the director comes back with its own conversation when chosen', async ({ page }) => {
   const { panel } = await open(page);
   await expect(panel.getByText('桌面上的分镜讨论')).toBeVisible();
-  await panel.getByRole('button', { name: 'AI 导演', exact: true }).click();
+  await selectModel(panel, '正常');
   await expect(panel.getByLabel('给 AI 导演发消息')).toBeVisible();
   await expect(panel.getByText('桌面上的分镜讨论')).toBeHidden();
 });
 
-test('the Windows studio offers the same agents, and its new-chat button returns to the director', async ({ page }) => {
+test('the Windows studio keeps the chosen director model when starting a new chat', async ({ page }) => {
   await open(page);
   await page.goto('/?desktop=1#/create');
   await page.reload();
@@ -814,6 +982,11 @@ test('the Windows studio offers the same agents, and its new-chat button returns
   await page.getByRole('radiogroup', { name: '工作模式' }).getByRole('radio', { name: '导演' }).click();
   const main = page.getByRole('main', { name: 'AI 导演' });
   await expect(main.getByText('桌面上的分镜讨论')).toBeVisible();
+  await main.getByText('桌面上的分镜讨论').click();
+  await expect(main.getByRole('button', { name: '全部对话' })).toBeVisible();
   await navigation.getByRole('button', { name: '新建会话' }).click();
+  await expect(main.getByRole('button', { name: '导演模型：Claude Code' })).toBeVisible();
+  await expect(main.getByLabel('给 Claude Code 发消息')).toHaveAttribute('placeholder', /开始新对话/);
+  await selectModel(main, '正常');
   await expect(main.getByLabel('给 AI 导演发消息')).toBeVisible();
 });

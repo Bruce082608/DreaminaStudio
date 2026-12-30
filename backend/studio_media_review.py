@@ -36,22 +36,39 @@ def _sample(path: Path, modified_ns: int, count: int) -> tuple[tuple[float, byte
     return _extract_frames(path, count)
 
 
-def _extract_frames(path: Path, count: int) -> tuple[tuple[float, bytes], ...]:
+def _inputs(path: Path) -> list[str]:
     if path.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v"}:
-        return ()
+        raise ValueError("unsupported video")
     demuxer = "matroska" if path.suffix.lower() == ".webm" else "mov"
-    inputs = ["-protocol_whitelist", "file,pipe", "-f", demuxer, "-i", str(path)]
+    return ["-protocol_whitelist", "file,pipe", "-f", demuxer, "-i", str(path)]
+
+
+def video_duration(path: Path) -> float:
+    raw = _command([
+        "ffprobe", "-v", "error", *_inputs(path), "-show_entries", "format=duration", "-of", "json",
+    ], 5)
+    duration = float(json.loads(raw)["format"]["duration"])
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("missing duration")
+    return duration
+
+
+def detail_frames(path: Path, second: float) -> tuple[tuple[float, bytes], ...]:
+    return _extract_frames(path, 7, center=second)
+
+
+def _extract_frames(path: Path, count: int, *, center: float | None = None) -> tuple[tuple[float, bytes], ...]:
     try:
-        raw = _command([
-            "ffprobe", "-v", "error", *inputs, "-show_entries", "format=duration", "-of", "json",
-        ], 5)
-        duration = float(json.loads(raw)["format"]["duration"])
-        if not math.isfinite(duration) or duration <= 0:
-            return ()
+        inputs = _inputs(path)
+        duration = video_duration(path)
+        start = 0.0
         end = max(0, duration - 0.2)
+        if center is not None:
+            start = max(0, min(end - 1.5, center - .75))
+            end = min(end, start + 1.5)
         frames = []
         for index in range(count):
-            position = round(end * index / (count - 1), 2)
+            position = round(start + (end - start) * index / (count - 1), 2)
             image = _command([
                 "ffmpeg", "-v", "error", "-nostdin", "-ss", str(position), "-threads", "2", *inputs,
                 "-map", "0:v:0", "-frames:v", "1", "-vf",

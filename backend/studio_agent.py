@@ -37,7 +37,7 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 from fastapi import HTTPException  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from openai import AsyncOpenAI  # noqa: E402
-from pydantic_ai import Agent, RunContext  # noqa: E402
+from pydantic_ai import Agent, ModelRetry, RunContext  # noqa: E402
 from pydantic_ai.capabilities.hooks import Hooks  # noqa: E402
 from pydantic_ai.messages import (  # noqa: E402
     BinaryContent,
@@ -70,6 +70,7 @@ try:
         studio_gateway,
         studio_inspiration,
         studio_media_review,
+        studio_quality,
         studio_plan_preferences,
         studio_references,
         studio_removal,
@@ -114,6 +115,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import studio_gateway
     import studio_inspiration
     import studio_media_review
+    import studio_quality
     import studio_plan_preferences
     import studio_references
     import studio_removal
@@ -190,6 +192,9 @@ class StudioAgentDeps:
     clarification_pending: bool = False
     video_mode: DirectorVideoMode = "preset"
     execution_mode: DirectorExecutionMode = "confirm"
+    managed_production: bool = False
+    production_attempted: bool = False
+    direction_reminded: bool = False
     images: studio_references.ImageSelection = studio_references.ImageSelection()
     # The chat endpoint supplies these from the latest user message only.
     # Model-generated tool arguments cannot opt out of reference preservation.
@@ -202,7 +207,10 @@ class StudioAgentDeps:
 
 AUTO_EXECUTION_INSTRUCTIONS = """
 ## 全托管自主执行模式（当前已开启，优先于上方关于「等待点确认」的说明）
-- 当前对话已开启「全托管」模式。只执行用户明确要求的操作。追问进度、质疑结果、要求继续跟进都不授权另起任务或更改原方案。
+- 你是对最终作品负责的导演。用户已经要求制作时，主动决定如何达到最佳交付质量。预算内优先画面、故事与表演质量，不以省积分、少拍或少做镜头为目标。不要把摄影、分镜、打光、运镜或制作顺序等专业判断交还用户。
+- 开拍前读预设、原剧本、素材和可用模型，建立 direction 导演档案，锁定角色外形、服装、场景空间、风格、剧情和不可改动项。明确每镜的戏剧作用、起落画面、表演、节拍、构图 composition、转场 cut 及可核对的 acceptance。主动补齐必要的场景或首尾帧，严守原图绑定和预设。
+- 提交前逐句检查时间能否容纳对白、每个剧情事件是否落到具体镜头、人物视线与道具是否衔接。发现冲突优先自己调整分镜并重检。工具返回可修正的方案错误且明确未提交时，在本轮内修正再调用。禁止重复创建已受理或结果未知的任务。
+- 拿到明确的制作目标后，在同一轮启动执行。只在缺失不可推断的关键材料、硬性要求互相矛盾、越过用户授权或费用上限时集中询问。只要方案、只问价格、先不生成、停止、追问进度、质疑结果和要求继续跟进都不授权新付费任务。
 - 只要需求明确、无需关键澄清，不要反问琐碎细节，也不要停下来要求用户点「确认并生成」——直接设计分镜并调用工具启动执行：
   1. 调用 propose_production_plan 时系统会自动批准并立刻提交生成；两阶段方案（先补参考图再生成视频）在参考图全部成功后会自动衔接进入视频生成，无需二次确认。
   2. 新的单条图片/视频任务或要指定输出文件夹时可调用 create_single_run。用户明确要求修改草稿时可调用 revise_plan_shot。禁止用这些工具处理失败重试。
@@ -386,8 +394,16 @@ async def _authorize_director_tool(ctx: RunContext[StudioAgentDeps], *, call, to
             "set_plan_autopilot", "set_run_auto_retry", "propose_cancel_runs",
         }):
             return {"error": "本轮只查询或暂停，不允许提交新任务或修改数据。", "submitted": False}
+    if tool_def.name in {"create_single_run", "propose_production_plan", "generate_shot_take", "revise_plan_shot"}:
+        ctx.deps.production_attempted = True
     try:
-        return await handler(args)
+        result = await handler(args)
+        if (tool_def.name == "propose_production_plan" and isinstance(result, dict)
+                and result.get("shotErrors") and not result.get("actionId")):
+            # Validation failed before a ticket existed. Never use this branch
+            # for a lost response, an uncertain debit, or an existing plan.
+            ctx.deps.production_attempted = False
+        return result
     except DirectorReplay as replay:
         return {"error": str(replay), "submitted": False, "originalActionId": replay.receipt["actionId"],
                 "originalRunId": replay.receipt["runId"]}
@@ -401,6 +417,23 @@ studio_agent: Agent[StudioAgentDeps, str] = Agent(
     capabilities=[Hooks(prepare_tools=_prepare_director_tools, tool_execute=_authorize_director_tool)],
     defer_model_check=True,
 )
+
+
+def _delegated_creation(deps: StudioAgentDeps) -> bool:
+    return bool(deps.managed_production and deps.execution_mode == "auto" and not deps.automatic_followup
+                and deps.intent and deps.intent.create and not deps.clarification_pending
+                and not deps.production_attempted)
+
+
+@studio_agent.output_validator
+def _finish_managed_request(ctx: RunContext[StudioAgentDeps], answer: str) -> str:
+    """Give a passive response one planning correction. Never replay an order."""
+    if (not ctx.partial_output and _delegated_creation(ctx.deps) and not ctx.deps.direction_reminded
+            and not re.search(r"不足|不可用|无法|不支持|不能|缺少|超出|冲突|未授权|不允许|限制|暂停|失败", answer)):
+        ctx.deps.direction_reminded = True
+        raise ModelRetry("用户已委托制作。不要仅口头承诺或征求创意偏好。请自行完成导演决策并调用制作工具；"
+                         "如有无法消除的硬性冲突，明确说明并只问必要信息。不得重复提交已有任务。")
+    return answer
 
 
 @studio_agent.instructions
@@ -444,6 +477,12 @@ def _studio_instructions(ctx: RunContext[StudioAgentDeps]) -> str:
             )
     if ctx.deps.execution_mode == "auto" and not ctx.deps.automatic_followup:
         instructions += f"\n\n{AUTO_EXECUTION_INSTRUCTIONS}"
+        if ctx.deps.managed_production:
+            instructions += (
+                "\n新托管视频由后台逐镜验收，疑点复核，确有瑕疵只重拍问题镜头，全部通过再按播放顺序联审。"
+                "有预算或次数限制时只检查，不追加付费重拍。无需用户守在网页前，不自行重复提交、轮询或采用未经核验的版本。"
+                "未拿到通过结论前只汇报实际进度，不声称已验收或已听过音频。"
+            )
     return instructions
 
 
@@ -688,6 +727,17 @@ async def get_run_status(ctx: RunContext[StudioAgentDeps], run_id: str) -> Dict[
         # Admins can open any run over HTTP; the assistant stays within the user's own work.
         return {"error": "找不到这个任务"}
     summary = run_summary(run)
+    if key := studio_actions.PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ""):
+        plan = await run_blocking("director_run_plan", app_config.get_state_store().get_studio_action, key[1])
+        if plan and plan["userId"] == ctx.deps.user.id and plan["payload"].get("managedQuality"):
+            payload = plan["payload"]
+            summary["production"] = {
+                "actionId": plan["id"], "status": plan["status"], "delivered": bool(payload.get("delivered")),
+                "filmReview": payload.get("filmReview"), "pauseReason": payload.get("pauseReason"),
+                "shots": [{"index": s["index"], "quality": s.get("quality"),
+                           "qualityRetakes": s.get("qualityRetakes", 0),
+                           "currentRunId": s.get("preferredRunId") or s.get("runId")} for s in payload["shots"]],
+            }
     if run.folderKey:
         summary["folderKey"] = run.folderKey
     if run.sourceRunId:
@@ -797,6 +847,9 @@ async def ask_clarification(
     """当创作意图确实不清楚，给出一个问题和 2 至 3 个可点选的答案，等待用户回答。"""
     if ctx.deps.automatic_followup or ctx.deps.clarification_pending:
         return {"error": "已有问题或正在后台处理，请等待用户"}
+    if (_delegated_creation(ctx.deps) and re.search(r"景别|焦段|角度|构图|运镜|转场|机位|打光|镜头语言|表演|配色|节奏", question)
+            and not re.search(r"冲突|矛盾|缺少|无法|不支持|预算|授权|预设", question)):
+        return {"error": "这是已委托的创作决定，请结合剧本和素材自行判断，继续制定方案并开拍。"}
     if re.search(r"换图|重绘|纯文|文字描述|文生图|文生视频|(?:替换|去掉|不带|不传|不用|移除|删掉|改用).{0,8}(?:图|素材|照片|文字)",
                  " ".join([question, *(opt.label + opt.detail for opt in options)])):
         if ctx.deps.images.required or await _reference_plan_guard(ctx):
@@ -883,6 +936,7 @@ async def propose_production_plan(
     reference_images: Optional[List[studio_actions.ReferenceImageInput]] = None,
     preset_overrides: Optional[List[studio_plan_preferences.PresetOverride]] = None,
     total_duration: Optional[studio_plan_preferences.TotalDuration] = None,
+    direction: Optional[studio_quality.Direction] = None,
 ) -> Dict[str, Any]:
     """提交一份视频制作方案。全托管模式下会自动批准并立刻开始生成（含两阶段参考图到视频的自动衔接）；确认模式下等待用户在卡片上确认。
 
@@ -898,6 +952,7 @@ async def propose_production_plan(
         reference_images: 为分镜补齐的参考图（含首帧或尾帧），每个代号生成一张图；已有素材可填写实际 id。
         preset_overrides: 用户明确要求覆盖的预设及对应原话。按某镜要求更改时注明分镜序号。
         total_duration: 用户明确要求的精确整片秒数和对应原话。
+        direction: 全托管必填的导演档案，说明角色表演、风格、场景、叙事和连续性。
     """
     if ctx.deps.clarification_pending:
         return {"error": "请等待用户回答选择题后再提交方案"}
@@ -936,7 +991,8 @@ async def propose_production_plan(
     result = await run_blocking(
         "director_plan_quote", studio_actions.propose_plan,
         ctx.deps.user, ctx.deps.conversation_id, title, summary, shots,
-        auto_execute=auto_mode,
+        auto_execute=auto_mode, brief=ctx.deps.current_brief, direction=direction,
+        managed_production=ctx.deps.managed_production,
         director_turn=ctx.deps.turn,
         max_credits=intent.budget if intent and auto_mode else None,
         delivery_only=bool(intent and intent.limits_retries),
@@ -1148,6 +1204,11 @@ async def create_single_run(
             return {"error": "输出类型、数量或时长与用户要求不一致，未提交。"}
         chosen_model = model.strip() or await run_blocking("director_default_model", default_generation_model, task_type)
         chosen_resolution = resolution.strip()
+        if ctx.deps.managed_production and not chosen_resolution and media == "video":
+            chosen_resolution = (ctx.deps.director_defaults or {}).get("resolution", "")
+            if not chosen_resolution and (not ctx.deps.intent or ctx.deps.intent.budget is None):
+                chosen_resolution = studio_quality.native_resolution(
+                    task_resolutions(task_type, chosen_model), ctx.deps.current_brief)
         if not chosen_resolution:
             if media == "video":
                 chosen_resolution = "720p"
@@ -1182,9 +1243,13 @@ async def create_single_run(
         run, action_id = await studio_actions.submit_director_single(
             payload, ctx.deps.user, ctx.deps.conversation_id, director_turn=ctx.deps.turn,
             max_credits=ctx.deps.intent.budget if ctx.deps.intent else None,
-            delivery_only=delivery_only,
+            delivery_only=delivery_only, brief=ctx.deps.current_brief,
+            managed_production=ctx.deps.managed_production,
         )
         summary = run_summary(run)
+        if ctx.deps.managed_production and run.mediaType == "video":
+            plan = studio_actions.get_owned_action(action_id, ctx.deps.user)
+            summary["production"] = studio_actions.action_view(plan, ctx.deps.user, include_takes=False)
         if delivery_only:
             summary["taskLabel"] += "（自动重试已关闭）"
             summary["retryNotice"] = studio_actions.LIMITED_RETRY_NOTICE

@@ -1,9 +1,10 @@
-// 「我的 agent」: talks to agents on the user's own computer through the bridge
+// Local models in AI 导演 talk to the user's computer through the bridge
 // program (public/downloads/dreamina-agent-bridge.mjs) and the site's relay.
 
 import { backendKey } from './desktopSession';
 
 const KEYS_STORAGE_KEY = 'dreamina_local_agent_keys';
+const CHOICE_STORAGE_KEY = 'dreamina_local_agent_choice';
 export const BRIDGE_FILE = 'dreamina-agent-bridge.mjs';
 
 function toBase64Url(bytes) {
@@ -45,6 +46,38 @@ function readKeys(storage) {
 
 export function browserKey(userId, bridgeId, storage = window.localStorage) {
   return readKeys(storage)[`${userId}:${bridgeId}`] || '';
+}
+
+export function hasPairedComputer(userId, storage = window.localStorage) {
+  return Boolean(userId) && Object.entries(readKeys(storage)).some(([id, key]) => id.startsWith(userId + ':') && key);
+}
+
+export function readChoice(userId) {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(backendKey(`${CHOICE_STORAGE_KEY}:${userId}`)));
+    if (saved?.devices) return saved;
+    const old = JSON.parse(window.localStorage.getItem(backendKey(CHOICE_STORAGE_KEY)));
+    if (old?.bridgeId && browserKey(userId, old.bridgeId)) {
+      return { bridgeId: old.bridgeId, devices: { [old.bridgeId]: { agent: old.agent } } };
+    }
+  } catch { /* Per visit only. */ }
+  return { devices: {} };
+}
+
+export function writeChoice(userId, choice) {
+  try {
+    window.localStorage.setItem(backendKey(`${CHOICE_STORAGE_KEY}:${userId}`), JSON.stringify(choice));
+  } catch { /* Per visit only. */ }
+}
+
+export function selectedComputer(bridges, choice, userId) {
+  const bridge = bridges?.find(({ id }) => id === choice.bridgeId)
+    || bridges?.find(({ id, online }) => online && browserKey(userId, id))
+    || bridges?.find(({ id }) => browserKey(userId, id)) || bridges?.[0];
+  const device = choice.devices[bridge?.id] || {};
+  const agents = bridge?.agents || [];
+  const agent = agents.find(({ id }) => id === device.agent) || agents.find(({ problem }) => !problem) || agents[0];
+  return { bridge, agent, device, authorised: Boolean(bridge && browserKey(userId, bridge.id)) };
 }
 
 export function saveBrowserKey(userId, bridgeId, key, storage = window.localStorage) {
@@ -149,7 +182,7 @@ export function windowsAssistant({ siteUrl, apiUrl }, pair) {
     "if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw '请先安装 Node.js 22 或更高版本。' }",
     ...(pair ? [
       'Add-Type -AssemblyName Microsoft.VisualBasic',
-      `$pair = [Microsoft.VisualBasic.Interaction]::InputBox('请粘贴「我的 Agent」复制的授权码。仅授权你信任的浏览器。', '连接到 ${siteUrl}').Trim()`,
+      `$pair = [Microsoft.VisualBasic.Interaction]::InputBox('请粘贴在「AI 导演」复制的授权码。仅授权你信任的浏览器。', '连接到 ${siteUrl}').Trim()`,
       'if (!$pair) { exit 0 }',
       "if ($pair -cnotmatch '^[A-Z0-9]{12}\\.[A-Za-z0-9_-]{43}$') { throw '授权码不完整，请回到网页重新复制。' }",
     ] : []),

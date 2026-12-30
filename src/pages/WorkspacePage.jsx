@@ -3108,7 +3108,7 @@ function Workspace({
         onSwitchReferenceMode={handleReferenceMode}
         onUseInComposer={handleUseAssetInComposer}
         onSendToAgent={handleSendAssetToAgent}
-        agentTarget={localAgentSelected ? '我的 Agent' : 'AI 导演'}
+        agentTarget="AI 导演"
         onAssetDeleted={handlePanelAssetDeleted}
         onAssetsChange={handleLibraryAssetsChange}
       />

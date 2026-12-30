@@ -8,7 +8,8 @@ so a client cannot rewrite what the model saw earlier.
 import logging
 import re
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from uuid import UUID
 try:
     from ..performance import finish_before_cancel, run_blocking
 except ImportError:  # pragma: no cover
@@ -195,6 +196,9 @@ class ChatOptions(BaseModel):
     videoMode: Optional[studio_agent.DirectorVideoMode] = None
     modelChoice: Optional[DirectorModelChoice] = None
     executionMode: Optional[studio_agent.DirectorExecutionMode] = None
+    # Old clients never disclosed that a successfully rendered clip could
+    # trigger a new paid production. This opt-in belongs to this turn only.
+    qualityPolicy: Optional[Literal["director-v1"]] = None
 
 
 def ensure_enabled() -> None:
@@ -384,9 +388,11 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
                 follow_up_scope=follow_up_scope,
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
+                managed_production=execution_mode == "auto" and options.qualityPolicy == "director-v1",
                 images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
                 intent=studio_agent.DirectorIntent.from_message(
                     user_text, has_images=bool(images.required),
+                    quality_first=execution_mode == "auto" and options.qualityPolicy == "director-v1",
                     answering=any(isinstance(part, ToolReturnPart) and part.tool_name == "ask_clarification"
                                   for message in history[-2:] for part in message.parts),
                 ),
@@ -665,6 +671,107 @@ def check_action_rate(user: UserRecord) -> None:
             headers={"Retry-After": str(retry_after)},
         )
     action_limiter.record_failure(user.id)
+
+
+class ManagedProduction(BaseModel, extra="forbid"):
+    requestId: UUID = Field(description="网页填入的本轮唯一编号")
+    brief: str = Field(min_length=1, max_length=MAX_USER_MESSAGE_CHARS, description="网页填入的用户原话")
+    referenceIds: List[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE,
+                                     description="网页按原顺序填入的参考素材")
+    title: str = Field(min_length=1, max_length=60)
+    summary: str = Field(min_length=1, max_length=2000)
+    direction: studio_agent.studio_quality.Direction
+    shots: List[studio_actions.PlanShotInput] = Field(min_length=1, max_length=studio_actions.MAX_PLAN_SHOTS)
+    reference_images: List[studio_actions.ReferenceImageInput] = Field(default_factory=list, max_length=20)
+    total_duration: Optional[studio_agent.studio_plan_preferences.TotalDuration] = None
+    preset_overrides: List[studio_agent.studio_plan_preferences.PresetOverride] = Field(default_factory=list, max_length=30)
+
+
+@dataclass
+class _LocalDirectorContext:
+    deps: studio_agent.StudioAgentDeps
+    messages: List[ModelMessage]
+
+
+async def _accept_managed_production(data: ManagedProduction, user: UserRecord):
+    # A browser turn gets one durable plan. The local model supplies creative
+    # decisions only. Reuse the Director's intent, references, presets, receipts,
+    # pricing, submission and automatic follow-up, including after a page close.
+    cid = "local-" + str(data.requestId)
+    text = data.brief.strip()
+    intent = studio_agent.DirectorIntent.from_message(text, has_images=bool(data.referenceIds), quality_first=True)
+    if not intent.create or intent.question or intent.stopped or intent.draft:
+        raise HTTPException(409, "本轮未明确要求开始生成，未提交。请勿用其他方式代为下单。")
+    if any(marker in text for marker in (ATTACHMENT_MARKER, studio_actions.NOTICE_MARKER, studio_actions.NOTICE_DETAILS_MARKER)):
+        raise HTTPException(422, "请通过附件选择参考素材，正文不能包含系统标记")
+    if not all(s.task_type in studio_actions.TASK_TYPE_LABELS and studio_actions.task_media_kind(s.task_type) == "video"
+               for s in data.shots):
+        raise HTTPException(422, "导演托管用于视频分镜，待生成参考图请放入 reference_images")
+    if cid in active_conversations:
+        raise HTTPException(409, "原制作方案正在接收，请查看导演记录，不要重复提交")
+    active_conversations.add(cid)
+    try:
+        store = get_state_store()
+        turn = studio_agent.DirectorTurn.from_chat(str(data.requestId), text, data.referenceIds)
+        conversation = store.get_studio_conversation(cid, reject_retired_for=user.id)
+        if conversation and conversation["userId"] != user.id:
+            raise HTTPException(404, "对话不存在")
+        if conversation and (prior := store.find_director_submission(user.id, cid, turn)):
+            action = studio_actions.get_owned_action(prior["actionId"], user)
+            return {**studio_actions.action_view(action, user, include_takes=False), "replayed": True}
+        if conversation and conversation["messageCount"]:
+            raise HTTPException(409, "该制作对话已存在，请核对之前的任务")
+        lines = await run_blocking("managed_assets", attachment_lines, data.referenceIds, user)
+        images = select_images(text, lines, [], (
+            (agent_service.asset_stem(ref.name), ref.id) for ref in uploaded_references.values()
+            if ref.userId == user.id and ref.inLibrary and (ref.mediaType or "image") == "image"
+        ))
+        account = await run_blocking("managed_account", store.get_user, user_id=user.id)
+        defaults = account_service.load_settings(account).directorDefaults.model_dump(exclude_defaults=True)
+        if not conversation:
+            conversation = store.create_studio_conversation(conversation_id=cid, user_id=user.id,
+                title=("本机 · " + data.title)[:60], require_new=True)
+            store.set_studio_conversation_options(conversation_id=cid, user_id=user.id, expected=conversation,
+                execution_mode="auto", reasoning_effort="high", model_choice="normal")
+            conversation = store.get_studio_conversation(cid)
+        if not conversation or conversation["executionMode"] != "auto":
+            raise HTTPException(409, "全托管已关闭，未提交")
+        turn = replace(turn, conversation_id=cid, execution_mode="auto",
+                       conversation_created_at=conversation["createdAt"], conversation_updated_at=conversation["updatedAt"])
+        deps = studio_agent.StudioAgentDeps(user=user, conversation_id=cid, director_defaults=defaults,
+            execution_mode="auto", managed_production=True, images=images, current_brief=text, intent=intent, turn=turn)
+        prompt = compose_user_prompt(text, lines)
+        messages = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
+        result = await studio_agent.propose_production_plan(
+            _LocalDirectorContext(deps, messages), title=data.title, summary=data.summary, shots=data.shots,
+            reference_images=data.reference_images, direction=data.direction, total_duration=data.total_duration,
+            preset_overrides=data.preset_overrides,
+        )
+        if result.get("actionId"):
+            call_id = "local-" + turn.request_id
+            messages.extend([
+                ModelResponse(parts=[ToolCallPart(tool_name="propose_production_plan", args={}, tool_call_id=call_id)]),
+                ModelRequest(parts=[ToolReturnPart(tool_name="propose_production_plan", content=result, tool_call_id=call_id)]),
+                ModelResponse(parts=[TextPart(content="本机方案已交给导演后台制作，将逐镜验收并检查整片衔接。"
+                    if result.get("autoExecuted") else result.get("autoExecuteError") or "方案已保存，请查看卡片。")]),
+            ])
+            await run_blocking("managed_save", store.append_studio_conversation_messages,
+                conversation_id=cid, user_id=user.id, title=None, director_request_id=turn.request_id,
+                expected_created_at=conversation["createdAt"],
+                messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
+        return result
+    except (studio_agent.DirectorConflict, studio_agent.DirectorReplay) as exc:
+        raise HTTPException(409, "原方案已变化或已提交，请核对导演记录。") from exc
+    finally:
+        active_conversations.discard(cid)
+
+
+@router.post("/managed-plans")
+async def direct_production(payload: ManagedProduction, current_user: UserRecord = Depends(get_current_user)):
+    """接收本机 Agent 的导演方案。后台自动补图、拍摄、逐镜验收、质量重拍、整片联审并交付。"""
+    ensure_enabled()
+    check_action_rate(current_user)
+    return await finish_before_cancel(_accept_managed_production(payload, current_user))
 
 
 @router.get("/actions/{action_id}")

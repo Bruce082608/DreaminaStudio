@@ -2261,6 +2261,11 @@ class StateStore:
         keep_events: bool = False,
     ) -> Dict[str, Any]:
         scrubbed = json.loads(json.dumps(payload, ensure_ascii=False))
+        scrubbed.pop("directorBook", None)
+        scrubbed.pop("filmReview", None)
+        if scrubbed.pop("managedQuality", None):
+            scrubbed.pop("review", None)
+            scrubbed["reviewDisabled"] = True
         if isinstance(scrubbed.get("summary"), str):
             scrubbed["summary"] = ""
         if isinstance(scrubbed.get("pauseReason"), str):
@@ -2282,6 +2287,7 @@ class StateStore:
             shot["approvedPrompt"] = ""
             shot.pop("previousPrompt", None)
             shot.pop("composition", None)
+            shot.pop("acceptance", None)
             shot.pop("cut", None)
             shot.pop("error", None)
             request = shot.get("request")

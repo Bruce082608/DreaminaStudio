@@ -48,6 +48,14 @@ const PLAN_STATUS = {
 
 function planStatus(view) {
   if (view.awaitingRetryFollowup) return { label: '导演跟进中', tone: 'running' };
+  if (view.managedQuality && view.status === 'running') {
+    if (view.filmReview?.status === 'unavailable' || view.shots?.some(s => s.quality?.status === 'unavailable')) {
+      return { label: '等待复核', tone: 'paused' };
+    }
+    if (view.filmReview?.status === 'reviewing') return { label: '整片联审中', tone: 'running' };
+    if (view.shots?.some(s => s.state === 'reviewing')) return { label: '逐镜验收中', tone: 'running' };
+    if (view.shots?.some(s => s.qualityRetakes && s.state === 'generating')) return { label: '质量重拍中', tone: 'running' };
+  }
   if (view.status === 'running' && view.awaitingDelivery) return { label: '已生成，待交付', tone: 'done' };
   return PLAN_STATUS[view.status] || PLAN_STATUS.pending;
 }
@@ -87,6 +95,9 @@ function needsPolling(view) {
 const OUTCOME_LABELS = { succeeded: '成功', failed: '失败', cancelled: '已取消', review_rejected: '画面未通过审阅' };
 
 function shotStatusText(shot) {
+  if (shot.quality?.status === 'unavailable' && shot.quality.retryAt) return '等待复核';
+  if (shot.quality?.status === 'passed' && shot.quality.score != null) return `${shot.quality.score} 分 · 通过`;
+  if (shot.qualityRetakes && shot.state === 'generating') return '质量重拍中';
   if (shot.state === 'reviewing') return '正在审阅画面';
   if (shot.state === 'review_rejected') return '画面未通过审阅';
   if (shot.run) {
@@ -98,7 +109,51 @@ function shotStatusText(shot) {
   return shot.attempt > 1 ? '等待重新生成' : '待生成';
 }
 
-function ShotHistory({ history, attempt }) {
+const SCORE_LABELS = { identity: '角色', integrity: '画面', story: '剧情', motion: '动作', continuity: '衔接', camera: '运镜' };
+const BOOK_LABELS = { cast: '人物与表演', look: '视觉风格', setting: '场景与道具', story: '叙事节拍', continuity: '镜间衔接' };
+
+function DirectorReview({ view, shots }) {
+  const film = view.filmReview;
+  const passed = shots.filter(s => s.quality?.status === 'passed').length;
+  const retakes = shots.reduce((sum, shot) => sum + (shot.qualityRetakes || 0), 0);
+  const pending = shots.find(s => s.quality?.retryAt);
+  const reason = pending?.quality.reason || (film?.status === 'unavailable' && film.reason);
+  const stage = { passed: '整片联审通过', reviewing: '整片联审中', unavailable: '联审待复核', rejected: '联审未通过' };
+  return (
+    <details className="director-review">
+      <summary>
+        <Clapperboard size={15} /><strong>导演验收 {passed}/{shots.length}</strong>
+        {retakes > 0 && <span>重拍 {retakes} 次</span>}
+        <span>{stage[film?.status] || (pending ? '等待复核' : '导演档案')}</span><ChevronDown size={14} />
+      </summary>
+      {reason && <p role="status">{reason}</p>}
+      {film?.reason && !reason && <p>{film.reason}</p>}
+      <p>画面交付线 {view.managedQuality.threshold} 分 · 仅评估可见画面，声音未核验。</p>
+      <dl>
+        {Object.entries(BOOK_LABELS).map(([key, label]) => view.directorBook?.[key] && (
+          <div key={key}><dt>{label}</dt><dd>{view.directorBook[key]}</dd></div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+function QualityEvidence({ quality, takes, runId }) {
+  const [open, setOpen] = useState(false);
+  if (!quality?.scores) return null;
+  const take = quality.verified && takes?.find(t => t.id === runId && t.url);
+  return (
+    <div className="director-evidence">
+      <p>{quality.scope === 'film' ? '整片联审' : '画面验收'} · {quality.score} 分
+        {quality.verified && ` · ${quality.second.toFixed(2)} 秒复核未通过`}</p>
+      <span>{Object.entries(SCORE_LABELS).map(([key, label]) => `${label} ${quality.scores[key]}`).join(' · ')}</span>
+      {take && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起片段' : '查看问题片段'}</button>}
+      {take && open && <video controls playsInline preload="metadata" src={`${take.url}#t=${Math.max(0, quality.second - .6)}`} />}
+    </div>
+  );
+}
+
+function ShotHistory({ history, attempt, takes }) {
   if (!history?.length) return null;
   const failures = history.filter(item => item.outcome === 'failed').length;
   const trimmed = attempt > history.length + 1;
@@ -115,6 +170,7 @@ function ShotHistory({ history, attempt }) {
           <li key={item.attempt}>
             <strong>第 {item.attempt} 次 · {OUTCOME_LABELS[item.outcome] || '未完成'}</strong>
             {item.error || item.outcome === 'failed' ? <small>{formatGenerationError(item.error)}</small> : null}
+            <QualityEvidence quality={item.quality} takes={takes} runId={item.runId} />
             {item.prompt || item.reason ? (
               <details>
                 <summary>查看本次提示词与重试说明</summary>
@@ -396,13 +452,15 @@ function PlanShot({
               <span>{formatGenerationError(failed ? shot.run?.error || shot.error : lastFailure.error)}</span>
             </div>
           ) : null}
-          <ShotHistory history={shot.history} attempt={shot.attempt} />
+          <ShotHistory history={shot.history} attempt={shot.attempt} takes={shot.takes} />
+          {shot.acceptance && <p className="agent-shot-note">必拍内容 · {shot.acceptance}</p>}
           {editing ? <ShotEditor shot={shot} busy={busy} stale={!editable || editor.updatedAt !== updatedAt}
             onClose={() => setEditor(null)} onSave={onEdit} /> : null}
           {shot.quality ? <p className="agent-shot-note" role="status">
-            {shot.quality.status === 'passed' ? '抽帧审阅通过' : shot.quality.status === 'rejected' ? '抽帧审阅未通过' : '待人工复核'}
+            {shot.quality.status === 'passed' ? '抽帧审阅通过' : shot.quality.status === 'rejected' ? '抽帧审阅未通过' : shot.quality.retryAt ? '等待自动复核' : '待人工复核'}
             {shot.quality.reason ? ' · ' + shot.quality.reason : ''}
           </p> : null}
+          <QualityEvidence quality={shot.quality} takes={shot.takes} runId={shot.run?.id} />
           {shot.attempt > 1 && shot.retryReason ? <p className="agent-plan-retry-reason">{shot.retryReason}</p> : null}
           {shot.tuningNote ? <p className="agent-shot-note">{shot.retryRound > 1 && <span>第 {shot.retryRound} 轮 · </span>}微调内容 · {shot.tuningNote}</p> : null}
           <div className="plan-shot-spec-line">
@@ -480,6 +538,7 @@ function FollowUpNote({ view, busy, onToggleFollow }) {
           : view.awaitingRetryFollowup ? `本轮原样重试已达 ${maxRetries} 次上限，AI 导演正在跟进。`
           : view.status === 'partial' ? '自动跟进已暂停。'
             : view.directorBusy ? 'AI 导演正在根据生成结果处理…'
+            : view.managedQuality ? '导演在后台跟进。失败重试和质量重拍不限次，成功出片后重拍另扣积分。'
             : view.autoExecute ? `失败的${item}会单独重试。每轮 ${maxRetries} 次后保留原图，只微调提示词。重试总次数不限。`
             : `失败的${item}会单独按原提示词重提，${nextStep}。`}
       </span>
@@ -590,7 +649,7 @@ function PlanCard({
     role: 'tabpanel', id: id + '-' + key, 'aria-labelledby': id + '-tab-' + key, hidden: active !== key,
   });
   const reviewDisabled = Boolean(view.reviewDisabled);
-  const reviewRetries = reviewDisabled ? 0 : (reviewChoice ?? view.reviewRetries ?? 1);
+  const reviewRetries = reviewDisabled || view.managedQuality ? 0 : (reviewChoice ?? view.reviewRetries ?? 1);
   const reviewBudget = reviewDisabled
     ? 0
     : videoShots
@@ -653,6 +712,7 @@ function PlanCard({
         }}
         settingsOpen={settingsOpen} onSettings={hasSettings ? () => { setSection(null); setSettingsOpen(!settingsOpen); } : null}
         onSelect={reveal} disabled={Boolean(editor)} onOpenRun={onOpenRun} />
+      {view.managedQuality && <DirectorReview view={view} shots={videoShots} />}
       {active && <>
       <div className="plan-navigation">
         <PlanTabs sections={sections} active={active} id={id} disabled={Boolean(editor)} onSelect={setSection} />
@@ -693,7 +753,8 @@ function PlanCard({
         <div className="plan-options">
           {view.status === 'pending' && <FollowUpNote view={view} busy={busy || Boolean(editor)} onToggleFollow={onToggleFollow} />}
           {!referencePhase && hasVideo && <div className="agent-review-settings">
-            {reviewDisabled ? <small>无审查模式下不启用自动画面审阅。</small> : <>
+            {view.managedQuality ? <small>{view.autoFollow ? '全托管会自动复核并重拍不合格镜头，每次重拍单独计费。' : '仅进行画面验收，不额外提交重拍。'}</small>
+              : reviewDisabled ? <small>无审查模式下不启用自动画面审阅。</small> : <>
               <label>抽帧审阅未通过时的自动重拍
                 <select aria-label="画面审阅自动重拍次数" value={reviewRetries} disabled={busy || Boolean(editor) || !view.autoFollow}
                   onChange={(event) => setReviewChoice(Number(event.target.value))}>
@@ -742,7 +803,7 @@ function PlanCard({
             title={editor ? '请先保存或取消编辑' : reselectTake ? '请重新选择视频版本'
               : awaitingSettlement ? '请先等待原任务结算' : shortOfCredits ? '积分不足，请先充值' : ''}
             onClick={() => onApprove({ phase: view.phase, expectedCredits: remainingCredits, expectedUpdatedAt: view.updatedAt,
-              ...(referencePhase ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
+              ...(referencePhase || view.managedQuality ? {} : { reviewRetries: !reviewDisabled && view.autoFollow ? reviewRetries : 0 }) })}
           >
             {busy ? <Loader2 className="spin" size={13} /> : <Sparkles size={13} />}
             {view.status === 'partial' ? continueLabel : approveLabel}

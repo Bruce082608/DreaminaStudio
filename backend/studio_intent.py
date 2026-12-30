@@ -159,8 +159,16 @@ class DirectorIntent:
     draft: bool
 
     @classmethod
-    def from_message(cls, text: str, *, has_images: bool, answering: bool = False):
+    def from_message(cls, text: str, *, has_images: bool, answering: bool = False, quality_first: bool = False):
         text = _QUOTED.sub("", unicodedata.normalize("NFKC", text)).strip()
+        if quality_first:
+            # A preference for quality isn't an unreadable numeric cap. Remove
+            # only a whole, unambiguous clause; every other limit still applies.
+            text = re.sub(
+                r"(^|[\n,。;!])\s*(?:请)?(?:不用省积分|无需节省积分|不用节省积分|不要省积分|"
+                r"不以省积分为目标|不以节省积分为目标|不必省积分|不需要省积分|不需要节省积分)"
+                r"\s*(?=[\n,。;!]|$)", r"\1", text,
+            ).strip()
         inquiry = bool(_QUERY.search(text))
         waiting = bool(_WAIT_FOR_APPROVAL.search(text))
         question = inquiry or waiting

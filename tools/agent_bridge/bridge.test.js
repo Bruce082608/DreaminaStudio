@@ -383,6 +383,14 @@ test('real MCP child, signed tool events and browser replies are scoped to the c
   pipe.answer({ ...claim, result: { status: 'generating' } }, key);
   assert.match((await query).content[0].text, /generating/);
   assert.equal((await ask('tools/call', { ...status, arguments: { run_id: 'id', wait_seconds: 3600 } })).isError, true);
+  assert.equal((await ask('tools/call', { ...status, arguments: { run_id: 'id', action_id: 'plan' } })).isError, true);
+  const project = ask('tools/call', { ...status, arguments: { action_id: 'act-production' } });
+  const plan = await verifySiteEvent(key, await until(() => events[3], 'managed production review status'));
+  assert.deepEqual(plan.args, { operation: 'get_action', params: { action_id: 'act-production' } });
+  const accepted = { ...plan, claim: 'production-owner' };
+  pipe.claim(accepted, key);
+  pipe.answer({ ...accepted, result: { delivered: false, filmReview: { status: 'reviewing' } } }, key);
+  assert.match((await project).content[0].text, /reviewing/);
 });
 
 test('missed tool events are retrievable, claims are exclusive and lost reply receipts are safe', async (t) => {

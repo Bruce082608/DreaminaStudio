@@ -14,6 +14,8 @@ const PAGE = 16000;
 const secrets = /^(?:authorization|cookie|access[_-]?token|refresh[_-]?token|token|api[_-]?key|password|secret|appSecret|privateKey|currentPassword|newPassword)$/i;
 
 function allowed(op, role, mode) {
+  if (op === operations.direct_production) return mode === 'director' && Object.hasOwn(levels, role);
+  if (mode === 'director') return op?.role === 'user' && op.method === 'GET' && Object.hasOwn(levels, role);
   return op && Object.hasOwn(levels, role) && levels[role] >= levels[op.role]
     && (mode === 'write' || (mode === 'read' && op.method === 'GET'));
 }
@@ -30,6 +32,14 @@ function describe(op) {
     Object.values(node).forEach(visit);
   }
   visit(op);
+  if (op === operations.direct_production) {
+    // The model supplies the plan. Never ask it to invent the user's words,
+    // authorization, attachment order or idempotency identity.
+    const { properties, required, ...root } = definitions.ManagedProduction;
+    const fields = new Set(['brief', 'requestId', 'referenceIds']);
+    definitions.ManagedProduction = { ...root, required: required.filter((key) => !fields.has(key)),
+      properties: Object.fromEntries(Object.entries(properties).filter(([key]) => !fields.has(key))) };
+  }
   return { ...op, components: { schemas: definitions } };
 }
 
@@ -99,7 +109,7 @@ async function readResponse(response, name) {
 
 // An in-memory capability belongs to one sending tab, one account and one turn.
 // Keep large results here, so paging them never repeats a mutation.
-export function studioTurn({ token, getToken = () => token, role, mode, files = [], onChange, signal, workspace, onFillPrompt }) {
+export function studioTurn({ token, getToken = () => token, role, mode, files = [], onChange, signal, workspace, onFillPrompt, production, onProduction }) {
   const pages = new Map();
   let draft = workspace?.draft;
   function page(id, offset = 0, search = '') {
@@ -131,6 +141,10 @@ export function studioTurn({ token, getToken = () => token, role, mode, files = 
       draft = { ...draft, prompt: prompt.trim() };
       data = { filled: true, submitted: false };
     } else if (tool === 'studio_call') {
+      if (name === 'direct_production') {
+        if (!production?.brief || !production.requestId) throw new Error('本轮没有可托管的原始创作指令，请发送新的制作消息。');
+        args = { ...args, body: { ...args.body, ...production } };
+      }
       const { path, options } = buildStudioRequest(name, args, op, files);
       options.headers.Authorization = 'Bearer ' + getToken();
       // Leave time to return even a slow response. Cover body reads as well
@@ -149,6 +163,7 @@ export function studioTurn({ token, getToken = () => token, role, mode, files = 
       } finally {
         clearTimeout(timer);
       }
+      if (name === 'direct_production' && data?.actionId) onProduction?.(data);
       if (op.method !== 'GET') onChange?.(op.path);
     } else throw new Error('未知网站工具');
     const raw = JSON.stringify(data, (key, value) => tool !== 'studio_schema' && secrets.test(key) ? undefined : value);

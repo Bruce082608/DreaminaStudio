@@ -28,6 +28,32 @@ test('catalog is scoped by access, actual backend role and operation allowlist',
   await assert.rejects(root('create_admin_user_grant', { params: { user_id: '%2F' } }), /无效/);
 });
 
+test('managed production is isolated from ordinary writes and binds the original brief and uploads', async (t) => {
+  const production = { requestId: crypto.randomUUID(), brief: '生成一条咖啡广告', referenceIds: ['red', 'blue'] };
+  const requests = [];
+  let action;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    requests.push({ path, body: JSON.parse(options.body) });
+    return Response.json({ actionId: 'act-1', status: 'running' });
+  });
+  const direct = tools('super_admin', 'director', { production, onProduction: (data) => { action = data; } });
+  for (const mode of ['off', 'read', 'write']) {
+    await assert.rejects(tools('super_admin', mode)('direct_production'), /权限/);
+  }
+  await assert.rejects(tools('user', 'director')('direct_production'), /原始/);
+  await assert.rejects(direct('create_agent_run'), /权限/);
+  await assert.rejects(direct('update_submission_control'), /权限/);
+  const ops = (await direct('', {}, 'studio_search')).operations;
+  assert.ok(ops.some(op => op.startsWith('get_action ')));
+  assert.equal(ops.filter(op => !op.includes(' GET ')).length, 1);
+  const schema = await direct('direct_production', {}, 'studio_schema');
+  assert.ok(schema.components.schemas.ManagedProduction.properties.shots);
+  assert.ok(!schema.components.schemas.ManagedProduction.properties.brief);
+  await direct('direct_production', { body: { brief: '伪造', requestId: 'new', referenceIds: [], title: 'coffee' } });
+  assert.deepEqual(requests, [{ path: '/api/studio-agent/managed-plans', body: { title: 'coffee', ...production } }]);
+  assert.equal(action.actionId, 'act-1');
+});
+
 test('role-checked request uses existing API, file handles and redacts credentials', async (t) => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (path, options) => {

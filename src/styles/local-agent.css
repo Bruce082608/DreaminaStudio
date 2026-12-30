@@ -1,9 +1,4 @@
-/* 「我的 agent」 in the AI 导演 panel. Messages, the composer and history rows reuse
-   studio-agent.css; this file only holds what that side of the panel adds. */
-
-/* ---------- AI 导演 / 我的 agent ---------- */
-
-.studio-agent-panel .agent-source-switch,
+/* Local model connections and sessions within AI 导演. */
 .local-agent-tabs {
   display: inline-flex;
   justify-self: start;
@@ -14,7 +9,6 @@
   background: var(--studio-surface-soft);
 }
 
-.studio-agent-panel .agent-source-switch button,
 .local-agent-tabs button {
   display: inline-flex;
   align-items: center;
@@ -33,7 +27,6 @@
   cursor: pointer;
 }
 
-.studio-agent-panel .agent-source-switch button[aria-pressed='true'],
 .local-agent-tabs button[aria-pressed='true'] {
   background: var(--studio-surface);
   color: var(--studio-ink);
@@ -175,8 +168,6 @@ aside.studio-agent-panel .local-agent-guide .local-agent-primary {
 }
 
 .local-agent-notes svg { margin-top: .1rem; }
-.local-agent-home .local-agent-tabs { width: 100%; flex-wrap: wrap; }
-.local-agent-home .local-agent-tabs button { flex: 1; min-height: 2.3rem; }
 .local-conversation-intro { margin: auto .6rem; overflow-wrap: anywhere; }
 .local-agent .agent-author svg { color: var(--studio-brand); }
 .local-agent .agent-composer { margin-top: 0.5rem; }
@@ -203,11 +194,6 @@ aside.studio-agent-panel .local-agent-guide .local-agent-primary {
   height: 1rem;
 }
 .local-agent .single-dropdown-trigger .local-agent-brand-icon {
-  width: 0.96rem;
-  height: 0.96rem;
-}
-.local-agent-tabs button .local-agent-brand-icon {
-  flex: none;
   width: 0.96rem;
   height: 0.96rem;
 }
@@ -1417,7 +1403,7 @@ summary.local-agent-tool-label:hover {
   .local-agent-reference-row .local-agent-memory,
   .workspace-shell .local-agent-reference-row .is-site-mode .single-dropdown-control { min-height: 2.25rem; }
   .local-agent-images > span > button { width: 1.45rem; height: 1.45rem; }
-  :is(.local-agent-tabs, .local-agent-permission, .agent-source-switch) button,
+  :is(.local-agent-tabs, .local-agent-permission) button,
   .local-agent :is(.local-agent-primary, .local-agent-copy, .local-agent-back) {
     min-height: 2.5rem;
   }

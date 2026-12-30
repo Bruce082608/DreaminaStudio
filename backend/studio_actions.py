@@ -47,7 +47,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, ValidationError
 
 try:
-    from . import agent_service, app_config, generation_timing, studio_media_review, video_service
+    from . import agent_service, app_config, generation_timing, studio_media_review, studio_quality, video_service
     from .agent_service import load_agent_run_from_store
     from .app_config import get_state_store
     from .auth import normalize_output_relative_path, sign_output_url
@@ -78,6 +78,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import app_config
     import generation_timing
     import studio_media_review
+    import studio_quality
     import video_service
     from agent_service import load_agent_run_from_store
     from app_config import get_state_store
@@ -378,6 +379,7 @@ class PlanShotInput(BaseModel, extra="forbid"):
     )
     composition: str = Field(default="", max_length=300, description="可读的构图卡摘要：画面主体、景别、机位、摆位与镜头运动")
     cut: str = Field(default="", max_length=200, description="供人审核的衔接说明：怎么切到下一镜或如何收尾。这不是生成提示词")
+    acceptance: str = Field(default="", max_length=600, description="本镜必拍的可见事件、人物动作、道具状态、开始和结束画面，用于验收")
     model: str = Field(default="", max_length=80, description="模型；留空用默认模型")
     resolution: str = Field(default="", max_length=16)
     duration: Optional[int] = Field(default=None, ge=1, le=60, description="视频时长（秒）")
@@ -400,7 +402,7 @@ class ReferenceImageInput(BaseModel, extra="forbid"):
     title: str = Field(min_length=1, max_length=40, description="素材名称，例如「咖啡馆背景」")
     prompt: str = Field(min_length=1, max_length=5000, description="一张参考图或首尾帧画面的完整生图提示词")
     model: str = Field(default="", max_length=80)
-    resolution: str = Field(default="", max_length=16, description="生图分辨率，留空使用模型支持的最低分辨率")
+    resolution: str = Field(default="", max_length=16, description="生图分辨率，全托管未指定时优先使用适合模型的高清档")
     ratio: str = Field(default="", max_length=8)
     image_ids: List[str] = Field(default_factory=list, max_length=30, description="可选的已有参考图 id，有图用图生图，否则用文生图")
 
@@ -654,12 +656,26 @@ def _conversation_uses_uncensored(conversation_id: Optional[str], *, connection=
 
 
 def _plan_disables_review(payload: Dict[str, Any], conversation_id: Optional[str] = None, *, connection=None) -> bool:
+    if payload.get("managedQuality"):
+        # Managed reviews use only the original conversation's own vision provider.
+        return False
     if payload.get("reviewDisabled"):
         return True
     review = payload.get("review") or {}
     if review.get("enabled") is False and review.get("reason") == "uncensored":
         return True
     return _conversation_uses_uncensored(conversation_id, connection=connection)
+
+
+def _managed_policy(shots, *, brief, direction=None, summary="", style="", gateway=False):
+    videos = [s for s in shots if task_media_kind(s["request"]["taskType"]) == "video"]
+    if not videos:
+        return {}
+    return {
+        "managedQuality": {"version": 1, "gateway": gateway, "threshold": studio_quality.PASS_SCORE},
+        "directorBook": studio_quality.archive(brief, direction, summary, style, videos),
+        "review": {"enabled": True, "continuous": True},
+    }
 
 
 def propose_plan(
@@ -677,12 +693,17 @@ def propose_plan(
     director_turn: Optional[DirectorTurn] = None,
     max_credits: Optional[int] = None,
     delivery_only: bool = False,
+    brief: str = "",
+    direction: Optional[studio_quality.Direction] = None,
+    managed_production: bool = False,
 ) -> Dict[str, Any]:
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
         return {"error": "方案里至少需要一个镜头"}
     if len(shots) > MAX_PLAN_SHOTS:
         return {"error": f"一个方案最多 {MAX_PLAN_SHOTS} 个镜头，请拆成多个方案"}
+    if auto_execute and managed_production and (conflicts := studio_quality.preflight(shots, brief)):
+        return {"error": "开拍前自检发现冲突，请主动修正原方案再提交。", "shotErrors": conflicts}
     max_images = MAX_PLAN_SHOTS + sum(shot.task_type == "frames2video" for shot in shots)
     if len(reference_images) > max_images:
         return {"error": f"这个方案最多生成 {max_images} 张参考图"}
@@ -755,11 +776,17 @@ def propose_plan(
                     "prompt": director_prompt(shot.prompt, style),
                     "transition_prompts": [director_prompt(prompt, style) for prompt in shot.transition_prompts],
                 })
-            if is_reference and not shot.resolution.strip():
+            if (auto_execute and managed_production and max_credits is None and not shot.resolution.strip()
+                    and shot.task_type in TASK_TYPE_LABELS and shot.task_type != "image_upscale"):
+                model = shot.model.strip() or default_generation_model(shot.task_type)
+                resolution = studio_quality.native_resolution(task_resolutions(shot.task_type, model), brief)
+                if resolution:
+                    shot = shot.model_copy(update={"resolution": resolution, "model": model})
+            elif is_reference and not shot.resolution.strip():
                 resolutions = task_resolutions(shot.task_type, shot.model.strip())
                 if resolutions:
                     shot = shot.model_copy(update={"resolution": resolutions[0]})
-            elif reference_ids and not is_reference:
+            if reference_ids and not is_reference:
                 if shot.task_type not in TASK_TYPE_LABELS or task_media_kind(shot.task_type) != "video":
                     raise HTTPException(status_code=400, detail="分镜阶段只能使用视频任务")
                 shot = shot.model_copy(update={
@@ -780,6 +807,7 @@ def propose_plan(
                 "request": jsonable_encoder(payload),
                 "composition": shot.composition.strip(),
                 "cut": shot.cut.strip(),
+                "acceptance": shot.acceptance.strip(),
                 "approvedPrompt": payload.idea,
                 "approvedSignature": _request_signature(payload),
                 "credits": credits,
@@ -804,7 +832,10 @@ def propose_plan(
     store = get_state_store()
     action_id = _new_action_id()
     first_batch = stored_shots[:len(image_shots)] if image_shots else stored_shots
-    review_disabled = _conversation_uses_uncensored(conversation_id)
+    gateway = _conversation_uses_uncensored(conversation_id)
+    managed = _managed_policy(stored_shots, brief=brief, direction=direction, summary=summary,
+                              style=style, gateway=gateway) if auto_execute and managed_production else {}
+    review_disabled = gateway and not managed
     action = store.create_studio_action(
         action_id=action_id,
         user_id=user.id,
@@ -820,6 +851,7 @@ def propose_plan(
             "totalCredits": sum(shot["credits"] for shot in first_batch),
             "autopilot": {"enabled": False, "deliveryOnly": True} if delivery_only else {"enabled": bool(autopilot)},
             **({"autoExecute": True} if auto_execute else {}),
+            **managed,
             "events": [],
             **({"reviewDisabled": True, "review": {"enabled": False, "retakes": 0, "reason": "uncensored"}} if review_disabled else {}),
             **({"phase": PHASE_REFERENCES, "referenceCount": len(image_shots)} if image_shots else {}),
@@ -831,7 +863,7 @@ def propose_plan(
 async def submit_director_single(
     request: AgentCreatePayload, user: UserRecord, conversation_id: str,
     *, director_turn: Optional[DirectorTurn] = None, max_credits: Optional[int] = None,
-    delivery_only: bool = False,
+    delivery_only: bool = False, brief: str = "", managed_production: bool = False,
 ) -> Tuple[AgentRun, str]:
     """Give a direct full-auto task the same durable follow-up as one plan
     shot, without superseding drafts or moving the user's selected folder."""
@@ -851,6 +883,8 @@ async def submit_director_single(
         "title": title, "shots": [shot], "totalCredits": credits, "events": [],
         "autopilot": {"enabled": False, "deliveryOnly": True} if delivery_only else {"enabled": True},
         "autoExecute": True, "perShotRetries": True,
+        **(_managed_policy([shot], brief=brief or request.idea, gateway=_conversation_uses_uncensored(conversation_id))
+           if managed_production else {}),
     }
     # The charge, turn, action and run must become visible together. A crash
     # before admission must not leave an uncharged 'waiting' shot to dispatch.
@@ -1015,7 +1049,7 @@ async def approve(
             if _plan_disables_review(payload, action.get("conversationId")):
                 payload["reviewDisabled"] = True
                 payload["review"] = {"enabled": False, "retakes": 0, "reason": "uncensored"}
-            elif review_retries is not None and phase != PHASE_REFERENCES:
+            elif review_retries is not None and phase != PHASE_REFERENCES and not payload.get("managedQuality"):
                 payload["review"] = {"enabled": True, "retakes": review_retries}
             if expected_credits is not None or payload.get("autoExecute"):
                 payload["perShotRetries"] = True
@@ -1398,6 +1432,12 @@ async def select_take(
                 _start_new_attempt(shot, reason="采用已有版本")
             shot.update(runId=run_id, status="submitted", outcome="succeeded", settledRunId=run_id, acceptedByUser=run_id)
         shot["preferredRunId"] = run_id
+        if payload.get("managedQuality"):
+            _forget_review(shot)
+            shot.pop("reviewPending", None)
+            payload.pop("filmReview", None)
+            payload["events"] = [e for e in payload.get("events", []) if e["type"] != EVENT_ALL_SUCCEEDED]
+            payload["delivered"] = False
         shot.pop("reselectTake", None)
         shot.pop("manualRetryPending", None)
         shot.pop("approvalRequired", None)
@@ -1405,7 +1445,7 @@ async def select_take(
         if status in {STATUS_PENDING, STATUS_PARTIAL} and payload.get("phase") != PHASE_REFERENCES and all(
             item.get("outcome") == "succeeded" for item in _phase_shots(payload)
         ):
-            status = STATUS_COMPLETED
+            status = STATUS_RUNNING if len(_directed_videos(payload)) >= 2 else STATUS_COMPLETED
             payload["pauseReason"] = None
         store = get_state_store()
         with store.transaction() as connection:
@@ -1712,6 +1752,14 @@ def _check_retry_commit(action_id: str, shot: Dict[str, Any], connection, retry:
             raise _OriginalRunChanged
     if _has_prepared_retry(shot):
         _check_retry_admission(action_id, shot["index"])
+    if shot.get("qualityRetryPending") and (shot["history"][-1].get("quality") or {}).get("verified"):
+        store = get_state_store()
+        action = store.get_studio_action(action_id, connection=connection)
+        if not action or action["status"] != STATUS_RUNNING or not autopilot_enabled(action["payload"]):
+            raise HTTPException(409, "托管已暂停，未提交质量重拍")
+        meta = store.get_studio_conversation_metadata(action["conversationId"], connection=connection)
+        if not meta or meta["userId"] != retry.userId or meta.get("executionMode") != "auto":
+            raise HTTPException(409, "全托管已关闭，未提交质量重拍")
     if grant := shot.get("chatRetry"):
         store = get_state_store()
         current = UserRecord(**store.get_user(user_id=retry.userId, connection=connection))
@@ -1789,7 +1837,8 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
                         or (not payload.get("delivered") and not _review_current(shot, run))):
                     # Withdraw a stale rejection or pending delivery. A restored
                     # file at the same path may no longer be the reviewed clip.
-                    _forget_review(shot)
+                    if (shot.get("quality") or {}).get("waitingFor") != run_id:
+                        _forget_review(shot)
                     events[:] = [event for event in events if event["type"] != EVENT_ALL_SUCCEEDED]
                     shot.update(reviewPending=True, outcome=None, error=None)
                     continue
@@ -1822,8 +1871,140 @@ def _note_finished_runs(payload: Dict[str, Any], user: UserRecord) -> None:
 
 
 
+def _directed_videos(payload):
+    if not payload.get("managedQuality") or payload.get("phase") == PHASE_REFERENCES:
+        return []
+    return [s for s in _video_shots(payload) if task_media_kind(s["request"]["taskType"]) == "video"]
+
+
+def _review_stamp(payload, shots, runs):
+    # Include the actual cut order, file identities, manual selections and
+    # creative requirements so late reviews cannot invalidate a new version.
+    return hashlib.sha256(json.dumps([
+        payload.get("directorBook"), payload.get("managedQuality"),
+        [(s["index"], _selected_run_id(s), s.get("preferredRunId"), s.get("qualityDigest"), _review_revision(r),
+          s["request"], studio_quality.shot_brief(s)) for s, r in zip(shots, runs)]
+    ], sort_keys=True).encode()).hexdigest()
+
+
+def _schedule_film(action_id, payload, user):
+    videos = _directed_videos(payload)
+    if len(videos) < 2 or payload.get("delivered"):
+        return
+    if not all(s.get("outcome") == "succeeded" for s in videos):
+        payload.pop("filmReview", None)
+        return
+    runs = [_owned_run(_selected_run_id(s), user) for s in videos]
+    if not all(runs):
+        return
+    stamp = _review_stamp(payload, videos, runs)
+    film = payload.get("filmReview", {})
+    if film.get("stamp") != stamp:
+        payload["events"] = [e for e in payload.get("events", []) if e["type"] != EVENT_ALL_SUCCEEDED]
+        payload["filmReview"] = film = {"status": "reviewing", "stamp": stamp}
+    key = (action_id, "film")
+    if (film["status"] in {"passed", "rejected"} or key in _review_tasks
+            or len(_review_tasks) >= 3 or film.get("retryAt", 0) > time.time()):
+        return
+    _review_tasks.add(key)
+    asyncio.create_task(_managed_review(action_id, user, None, key))
+
+
+def _waiting_review(previous, reason):
+    failures = min(6, (previous or {}).get("checks", 0) + 1)
+    return {"status": "unavailable", "reason": reason, "checks": failures,
+            "retryAt": time.time() + min(300, 10 * 2**(failures - 1))}
+
+
+async def _managed_review(action_id, user, index, key):
+    """A durable pending flag is the queue. Only the expensive read runs outside the plan lock."""
+    try:
+        store = get_state_store()
+        action = store.get_studio_action(action_id)
+        if not action or not action["payload"].get("managedQuality"):
+            return
+        payload = action["payload"]
+        film = index is None
+        videos = _directed_videos(payload)
+        shots = videos if film else [_find_shot(payload, index)]
+        if not shots or not all(shots):
+            return
+        runs = [_owned_run(_selected_run_id(s), user) for s in shots]
+        if not all(runs) or (not film and runs[0].id != key[1]):
+            return
+        stamp = _review_stamp(payload, shots, runs)
+        previous = payload.get("filmReview") if film else shots[0].get("quality")
+        gateway = payload["managedQuality"]["gateway"]
+        digests = []
+        try:
+            if gateway != _conversation_uses_uncensored(action.get("conversationId")):
+                raise ValueError("director provider changed")
+            if not app_config.STUDIO_AGENT_IMAGE_INPUT:
+                raise ValueError("vision is disabled")
+            digests = [await _read_review_digest(r) for r in runs]
+            if not all(digests):
+                raise ValueError("unreadable clip")
+            review_inputs = [studio_quality.review_inputs(payload, s) for s in shots]
+            if film:
+                result = await studio_quality.review_film(user, gateway, payload["directorBook"], review_inputs, runs)
+            else:
+                number = next(i for i, s in enumerate(videos, 1) if s["index"] == index)
+                result = await studio_quality.review_shot(user, gateway, payload["directorBook"], review_inputs[0], runs[0], number)
+            if result["status"] not in {"passed", "rejected"} or (
+                result["status"] == "rejected" and not result.get("verified")
+            ):
+                raise ValueError("inconclusive verdict")
+            if digests != [await _read_review_digest(r) for r in runs]:
+                return
+        except Exception as exc:
+            # Review outages never trigger a generation or masquerade as a pass.
+            logger.warning("Director review deferred: %s %s (%s)", action_id, index, type(exc).__name__)
+            reason = "画面审阅暂不可用或证据不足，后台将自动复核"
+            if not app_config.STUDIO_AGENT_IMAGE_INPUT:
+                reason = "导演图片输入未开启，启用后将自动复核"
+            elif gateway != _conversation_uses_uncensored(action.get("conversationId")):
+                reason = "审阅通道已切换，请恢复原通道后继续"
+            result = _waiting_review(previous, reason)
+        async with plan_lock(action_id):
+            current = store.get_studio_action(action_id)
+            if not current or current["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
+                return
+            latest = current["payload"]
+            if not latest.get("managedQuality") or latest.get("delivered"):
+                return
+            selected = _directed_videos(latest) if film else [_find_shot(latest, index)]
+            if not all(selected) or len(selected) != len(runs):
+                return
+            actual = [_owned_run(_selected_run_id(s), user) for s in selected]
+            if not all(actual) or _review_stamp(latest, selected, actual) != stamp:
+                return
+            if film:
+                if (latest.get("filmReview") or {}).get("stamp") != stamp:
+                    return
+                latest["filmReview"] = {**result, "stamp": stamp}
+                if result["status"] == "rejected":
+                    target = selected[result["shot"] - 1]
+                    if not target.get("preferredRunId") and not target.get("acceptedByUser"):
+                        target["quality"] = result
+                        target.update(outcome="review_rejected", error=result["reason"])
+            else:
+                shot = selected[0]
+                if not shot.get("reviewPending"):
+                    return
+                if result["status"] == "unavailable":
+                    shot["quality"] = {**result, "waitingFor": actual[0].id}
+                else:
+                    shot.update(quality=result, qualityRunId=actual[0].id, qualityRevision=_review_revision(actual[0]),
+                                qualityDigest=digests[0], reviewPending=False)
+            store.update_studio_action(action_id, payload=latest, expected_updated_at=current["updatedAt"])
+    finally:
+        _review_tasks.discard(key)
+    await dispatch_plan(action_id)
+
+
 def _schedule_quality_reviews(action_id: str, payload: Dict[str, Any], user: UserRecord) -> None:
     if not any(shot.get("reviewPending") for shot in _phase_shots(payload)):
+        _schedule_film(action_id, payload, user)
         return
     action = get_state_store().get_studio_action(action_id)
     conversation_id = action.get("conversationId") if action else None
@@ -1839,10 +2020,15 @@ def _schedule_quality_reviews(action_id: str, payload: Dict[str, Any], user: Use
         run_id = shot.get("runId")
         if not shot.get("reviewPending") or not run_id or (action_id, run_id) in _review_tasks:
             continue
+        if (shot.get("quality") or {}).get("retryAt", 0) > time.time():
+            continue
         run = _owned_run(run_id, user)
         if run is not None:
             _review_tasks.add((action_id, run_id))
-            asyncio.create_task(_review_shot(action_id, shot["index"], run, shot["request"]["idea"]))
+            if payload.get("managedQuality"):
+                asyncio.create_task(_managed_review(action_id, user, shot["index"], (action_id, run_id)))
+            else:
+                asyncio.create_task(_review_shot(action_id, shot["index"], run, shot["request"]["idea"]))
 
 
 async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -> None:
@@ -1894,8 +2080,10 @@ async def _review_shot(action_id: str, index: int, run: AgentRun, prompt: str) -
 
 def _stage_quality_retake(payload: Dict[str, Any], shot: Dict[str, Any]) -> None:
     limit = (payload.get("review") or {}).get("retakes", 0)
+    managed = bool(payload.get("managedQuality") and (shot.get("quality") or {}).get("verified"))
     if (not shot.get("autoRetryStopped") and shot.get("outcome") == "review_rejected"
-            and int(shot.get("qualityRetakes") or 0) < limit):
+            and not shot.get("preferredRunId") and not shot.get("acceptedByUser")
+            and (managed or int(shot.get("qualityRetakes") or 0) < limit)):
         result = shot["quality"]["reason"]
         _start_new_attempt(shot, reason=f"画面审阅未通过：{result}")
         shot["qualityRetryPending"] = True
@@ -1932,6 +2120,13 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
     if all(shot.get("outcome") == "succeeded" for shot in shots):
         if payload.get("phase") == PHASE_REFERENCES:
             return STATUS_RUNNING
+        if len(_directed_videos(payload)) >= 2 and not payload.get("delivered"):
+            film = payload.get("filmReview") or {}
+            if film.get("status") == "rejected":
+                payload["pauseReason"] = "联审发现已手动采用的镜头存在问题，请核对选定版本。"
+                return STATUS_PARTIAL
+            if film.get("status") != "passed":
+                return STATUS_RUNNING
         if notifications_enabled(payload) and not payload.get("delivered"):
             if not any(event["type"] == EVENT_ALL_SUCCEEDED for event in payload.get("events", [])):
                 payload["deliveryQueued"] = True
@@ -2095,7 +2290,10 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False, _reader=None)
         immediate = payload.get("perShotRetries")
         if immediate and can_follow_up(action_id, payload):
             for shot in shots:
-                _stage_quality_retake(payload, shot)
+                if shot.get("outcome") == "review_rejected" and (
+                    not payload.get("managedQuality") or _automatic_approval_allowed(action)
+                ):
+                    _stage_quality_retake(payload, shot)
             for event in payload.get("events", []):
                 if event_needs_retry(payload, event):
                     _stage_original_retry(payload["shots"][int(event["shot"])])
@@ -2120,6 +2318,13 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False, _reader=None)
                 continue
             try:
                 _restore_approved_prompt(shot)
+                if shot.get("qualityRetryPending") and payload.get("managedQuality") and (
+                    not can_follow_up(action_id, payload) or not _automatic_approval_allowed(action)
+                    or shot.get("autoRetryStopped")
+                ):
+                    _discard_prepared_retries(action, shot_index=shot["index"])
+                    pause_reason = "托管已暂停，未提交质量重拍"
+                    break
                 if shot.get("tuningPending"):
                     meta = store.get_studio_conversation_metadata(action["conversationId"])
                     if not meta or meta["userId"] != user.id or meta.get("executionMode") != "auto":
@@ -2152,7 +2357,8 @@ async def dispatch_plan(action_id: str, *, per_shot: bool = False, _reader=None)
                     # A full ordinary lane must not hold up later VIP/image
                     # shots. create_run owns the lane-aware admission checks.
                     continue
-                if shot.get("tuningPending") or shot.get("chatRetry"):
+                if (shot.get("tuningPending") or shot.get("chatRetry")
+                        or (shot.get("qualityRetryPending") and payload.get("managedQuality"))):
                     _discard_prepared_retries(action, shot_index=shot["index"])
                     pause_reason = str(exc.detail)
                     break
@@ -2831,17 +3037,27 @@ def check_delivery_content(payload: Dict[str, Any], user: UserRecord) -> bool:
 def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) -> bool:
     """Recheck result records under the same lock as delivery acknowledgement."""
     store = get_state_store()
+    versions = {}
     for shot in _phase_shots(payload):
         try:
             run = store.get_agent_run(_selected_run_id(shot), connection=connection)
         except RecordNotFoundError:
             return False
         current = AgentRun(**run)
+        versions[shot["index"]] = current
         if current.userId != user.id or current.status != "completed" or _video_unavailable(current):
             return False
         if (not shot.get("preferredRunId") and shot.get("qualityRunId") == current.id
                 and not _review_current(shot, current)):
             return False
+    videos = _directed_videos(payload)
+    if any(not s.get("preferredRunId") and ((s.get("quality") or {}).get("status") != "passed"
+           or s.get("qualityRunId") != _selected_run_id(s)) for s in videos):
+        return False
+    if len(videos) > 1:
+        film = payload.get("filmReview") or {}
+        return film.get("status") == "passed" and film.get("stamp") == _review_stamp(
+            payload, videos, [versions[s["index"]] for s in videos])
     return True
 
 
@@ -2857,6 +3073,12 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
     for event in events:
         if event["type"] == EVENT_ALL_SUCCEEDED:
             summary_lines.append(f"- 全部 {len(shots)} 个镜头都已生成成功。")
+            if payload.get("managedQuality"):
+                reviewed = sum((s.get("quality") or {}).get("status") == "passed" for s in shots)
+                retakes = sum(s.get("qualityRetakes", 0) for s in shots)
+                cut = "，整片联审通过" if (payload.get("filmReview") or {}).get("status") == "passed" else ""
+                summary_lines.append(f"- 画面验收通过 {reviewed} 镜，质量重拍 {retakes} 次{cut}。")
+                details.append("只汇报可核对的画面验收结果。人工采用的版本按人工选择说明，不推断声音或未检查的内容。")
             details.append(
                 "请按以下播放顺序交付用户选定的版本，列出镜头标题和内容要点。"
                 "用户可以在方案卡片上打开结果或连播。不要声称已合并为单个文件，不要输出内部任务编号。"
@@ -3167,6 +3389,7 @@ def _shot_view(
         "draft": request,
         "credits": shot["credits"],
         "quality": shot.get("quality"),
+        "acceptance": shot.get("acceptance", ""),
         "qualityRetakes": int(shot.get("qualityRetakes") or 0),
         "approvalRequired": bool(shot.get("approvalRequired")),
         "preferredRunId": _selected_run_id(shot) if _shot_state(shot) == "succeeded" else None,
@@ -3190,6 +3413,8 @@ def _shot_view(
                 "attempt": item.get("attempt"),
                 "prompt": item.get("prompt", ""),
                 "outcome": item.get("outcome"),
+                "quality": item.get("quality"),
+                "runId": item.get("runId"),
                 "error": readable_error(item.get("error")) if item.get("error") else None,
                 "reason": item.get("reason"),
             }
@@ -3224,6 +3449,9 @@ def action_view(action: Dict[str, Any], user: UserRecord, *, include_takes: bool
             autoFollow=autopilot_enabled(payload),
             **({"retryNotice": LIMITED_RETRY_NOTICE} if _delivery_only(payload) else {}),
             autoExecute=bool(payload.get("autoExecute")),
+            managedQuality=payload.get("managedQuality"),
+            directorBook={k: v for k, v in (payload.get("directorBook") or {}).items() if k != "brief"},
+            filmReview=payload.get("filmReview"),
             maxAutoRetries=MAX_AUTO_RETRIES,
             directorBusy=action["id"] in director_busy,
             awaitingRetryFollowup=autopilot_enabled(payload) and any(

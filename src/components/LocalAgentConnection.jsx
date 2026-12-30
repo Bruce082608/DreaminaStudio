@@ -181,7 +181,7 @@ export function ConnectGuide({ token, userId, reconnecting, onConnected, onCance
         <h2>{reconnecting ? '授权这个浏览器' : '连接本机 Agent'}</h2>
         <p>{reconnecting
           ? '这台电脑已配对。只需在那台电脑上授权一次，即可在当前浏览器使用。'
-          : '使用电脑上已登录的 Claude Code、Codex 或 DeepSeek Harness。首次设置后会记住这台电脑和常用配置。'}</p>
+          : '首次使用本机模型，请先连接电脑。连接后可在「导演模型」里选择已安装的 Codex、Claude Code 或 DeepSeek Harness。'}</p>
       </div>
       {!offer ? (
         <>

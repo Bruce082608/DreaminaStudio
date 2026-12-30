@@ -37,9 +37,7 @@ import {
 } from 'lucide-react';
 import {
   DirectorFramesVideoIcon,
-  DirectorNormalModelIcon,
   DirectorPresetVideoIcon,
-  DirectorUncensoredModelIcon,
   ModeFullAccessIcon,
   ModeManualIcon,
   ThoughtHighIcon,
@@ -48,6 +46,9 @@ import {
 } from './LocalAgentIcons';
 import { API_BASE_URL, apiRequest } from '../utils/api';
 import { backendKey } from '../utils/desktopSession';
+import { hasPairedComputer, readChoice, selectedComputer, writeChoice } from '../utils/localAgent';
+import useLocalAgent from '../hooks/useLocalAgent';
+import DirectorModelPicker from './DirectorModelPicker';
 import { directorFetch } from '../utils/directorStream';
 import { pendingSubmission } from '../utils/pendingSubmission';
 import useUploads from '../hooks/useUploads';
@@ -84,9 +85,9 @@ const VIDEO_MODE_OPTIONS = [
   { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: DirectorPresetVideoIcon },
   { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: DirectorFramesVideoIcon },
 ];
-const AUTO_EXECUTION_RISK = '全托管重试总次数不限，每次提交可能消耗积分。每轮原样重试 30 次仍失败，系统只在原提示词末尾补充一条拍摄说明。每次都按原顺序提交参考图，保留角色绑定和剧本。缺图即暂停，绝不用文字或重绘图替代。成片效果可能有差异。';
+const AUTO_EXECUTION_RISK = '未设限时，质量重拍和失败重试总次数不限。每次可能消耗积分，已出片仍计费。每轮原样重试 30 次仍失败，系统只在原提示词末尾补充一条拍摄说明。按原顺序提交参考图，保留角色和剧本。缺图即暂停，绝不用文字或重绘图替代。';
 const EXECUTION_MODE_OPTIONS = [
-  { value: 'auto', label: '全托管', description: '原图重试不限次 · 可能扣积分', riskHint: AUTO_EXECUTION_RISK, icon: ModeFullAccessIcon },
+  { value: 'auto', label: '全托管', description: '自主拍摄、验收、重拍和联审', riskHint: AUTO_EXECUTION_RISK, icon: ModeFullAccessIcon },
   { value: 'confirm', label: '确认', description: '生成方案或删除前先在卡片确认', icon: ModeManualIcon },
 ];
 function normalizeExecutionMode(value) {
@@ -103,7 +104,7 @@ const WORKSPACE_MUTATING_TOOLS = new Set([
   'update_my_preferences', 'update_current_conversation',
 ]);
 const CONVERSATION_STORAGE_KEY = 'dreamina_studio_agent_conversation';
-// Which side of the panel is showing: the site's AI 导演, or the user's own agent.
+// Older versions stored the active tab globally. Restore only for a paired account.
 const SOURCE_STORAGE_KEY = 'dreamina_studio_agent_source';
 const WIDTH_STORAGE_KEY = 'dreamina_studio_agent_width';
 const DEFAULT_PANEL_WIDTH = 376;
@@ -457,8 +458,9 @@ function clarificationOutput(part) {
 }
 
 function planOutput(part) {
-  if (part.state !== 'output-available' || !ACTION_TOOLS.has(toolNameOf(part))) return null;
-  const result = part.output;
+  if (part.state !== 'output-available') return null;
+  const name = toolNameOf(part);
+  const result = name === 'create_single_run' ? part.output?.production : ACTION_TOOLS.has(name) ? part.output : null;
   return result?.kind === 'generation_plan' && result.actionId && !result.error ? result : null;
 }
 
@@ -718,6 +720,8 @@ function libraryAttachments(assets, current) {
 }
 
 function ChatPane({
+  modelRef,
+  modelPicker,
   conversationId,
   userId,
   initialMessages,
@@ -800,11 +804,6 @@ function ChatPane({
     : modelAccess.uncensoredSetupRequired ? '请先在管理后台保存无审查模型的连接配置。'
       : modelAccess.uncensoredEnabled ? PAID_MODEL_REQUIREMENT
       : `无审查模型暂未开放。${PAID_MODEL_REQUIREMENT}`;
-  let uncensoredStatus;
-  if (modelAccess === null) uncensoredStatus = '检查中';
-  else if (modelAccess.uncensoredSetupRequired) uncensoredStatus = '待配置';
-  else if (!modelAccess.uncensoredEnabled) uncensoredStatus = '未开放';
-  else if (!modelAccess.uncensoredEligible) uncensoredStatus = '需充值';
   const savedVideoMode = activity?.videoMode || initialVideoMode;
   const [draftVideoMode, setDraftVideoMode] = useState(() => restoredDraft?.videoMode ?? null);
   const videoMode = draftVideoMode ?? savedVideoMode;
@@ -1226,7 +1225,8 @@ function ChatPane({
     // when they match the current server defaults, until this send succeeds.
     setDraftVideoMode(videoMode);
     setDraftModelChoice(modelChoice);
-    const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode };
+    const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode,
+      ...(executionMode === 'auto' && { qualityPolicy: 'director-v1' }) };
     const sent = { messageId, input, inspiration, question, body, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
     pendingSend.current = sent;
     const referenceIds = uniqueAttachments.map((item) => item.id);
@@ -1294,7 +1294,7 @@ function ChatPane({
     ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
     : uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
       : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
-        ? '全托管可自动生成并扣积分。重试不限次，保留原图，只微调提示词。如需先审阅，请切换为「确认」。' : '';
+        ? '全托管可自动生成并扣积分。逐镜验收、整片联审，未设限时重试和质量重拍不限次，成功后重拍另扣积分。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
 
   function fillStarter(starter) {
@@ -1398,30 +1398,30 @@ function ChatPane({
     />
   );
 
+  function selectCloudModel(choice) {
+    const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
+    setShowModelRequirement(blocked);
+    if (!blocked) {
+      beginDraftEdit();
+      setDraftModelChoice(!unconfirmed && choice === savedModelChoice ? null : choice);
+    }
+  }
+  useImperativeHandle(modelRef, () => ({
+    selectCloudModel,
+    // Offer a plain, unsent brief only. A pending confirmation, attachments
+    // and prior messages belong to the conversation that collected them.
+    draftText: !unconfirmed && !inspiration && !attachments.length && !input.trimStart().startsWith('/') ? input : '',
+  }));
+
   const composerTools = (
     <div className="agent-composer-tools">
       <SingleDropdownControl compact type="director" label="执行模式" icon={ModeFullAccessIcon}
         value={executionMode} options={EXECUTION_MODE_OPTIONS} disabled={busy || directorWorking}
         onChange={(choice) => { beginDraftEdit(); setDraftExecutionMode(choice === savedExecutionMode ? null : choice); }} />
-      <SingleDropdownControl compact type="director" label="导演模型" icon={DirectorNormalModelIcon}
+      <DirectorModelPicker {...modelPicker} onCloud={selectCloudModel}
         value={waitingForModelAccess ? 'uncensored' : modelChoice}
         disabled={busy || directorWorking}
-        describedBy={showModelNotice ? modelNoticeId : undefined}
-        options={[
-          { value: 'normal', label: '正常', description: '默认模型，适合日常创作', icon: DirectorNormalModelIcon },
-          {
-            value: 'uncensored', label: '无审查', description: '对话限制更少', icon: DirectorUncensoredModelIcon,
-            meta: uncensoredStatus, metaIcon: modelAccess ? LockKeyhole : undefined,
-          },
-        ]}
-        onChange={(choice) => {
-          const blocked = choice === 'uncensored' && !modelAccess?.uncensoredEligible;
-          setShowModelRequirement(blocked);
-          if (!blocked) {
-            beginDraftEdit();
-            setDraftModelChoice(!unconfirmed && choice === savedModelChoice ? null : choice);
-          }
-        }} />
+        describedBy={showModelNotice ? modelNoticeId : undefined} />
       <SingleDropdownControl compact type="director" label="分镜生成方式" icon={DirectorPresetVideoIcon}
         value={videoMode} options={VIDEO_MODE_OPTIONS} disabled={busy || directorWorking}
         onChange={(choice) => { beginDraftEdit(); setDraftVideoMode(!unconfirmed && choice === savedVideoMode ? null : choice); }} />
@@ -1752,10 +1752,11 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
     return () => controller.abort();
   }, [auth?.token, open, refreshModelAccess]);
   const [view, setView] = useState('chat');
-  const [source, setSource] = useState(() => (readStored(SOURCE_STORAGE_KEY) === 'local' ? 'local' : 'director'));
+  const sourceKey = SOURCE_STORAGE_KEY + ':' + userId;
+  const [source, setSource] = useState(() => hasPairedComputer(userId)
+    && (readStored(sourceKey) ?? readStored(SOURCE_STORAGE_KEY)) === 'local' ? 'local' : 'director');
   const [localMounted, setLocalMounted] = useState(source === 'local');
   const chooseSource = useCallback((next) => {
-    writeStored(SOURCE_STORAGE_KEY, next === 'local' ? 'local' : null);
     setSource(next);
     if (next === 'local') setLocalMounted(true);
   }, []);
@@ -1768,6 +1769,41 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   }
   const showingLocal = source === 'local';
   useEffect(() => { onLocalModeChange?.(showingLocal); }, [onLocalModeChange, showingLocal]);
+  const modelRef = useRef(null);
+  const localRef = useRef(null);
+  const [draftOffer, setDraftOffer] = useState('');
+  const [localRunning, setLocalRunning] = useState(false);
+  const [choice, setChoice] = useState(() => readChoice(userId));
+  const connection = useLocalAgent({
+    active: (showingLocal && open) || localRunning, discover: open, token: authToken, userId,
+    role: auth?.user?.role, onChange: onCreditsChanged,
+    onUpdate: (id, event) => localRef.current?.onUpdate(id, event),
+    onReconnect: () => localRef.current?.reopen(),
+  });
+  const { bridges } = connection;
+  const computer = selectedComputer(bridges, choice, userId);
+  useEffect(() => { writeChoice(userId, choice); }, [choice, userId]);
+  useEffect(() => {
+    if (!showingLocal || computer.authorised) writeStored(sourceKey, source);
+  }, [source, sourceKey, showingLocal, computer.authorised]);
+
+  function selectLocalModel(pc, engine) {
+    if (!showingLocal) setDraftOffer(modelRef.current?.draftText || '');
+    if (pc) {
+      if (pc.id !== computer.bridge?.id || engine.id !== computer.agent?.id) {
+        if (localRunning) return;
+        if (computer.bridge) connection.forgetAccess(computer.bridge.id);
+        localRef.current?.resetView();
+      }
+      setChoice(current => ({ bridgeId: pc.id, devices: { ...current.devices, [pc.id]: {
+        ...current.devices[pc.id], agent: engine.id, name: engine.name,
+      } } }));
+    }
+    setView('chat');
+    chooseSource('local');
+  }
+
+  const modelPicker = { access: modelAccess, userId, bridges, ...computer, localRunning, onLocal: selectLocalModel };
   const [unavailable, setUnavailable] = useState('');
   const [conversations, setConversations] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1951,10 +1987,17 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   }, [activeId, startNewConversation, updateConversationHistory, userId]);
 
   useImperativeHandle(ref, () => ({
-    startNewConversation: (...args) => { chooseSource('director'); startNewConversation(...args); },
+    startNewConversation: (...args) => {
+      if (showingLocal && !args.length) {
+        localRef.current?.newChat();
+        return;
+      }
+      chooseSource('director');
+      startNewConversation(...args);
+    },
     selectConversation: (id) => { chooseSource('director'); return selectConversation(id); },
     manageConversation,
-  }), [chooseSource, startNewConversation, selectConversation, manageConversation]);
+  }), [chooseSource, showingLocal, startNewConversation, selectConversation, manageConversation]);
 
   useEffect(() => (open && view === 'history' ? registerNativeBackHandler(() => {
     setView('chat');
@@ -1963,17 +2006,6 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
 
   const Panel = workspaceMode ? 'main' : 'aside';
   const activeConversationTitle = conversations.find((item) => item.id === conversation?.id)?.title || '';
-  const sourceSwitch = (
-    <span className="agent-source-switch" role="group" aria-label="对话对象">
-      <button type="button" aria-pressed={!showingLocal} onClick={() => chooseSource('director')}>
-        AI 导演
-      </button>
-      <button type="button" aria-pressed={showingLocal} onClick={() => chooseSource('local')}
-        title="连接你电脑上的 Claude Code、Codex 或 DeepSeek Harness">
-        我的 Agent
-      </button>
-    </span>
-  );
   return (
     <Panel ref={panelRef} className={`studio-agent-panel ${open ? 'open' : ''}`} aria-label="AI 导演" aria-hidden={!open}>
       <div className="agent-plan-host" ref={setPlanHost} hidden={!open || view !== 'chat' || showingLocal} />
@@ -1990,12 +2022,18 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
               <strong>历史对话</strong>
               <small>选择一个对话继续，已置顶的会话会保留</small>
             </>
-          ) : workspaceMode ? (
-            <strong>{showingLocal ? '我的 Agent' : activeConversationTitle || '新会话'}</strong>
-          ) : sourceSwitch}
+          ) : <strong>{workspaceMode && !showingLocal ? activeConversationTitle || '新会话' : 'AI 导演'}</strong>}
         </span>
         <div className="agent-panel-actions">
-          {workspaceMode ? sourceSwitch : null}
+          {(showingLocal || unavailable) && (
+            <div className="local-agent-picker director-header-model">
+              <DirectorModelPicker {...modelPicker} value={showingLocal ? undefined : 'normal'}
+                onCloud={(choice) => {
+                  modelRef.current?.selectCloudModel(choice);
+                  chooseSource('director');
+                }} />
+            </div>
+          )}
           {view === 'chat' && !showingLocal ? (
             <button
               type="button"
@@ -2031,9 +2069,12 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       {localMounted ? (
         // Kept mounted while the AI 导演 is showing, so a running reply keeps streaming.
         <div className="local-agent" hidden={!showingLocal}>
-          <Suspense fallback={<p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在加载我的 Agent…</p>}>
+          <Suspense fallback={<p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在加载本机模型…</p>}>
             <LocalAgentPane key={userId} active={open && showingLocal} token={authToken} userId={userId} workspace={agentWorkspace} library={localLibrary}
-              role={auth?.user?.role} onChange={onCreditsChanged}
+              ref={localRef} connection={connection} choice={choice} setChoice={setChoice} computer={computer}
+              draftOffer={draftOffer} onDraftTaken={() => setDraftOffer('')}
+              onRunning={setLocalRunning} onBack={() => chooseSource('director')}
+              role={auth?.user?.role} onChange={onCreditsChanged} onOpenRun={onOpenRun} onOpenShot={onOpenShot}
               canFillPrompt={canFillPrompt} onFillPrompt={onFillPrompt} />
           </Suspense>
         </div>
@@ -2065,6 +2106,8 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
         <div className="agent-chat" hidden={view !== 'chat' || showingLocal}>
           <ChatPane
             key={conversation.id}
+            modelRef={modelRef}
+            modelPicker={modelPicker}
             conversationId={conversation.id}
             userId={auth?.user?.id}
             initialMessages={conversation.messages}
