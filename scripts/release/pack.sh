@@ -16,9 +16,12 @@ git archive "$base" | tar -xf - -C "$work/base"
 rm -f "$work"/backend/test_*.py "$work"/base/backend/test_*.py "$work"/backend/{Dockerfile,.dockerignore,.env.example}
 mv "$work/backend/docker-compose.yml" "$stage/docker-compose.yml"
 cp -R "$work/backend/." "$stage/backend/app/"
-hashes() { (cd "$1" && find . -type f \( -name '*.py' -o -name '*.json' \) -printf '%P\n' | sort | xargs -d '\n' sha256sum); }
+# Git Bash marks binary input with "*" while the server reads two-space
+# manifests. Normalize only the delimiter, never the actual file bytes.
+manifest_hashes() { xargs -d '\n' sha256sum | sed -E 's/^([[:xdigit:]]{64}) \*/\1  /'; }
+hashes() { (cd "$1" && find . -type f \( -name '*.py' -o -name '*.json' \) -printf '%P\n' | sort | manifest_hashes); }
 hashes "$work/base/backend" > "$stage/baseline.sha256"
-(cd "$stage/backend/app" && find . -type f -printf '%P\n' | sort | xargs -d '\n' sha256sum) > "$stage/candidate.sha256"
+(cd "$stage/backend/app" && find . -type f -printf '%P\n' | sort | manifest_hashes) > "$stage/candidate.sha256"
 sha256sum < "$work/base/backend/docker-compose.yml" | cut -d' ' -f1 > "$stage/baseline-compose.sha256"
 
 npm run build -- --outDir "$stage/dist" --emptyOutDir > /dev/null
