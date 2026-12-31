@@ -10,9 +10,10 @@ const KINDS = [
 
 /**
  * Task type in two steps: 视频 / 图片 first, then the task types of that kind.
- * Arrow keys move through the task tabs, as the tablist role promises.
+ * Arrow keys move through the task tabs, as the tablist role promises. The
+ * desktop client lists the tabs in a menu (vertical), where up and down work too.
  */
-export default function TaskTypeSwitch({ disabled, isAvailable, lockMessage = () => '', onChange, options, value }) {
+export default function TaskTypeSwitch({ vertical = false, disabled, isAvailable, lockMessage = () => '', onChange, options, value }) {
   const activeKind = options.find((option) => option.value === value)?.kind || 'video';
   // Returning to a kind restores the task type last used there.
   const lastByKind = useRef({});
@@ -45,14 +46,16 @@ export default function TaskTypeSwitch({ disabled, isAvailable, lockMessage = ()
   }
 
   function handleKeyDown(event) {
-    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+    const forward = event.key === 'ArrowRight' || (vertical && event.key === 'ArrowDown');
+    const back = event.key === 'ArrowLeft' || (vertical && event.key === 'ArrowUp');
+    if (!forward && !back && !['Home', 'End'].includes(event.key)) return;
     const enabled = visible.filter((option) => isAvailable(option.value));
     if (disabled || !enabled.length) return;
     event.preventDefault();
     const index = enabled.findIndex((option) => option.value === value);
     const nextIndex = event.key === 'Home' ? 0
       : event.key === 'End' ? enabled.length - 1
-        : (index + (event.key === 'ArrowRight' ? 1 : -1) + enabled.length) % enabled.length;
+        : (index + (forward ? 1 : -1) + enabled.length) % enabled.length;
     const next = enabled[nextIndex];
     onChange(next.value);
     requestAnimationFrame(() => tabRefs.current[next.value]?.focus());
@@ -80,7 +83,7 @@ export default function TaskTypeSwitch({ disabled, isAvailable, lockMessage = ()
           );
         })}
       </div>
-      <div className="single-task-tabs" role="tablist" aria-label="选择任务类型" onKeyDown={handleKeyDown} ref={tabsRef} key={activeKind}>
+      <div className="single-task-tabs" role="tablist" aria-label="选择任务类型" aria-orientation={vertical ? 'vertical' : undefined} onKeyDown={handleKeyDown} ref={tabsRef} key={activeKind}>
         {visible.map((option) => {
           const available = isAvailable(option.value);
           const selected = value === option.value;

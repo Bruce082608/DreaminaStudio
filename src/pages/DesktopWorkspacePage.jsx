@@ -6,20 +6,38 @@ import DesktopCanvas from '../components/desktop/DesktopCanvas';
 import DesktopSettings from '../components/desktop/DesktopSettings';
 import ServerConfigSheet from '../components/ServerConfigSheet';
 import SiteNotificationBanner from '../components/SiteNotificationBanner';
+import { getTaskTypeOption } from '../config/creation';
+import { resolveDesktopRunTitle } from '../utils/desktopTaskPrefs';
 import '../styles/desktop-studio.css';
 
 const SIDEBAR_STORAGE_KEY = 'dreamina_desktop_sidebar_collapsed';
 const RAIL_WIDTH_STORAGE_KEY = 'dreamina_desktop_rail_width';
 const RAIL_MIN_WIDTH = 176;
-const RAIL_MAX_WIDTH = 340;
+const RAIL_MAX_WIDTH = 420;
 const MIN_CANVAS_WIDTH = 460;
 const VIEW_TITLES = {
-  create: '创作工作台',
+  create: '创作',
   history: '任务记录',
   agent: 'AI 导演',
   assets: '资产库',
   inspiration: '找灵感',
 };
+
+/** The title bar names the open task or conversation, and the view otherwise. */
+function chromeTitle({ view, activeRunId, projects = [], customTitles, agentHistory }) {
+  if (view === 'agent') {
+    const { conversations = [], activeId } = agentHistory || {};
+    return conversations.find(({ id }) => id === activeId)?.title || VIEW_TITLES.agent;
+  }
+  if (view === 'create' && activeRunId) {
+    const run = projects.find(({ id }) => id === activeRunId);
+    if (run) {
+      const taskType = run.taskType || (run.imageIds?.length ? 'multimodal2video' : 'text2video');
+      return resolveDesktopRunTitle(run, customTitles, getTaskTypeOption(taskType).label);
+    }
+  }
+  return VIEW_TITLES[view];
+}
 
 function readSidebarCollapsed() {
   try {
@@ -116,7 +134,7 @@ export default function DesktopWorkspacePage({
   const renderChrome = useCallback((chrome) => (
     <>
       <DesktopTitlebar
-        crumb={chrome.view === 'create' || chrome.view === 'agent' ? '' : VIEW_TITLES[chrome.view]}
+        crumb={chromeTitle(chrome)}
         sidebarOpen={!sidebarCollapsed}
         onToggleSidebar={toggleSidebar}
         modeSwitch={{

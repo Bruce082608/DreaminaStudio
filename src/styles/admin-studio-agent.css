@@ -9,7 +9,7 @@
   min-width: 0;
   margin: 0;
   color: var(--a-muted);
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
   line-height: 1.6;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -50,7 +50,7 @@
   outline: 0;
   background: var(--a-surface);
   color: var(--a-text);
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
 }
 
 .studio-agent-config > form select:focus {
@@ -69,7 +69,7 @@
   align-items: center;
   gap: 0.4rem 0.75rem;
   color: var(--a-muted);
-  font-size: 0.66rem;
+  font-size: var(--dt-note, 0.66rem);
 }
 
 .studio-agent-prompt-status em {
@@ -106,7 +106,7 @@
   background: var(--a-surface);
   color: var(--a-text);
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei Mono", monospace;
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   line-height: 1.65;
   resize: vertical;
   white-space: pre-wrap;
@@ -125,7 +125,7 @@
 .studio-agent-prompt-field > small {
   justify-self: end;
   color: var(--a-muted);
-  font-size: 0.66rem;
+  font-size: var(--dt-note, 0.66rem);
 }
 
 .studio-agent-prompt-field > small.invalid {

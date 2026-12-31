@@ -159,7 +159,7 @@ namespace DreaminaStudio.Desktop
             _webView = new WebView2
             {
                 Dock = DockStyle.Fill,
-                DefaultBackgroundColor = _isDark ? Color.FromArgb(16, 18, 25) : Color.White,
+                DefaultBackgroundColor = _isDark ? Color.FromArgb(25, 25, 25) : Color.White,
             };
             Controls.Add(_webView);
 
@@ -219,10 +219,10 @@ namespace DreaminaStudio.Desktop
         private void ApplyWindowThemeColors(bool dark)
         {
             _isDark = dark;
-            BackColor = dark ? Color.FromArgb(37, 40, 54) : Color.FromArgb(228, 231, 238);
+            BackColor = dark ? Color.FromArgb(51, 51, 51) : Color.FromArgb(232, 232, 232);
             if (_webView != null)
             {
-                _webView.DefaultBackgroundColor = dark ? Color.FromArgb(16, 18, 25) : Color.White;
+                _webView.DefaultBackgroundColor = dark ? Color.FromArgb(25, 25, 25) : Color.White;
             }
             if (IsHandleCreated)
             {

@@ -53,6 +53,14 @@ const testPricing = {
   creditYuanHint: 0.049,
 };
 const policy = {maxFileBytes:{image:10485760,video:209715200,audio:31457280},maxTotalBytes:524288000,maxReferences:60,maxLibraryAssets:200};
+/** The desktop client keeps 视频 / 图片 and the task types in one menu under the composer. */
+async function openTaskTypes(page: Page) {
+  await page.getByRole('button', { name: /^任务类型：/ }).click();
+  const menu = page.getByRole('dialog', { name: '选择任务类型' });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
 async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; media?: boolean; signedOut?: boolean} = {}) {
   const errors: string[]=[]; const requests: string[]=[]; const uploads: string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -308,7 +316,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await expect(previousChat).toHaveAttribute('aria-current', 'true');
 
   await newChat.click();
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(previousChat).not.toHaveAttribute('aria-current', 'true');
   await expect(directorPrompt).toHaveValue('');
   await directorPrompt.fill('雨夜短片分镜');
@@ -322,7 +330,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await navigation.getByRole('button', { name: '打开资产库' }).click();
   await expect(recentChats).toBeVisible();
   await page.keyboard.press('Control+n');
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(recentChats.getByRole('listitem')).toHaveCount(2);
 
   await modes.getByRole('radio', { name: '创作' }).click();
@@ -392,7 +400,7 @@ test('Windows director renames, pins and deletes conversations from the rail', a
   await expect(renamedChat).toBeVisible();
   await menu.getByRole('menuitem', { name: '确认删除' }).click();
   await expect(renamedChat).toHaveCount(0);
-  await expect(page.getByRole('main', { name: 'AI 导演' }).getByText('新会话', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main', { name: 'AI 导演' }).getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -415,9 +423,9 @@ test('Windows studio keeps settings and credits at the foot and scrolls recent t
   await expect(page.getByRole('banner').getByRole('button', { name: /设置|积分/ })).toHaveCount(0);
   await expect(recent.getByRole('listitem')).toHaveCount(20);
   await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14.52px');
+  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14px');
   await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '13.31px');
+  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '12px');
   expect((await folders.boundingBox())!.y).toBeLessThan((await recent.boundingBox())!.y);
   await recent.hover();
   await page.mouse.wheel(0, 1400);
@@ -531,21 +539,21 @@ test('Windows studio changes and restores the interface text size without changi
   const prompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
   await settings.click();
   await expect(size).toHaveValue('100');
-  await expect(navigation).toHaveCSS('font-size', '14.52px');
-  await expect(prompt).toHaveCSS('font-size', '14px');
+  await expect(navigation).toHaveCSS('font-size', '14px');
+  await expect(prompt).toHaveCSS('font-size', '15px');
   const originalFamily = await prompt.evaluate((element) => getComputedStyle(element).fontFamily);
   await expect(workspace).not.toHaveCSS('font-family', /SimSun/);
   await size.selectOption('90');
-  await expect(navigation).toHaveCSS('font-size', '13.068px');
+  await expect(navigation).toHaveCSS('font-size', '12.6px');
   await size.selectOption('110');
-  await expect(navigation).toHaveCSS('font-size', '15.972px');
+  await expect(navigation).toHaveCSS('font-size', '15.4px');
   await size.selectOption('120');
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
-  await expect(prompt).toHaveCSS('font-size', '16.8px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
+  await expect(prompt).toHaveCSS('font-size', '18px');
   await expect(prompt).toHaveCSS('font-family', originalFamily);
 
   await page.reload();
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
   await expect(page.getByRole('button', { name: '生成', exact: true })).toBeInViewport();
   await settings.click();
   await expect(size).toHaveValue('120');
@@ -563,7 +571,9 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   await composer.getByRole('textbox', { name: /提示词/ }).fill('从古桥上俯拍清晨的水面');
   expect((await composer.boundingBox())!.height).toBeLessThan(175);
 
-  await page.getByRole('tab', { name: '图生视频' }).click();
+  await (await openTaskTypes(page)).getByRole('tab', { name: '图生视频' }).click();
+  await expect(page.getByRole('button', { name: '任务类型：图生视频' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '选择任务类型' })).toHaveCount(0);
   const toolbar = composer.locator('.single-composer-toolbar');
   const blockerText = '请先上传该任务需要的输入图片';
   const submit = toolbar.getByRole('button', { name: '生成', exact: true });
@@ -579,7 +589,7 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   const submitBox = (await submit.boundingBox())!;
   expect(popoverBox.y + popoverBox.height).toBeLessThan(submitBox.y);
 
-  await page.getByRole('tab', { name: '全能参考' }).click();
+  await (await openTaskTypes(page)).getByRole('tab', { name: '全能参考' }).click();
   await expect(composer.getByRole('alert')).toHaveCount(0);
   await expect(composer.locator('.single-dropdown-control.is-model')).toHaveCount(0);
   await expect(composer.locator('.single-params-control')).toHaveCount(0);
@@ -606,6 +616,7 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   const foot = page.locator('.dt-composer-foot');
   const footMetrics = await foot.evaluate((node) => {
     const controls = [
+      node.querySelector('.dt-task-type'),
       node.querySelector('.folder-picker'),
       node.querySelector('.single-dropdown-control.is-model'),
       node.querySelector('.single-params-control'),
@@ -621,19 +632,21 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
       overlaps: rects.some((r, i) => i > 0 && r.left < rects[i - 1].right - 1),
     };
   });
-  expect(footMetrics.count).toBe(4);
+  expect(footMetrics.count).toBe(5);
   expect(footMetrics.centerSpread).toBeLessThanOrEqual(4);
   expect(footMetrics.paramsWidth).toBeLessThanOrEqual(44);
   expect(footMetrics.overlaps).toBe(false);
-  const multiFrame = page.getByRole('tab', { name: '智能多帧' });
-  await multiFrame.click({ trial: true });
-  expect(await multiFrame.evaluate(el => {
-    const cat = document.querySelector('.workspace-pet-button')!.getBoundingClientRect();
-    const tab = el.getBoundingClientRect();
-    return cat.left >= tab.right || cat.top >= tab.bottom;
-  })).toBe(true);
+  // Every task type stays reachable: the menu fits the window and the cat never covers a row.
+  const taskTypes = await openTaskTypes(page);
+  const taskTypesBox = (await taskTypes.boundingBox())!;
+  expect(taskTypesBox.x).toBeGreaterThanOrEqual(8);
+  expect(taskTypesBox.y).toBeGreaterThanOrEqual(0);
+  expect(taskTypesBox.y + taskTypesBox.height).toBeLessThanOrEqual(620);
+  await taskTypes.getByRole('tab', { name: '智能多帧' }).click({ trial: true });
+  await page.keyboard.press('Escape');
+  await expect(taskTypes).toHaveCount(0);
 
-  await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger-logo img')).toBeVisible();
+  await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger strong')).toBeVisible();
   await expect(foot.locator('.single-params-control .composer-studio-icon')).toBeVisible();
 
   await foot.locator('.single-params-control .single-dropdown-trigger').click();
@@ -1157,8 +1170,9 @@ test('Windows studio collapses uploaded references into a toolbar counter and op
   await page.setViewportSize({ width: 1100, height: 680 });
   await page.goto('/?desktop=1#/create');
 
-  await page.getByRole('radiogroup', { name: '生成类型' }).getByRole('radio', { name: '图片' }).click();
-  await page.getByRole('tab', { name: '图生图' }).click();
+  const taskTypes = await openTaskTypes(page);
+  await taskTypes.getByRole('radiogroup', { name: '生成类型' }).getByRole('radio', { name: '图片' }).click();
+  await taskTypes.getByRole('tab', { name: '图生图' }).click();
 
   const composer = page.locator('.single-composer');
   const beforeHeight = (await composer.boundingBox())!.height;
@@ -1209,8 +1223,8 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
   await expect(handle).toBeVisible();
 
   const initialWidth = (await navigation.boundingBox())!.width;
-  expect(initialWidth).toBeGreaterThanOrEqual(190);
-  expect(initialWidth).toBeLessThanOrEqual(225);
+  expect(initialWidth).toBeGreaterThanOrEqual(224);
+  expect(initialWidth).toBeLessThanOrEqual(316);
 
   const dragBy = async (dx: number) => {
     const box = (await handle.boundingBox())!;
@@ -1225,10 +1239,10 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
   await dragBy(80);
   const widened = (await navigation.boundingBox())!.width;
   expect(widened).toBeGreaterThan(initialWidth + 55);
-  expect(widened).toBeLessThanOrEqual(340);
+  expect(widened).toBeLessThanOrEqual(420);
 
   await dragBy(300);
-  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(340);
+  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(420);
 
   await dragBy(-400);
   expect((await navigation.boundingBox())!.width).toBeGreaterThanOrEqual(176);

@@ -1,11 +1,27 @@
 import { useId } from 'react';
+import {
+  AudioLines,
+  Box,
+  Clapperboard,
+  Folder,
+  History,
+  Image,
+  Images,
+  Inbox,
+  Lightbulb,
+  SlidersHorizontal,
+  Sparkles,
+  UserRound,
+  Video,
+} from 'lucide-react';
+import AdaptiveIcon from './desktop/AdaptiveIcon';
 
 /**
  * Unified bespoke duotone gradient studio icons shared across Desktop, Web, and App.
  * Using `useId()` guarantees collision-free SVG gradient IDs across multiple instances.
  */
 
-export function ComposerImageIcon({ size = 18, className = '', ...props }) {
+function ComposerImageIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const mtnId = `csi-mtn-${uid}`;
   const sunId = `csi-sun-${uid}`;
@@ -55,7 +71,7 @@ export function ComposerImageIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function ComposerVideoIcon({ size = 18, className = '', ...props }) {
+function ComposerVideoIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const playId = `csv-play-${uid}`;
   const barId = `csv-bar-${uid}`;
@@ -110,7 +126,7 @@ export function ComposerVideoIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function ComposerAudioIcon({ size = 18, className = '', ...props }) {
+function ComposerAudioIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const waveId = `csa-wave-${uid}`;
   return (
@@ -150,7 +166,7 @@ export function ComposerAudioIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function ComposerModelIcon({ size = 18, className = '', ...props }) {
+function ComposerModelIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const prismId = `csm-prism-${uid}`;
   return (
@@ -194,7 +210,7 @@ export function ComposerModelIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function ComposerParamsIcon({ size = 18, className = '', ...props }) {
+function ComposerParamsIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const fillId = `csp-fill-${uid}`;
   return (
@@ -240,7 +256,7 @@ export function ComposerParamsIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioCreateIcon({ size = 18, className = '', ...props }) {
+function StudioCreateIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const starId = `sc-star-${uid}`;
   return (
@@ -285,7 +301,7 @@ export function StudioCreateIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioTasksIcon({ size = 18, className = '', ...props }) {
+function StudioTasksIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const arcId = `st-arc-${uid}`;
   return (
@@ -341,7 +357,7 @@ export function StudioTasksIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioDirectorIcon({ size = 18, className = '', ...props }) {
+function StudioDirectorIconTwoTone({ size = 18, className = '', ...props }) {
   return (
     <svg
       aria-hidden="true"
@@ -361,7 +377,7 @@ export function StudioDirectorIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioAssetsIcon({ size = 18, className = '', ...props }) {
+function StudioAssetsIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const peakId = `sa-peak-${uid}`;
   return (
@@ -423,7 +439,7 @@ export function StudioAssetsIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioInspirationIcon({ size = 18, className = '', ...props }) {
+function StudioInspirationIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const bulbId = `si-bulb-${uid}`;
   return (
@@ -476,7 +492,7 @@ export function StudioInspirationIcon({ size = 18, className = '', ...props }) {
   );
 }
 
-export function StudioFolderIcon({ size = 17, className = '', ...props }) {
+function StudioFolderIconTwoTone({ size = 17, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const backId = `sf-back-${uid}`;
   const frontId = `sf-front-${uid}`;
@@ -526,7 +542,7 @@ export function StudioFolderIcon({ size = 17, className = '', ...props }) {
   );
 }
 
-export function StudioInboxIcon({ size = 17, className = '', ...props }) {
+function StudioInboxIconTwoTone({ size = 17, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const backId = `sx-back-${uid}`;
   const frontId = `sx-front-${uid}`;
@@ -576,7 +592,7 @@ export function StudioInboxIcon({ size = 17, className = '', ...props }) {
   );
 }
 
-export function StudioProfileIcon({ size = 18, className = '', ...props }) {
+function StudioProfileIconTwoTone({ size = 18, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const userId = `sp-user-${uid}`;
   return (
@@ -630,4 +646,56 @@ export function AppleBrandIcon({ size = 16, className = '', ...props }) {
       <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43Zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45Z" />
     </svg>
   );
+}
+
+export function ComposerImageIcon(props) {
+  return <AdaptiveIcon twoTone={ComposerImageIconTwoTone} line={Image} base="studio-icon composer-studio-icon" {...props} />;
+}
+
+export function ComposerVideoIcon(props) {
+  return <AdaptiveIcon twoTone={ComposerVideoIconTwoTone} line={Video} base="studio-icon composer-studio-icon" {...props} />;
+}
+
+export function ComposerAudioIcon(props) {
+  return <AdaptiveIcon twoTone={ComposerAudioIconTwoTone} line={AudioLines} base="studio-icon composer-studio-icon" {...props} />;
+}
+
+export function ComposerModelIcon(props) {
+  return <AdaptiveIcon twoTone={ComposerModelIconTwoTone} line={Box} base="studio-icon composer-studio-icon" {...props} />;
+}
+
+export function ComposerParamsIcon(props) {
+  return <AdaptiveIcon twoTone={ComposerParamsIconTwoTone} line={SlidersHorizontal} base="studio-icon composer-studio-icon" {...props} />;
+}
+
+export function StudioCreateIcon(props) {
+  return <AdaptiveIcon twoTone={StudioCreateIconTwoTone} line={Sparkles} base="studio-icon" {...props} />;
+}
+
+export function StudioTasksIcon(props) {
+  return <AdaptiveIcon twoTone={StudioTasksIconTwoTone} line={History} base="studio-icon" {...props} />;
+}
+
+export function StudioDirectorIcon(props) {
+  return <AdaptiveIcon twoTone={StudioDirectorIconTwoTone} line={Clapperboard} base="studio-icon" {...props} />;
+}
+
+export function StudioAssetsIcon(props) {
+  return <AdaptiveIcon twoTone={StudioAssetsIconTwoTone} line={Images} base="studio-icon" {...props} />;
+}
+
+export function StudioInspirationIcon(props) {
+  return <AdaptiveIcon twoTone={StudioInspirationIconTwoTone} line={Lightbulb} base="studio-icon" {...props} />;
+}
+
+export function StudioFolderIcon(props) {
+  return <AdaptiveIcon twoTone={StudioFolderIconTwoTone} line={Folder} base="studio-icon" {...props} />;
+}
+
+export function StudioInboxIcon(props) {
+  return <AdaptiveIcon twoTone={StudioInboxIconTwoTone} line={Inbox} base="studio-icon" {...props} />;
+}
+
+export function StudioProfileIcon(props) {
+  return <AdaptiveIcon twoTone={StudioProfileIconTwoTone} line={UserRound} base="studio-icon" {...props} />;
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, Eye, History, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowDown, Eye, History, Loader2, RotateCcw } from 'lucide-react';
 import { getTaskTypeOption, modelDisplayName, taskMediaKind } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
 import { activeRunStatuses, runStatusLabels } from '../../utils/appConstants';
@@ -322,10 +322,7 @@ export default function DesktopCanvas({
             </div>
           ) : (
             <section className="dt-welcome" aria-labelledby="dt-canvas-title">
-              <div className="dt-welcome-heading">
-                <Sparkles className="dt-welcome-mark" size={24} aria-hidden="true" />
-                <h1 id="dt-canvas-title">{greeting}，{displayName}</h1>
-              </div>
+              <h1 id="dt-canvas-title">{greeting}，{displayName}</h1>
             </section>
           )}
         </div>
