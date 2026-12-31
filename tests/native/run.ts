@@ -80,6 +80,7 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
   });
   await step('director', async () => {
     await page.getByRole('radiogroup', { name: '工作模式' }).getByRole('radio', { name: '导演' }).click();
+    await nav.getByRole('button', { name: /晨雾短片分镜/ }).first().dispatchEvent('click');
     await page.getByText('第二个镜头再暗一些。').waitFor();
     await shot('07-director');
     await nav.getByRole('button', { name: '新建会话' }).click();
