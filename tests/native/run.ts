@@ -66,12 +66,12 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
   await step('task-types', async () => {
     await page.getByRole('button', { name: /^任务类型：/ }).click();
     await shot('04-task-types');
-    await page.keyboard.press('Escape');
+    await page.mouse.click(1200, 690);
   });
   await step('models', async () => {
-    await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').dispatchEvent('click');
+    await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').click();
     await shot('05-model-menu');
-    await page.keyboard.press('Escape');
+    await page.mouse.click(1200, 690);
   });
   await step('result', async () => {
     await nav.getByRole('button', { name: /雨后街道的电影海报/ }).click();

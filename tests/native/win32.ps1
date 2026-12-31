@@ -12,9 +12,9 @@ public static class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint b, string c, uint d);
   [DllImport("user32.dll")] public static extern bool SetSysColors(int n, int[] i, int[] c);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   // The runner's own notice about its paging file sits over the client.
-  public static void CloseNotice() { IntPtr n = FindWindow(null, "System Properties"); if (n != IntPtr.Zero) PostMessage(n, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+  public static void HideNotice() { foreach (string t in new[] { "System Properties", "Performance Options" }) { IntPtr n = FindWindow(null, t); if (n != IntPtr.Zero) ShowWindow(n, 0); } }
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
   public static string Shot(IntPtr h, string path, int m) {
     SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -25,7 +25,7 @@ public static class W {
   }
 }
 "@
-[W]::CloseNotice()
+[W]::HideNotice()
 if ($Mode -eq 'desktop') {
   try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution: $_" }
   [W]::SystemParametersInfoW(20, 0, "", 3) | Out-Null
