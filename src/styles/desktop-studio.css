@@ -386,7 +386,7 @@
   height: 8px;
   border: 2px solid var(--dt-chrome);
   border-radius: 50%;
-  background: var(--studio-brand);
+  background: var(--dt-working);
   animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
 }
 

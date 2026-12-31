@@ -40,6 +40,23 @@
   color: var(--studio-ink);
 }
 
+/* White marks and knobs on what is a light grey in the dark theme. */
+:root.is-native-desktop .local-library-tile b {
+  color: var(--studio-on-brand);
+}
+
+:root.is-native-desktop .profile-shell .profile-switch[aria-checked="true"] > span,
+:root.is-native-desktop .agent-composer .local-agent-memory input:checked::before {
+  background: var(--studio-on-brand);
+}
+
+/* Links keep a line under them now that they are not blue. */
+:root.is-native-desktop .agent-message.assistant a:not([class]) {
+  text-decoration: underline;
+  text-decoration-color: var(--studio-line-hover);
+  text-underline-offset: 0.18em;
+}
+
 /* Icons that carry the brand colour on the website. */
 :root.is-native-desktop .profile-shell .profile-aside svg,
 :root.is-native-desktop .notification-panel :is(.tone-brand, .tone-warm, .tone-success) .notification-icon {

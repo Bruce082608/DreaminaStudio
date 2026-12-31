@@ -57,10 +57,12 @@
   --studio-header: rgb(255 255 255 / 94%);
   --studio-monitor: #171717;
 
-  --studio-brand: #2f6fd0;
-  --studio-brand-ink: #2458a8;
-  --studio-brand-soft: #eef4fc;
-  --studio-brand-line: #c7daf5;
+  /* The website's blue is a grey here, so selected, linked and marked things stay
+     quiet. Colour is left for work in progress and for good or bad news. */
+  --studio-brand: #3d3d3d;
+  --studio-brand-ink: #262626;
+  --studio-brand-soft: #f0f0f0;
+  --studio-brand-line: #d4d4d4;
 
   --studio-warm: #96631a;
   --studio-warm-ink: #70460d;
@@ -76,7 +78,7 @@
   --studio-shadow-soft: 0 1px 1px rgb(0 0 0 / 3%);
   --studio-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px rgb(0 0 0 / 5%);
   --studio-shadow-pop: 0 1px 3px rgb(0 0 0 / 6%), 0 10px 32px rgb(0 0 0 / 12%);
-  --studio-ring: 0 0 0 3px rgb(47 111 208 / 16%);
+  --studio-ring: 0 0 0 3px rgb(0 0 0 / 10%);
 
   /* Shape */
   --studio-radius-sm: 0.375rem;
@@ -121,14 +123,14 @@
   --studio-bg: var(--dt-canvas);
   --studio-ink-hover: var(--studio-n800);
   --studio-on-ink: #1a1a1a;
-  --studio-on-brand: #0f1a2a;
+  --studio-on-brand: #1a1a1a;
   --studio-header: rgb(26 26 26 / 94%);
   --studio-monitor: #101010;
 
-  --studio-brand: #7db0f5;
-  --studio-brand-ink: #a3c8f9;
-  --studio-brand-soft: #1f2c3f;
-  --studio-brand-line: #36517a;
+  --studio-brand: #cfcfcf;
+  --studio-brand-ink: #e8e8e8;
+  --studio-brand-soft: #333333;
+  --studio-brand-line: #525252;
 
   --studio-warm: #e6b566;
   --studio-warm-ink: #f5d59b;
@@ -144,7 +146,7 @@
   --studio-shadow-soft: 0 1px 1px rgb(0 0 0 / 14%);
   --studio-shadow: 0 1px 2px rgb(0 0 0 / 18%), 0 8px 24px rgb(0 0 0 / 20%);
   --studio-shadow-pop: 0 0 0 1px rgb(255 255 255 / 3%), 0 12px 36px rgb(0 0 0 / 42%);
-  --studio-ring: 0 0 0 3px rgb(125 176 245 / 24%);
+  --studio-ring: 0 0 0 3px rgb(255 255 255 / 16%);
 }
 
 /* One interface font for the whole client, including pages and dialogs that
