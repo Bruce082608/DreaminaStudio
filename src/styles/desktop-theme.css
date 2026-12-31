@@ -8,6 +8,20 @@
 
 @import './fonts.css';
 
+/* YaHei UI has a regular and a bold cut only, and a browser turns every weight above 500
+   into the bold one. Here the in-between weights stay regular; 600 and up are bold. */
+@font-face {
+  font-family: 'Dreamina UI';
+  font-weight: 100 599;
+  src: local('Microsoft YaHei UI'), local('Microsoft YaHei');
+}
+
+@font-face {
+  font-family: 'Dreamina UI';
+  font-weight: 600 900;
+  src: local('Microsoft YaHei UI Bold'), local('Microsoft YaHei Bold');
+}
+
 /* Noto Serif SC Black (SIL Open Font License, see assets/noto-serif-sc/OFL.txt) for
    the greeting, cut down to 3,800 common characters. Rarer ones fall back to the system. */
 @font-face {
@@ -90,13 +104,16 @@
   --dt-serif: 'Dreamina Serif', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong, serif;
   /* The system's own Chinese interface font for Chinese and Latin alike, so both share
      one stroke and one baseline: YaHei UI on Windows, San Francisco with PingFang on macOS. */
-  --dt-font: -apple-system, "Microsoft YaHei UI", "Microsoft YaHei", "Inter Variable", system-ui, "PingFang SC", "Noto Sans SC", sans-serif;
+  --dt-font: -apple-system, "Dreamina UI", "Microsoft YaHei UI", "Microsoft YaHei", "Inter Variable", system-ui, "PingFang SC", "Noto Sans SC", sans-serif;
 
   /* Type. 14px for everything one reads or presses, 12px for group labels and notes,
      15px in the message box, 32px for the greeting; no letter spacing anywhere. */
   --studio-text-xs: 0.75rem;
   --studio-text-sm: 0.875rem;
   --studio-text-md: 0.875rem;
+  /* Shared sheets write var(--dt-note, 0.72rem): the website keeps its own size. */
+  --dt-note: 0.75rem;
+  --dt-text: 0.875rem;
   --dt-text-input: 0.9375rem;
   --dt-text-greeting: 2rem;
 }

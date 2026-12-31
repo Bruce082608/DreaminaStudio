@@ -21,7 +21,7 @@
   background: #ffffff;
   color: #283028;
   font: inherit;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   font-weight: 850;
   cursor: pointer;
 }
@@ -59,7 +59,7 @@
   align-items: center;
   gap: 0.42rem;
   color: #505850;
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   font-weight: 850;
 }
 
@@ -113,7 +113,7 @@
 
 .jimeng-account-create label > span {
   color: #454c45;
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   font-weight: 800;
 }
 
@@ -128,7 +128,7 @@
   background: #ffffff;
   color: #202620;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--dt-text, 0.82rem);
 }
 
 .jimeng-account-create input:focus,
@@ -159,7 +159,7 @@
   border-radius: 0.68rem;
   background: #faecea;
   color: #8d3028;
-  font-size: 0.78rem;
+  font-size: var(--dt-note, 0.78rem);
   line-height: 1.5;
 }
 
@@ -178,7 +178,7 @@
 .jimeng-account-row .jimeng-pool-notice.warning {
   margin: 0 0.85rem 0.75rem;
   padding: 0.55rem 0.65rem;
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
 }
 
 .jimeng-account-rows {
@@ -261,13 +261,13 @@
 
 .jimeng-account-identity strong {
   color: #1d231e;
-  font-size: 0.88rem;
+  font-size: var(--dt-text, 0.88rem);
 }
 
 .jimeng-account-identity small {
   margin-top: 0.28rem;
   color: #5e675e;
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
 }
 
 .jimeng-account-statuses {
@@ -282,7 +282,7 @@
   border-radius: 999px;
   background: #f0f1ec;
   color: #4f584f;
-  font-size: 0.67rem;
+  font-size: var(--dt-note, 0.67rem);
   font-style: normal;
   font-weight: 850;
   white-space: nowrap;
@@ -352,14 +352,14 @@
 
 .jimeng-account-metrics small {
   color: #596159;
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
   font-weight: 750;
 }
 
 .jimeng-account-metrics strong {
   margin-top: 0.24rem;
   color: #1f271f;
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
 }
 
 .jimeng-account-actions {
@@ -413,7 +413,7 @@
   padding: 0.55rem 0.85rem;
   border-top: 1px solid #e0e1dc;
   color: #596159;
-  font-size: 0.71rem;
+  font-size: var(--dt-note, 0.71rem);
   font-weight: 700;
 }
 
@@ -425,7 +425,7 @@
 .jimeng-account-error {
   margin: 0 0.85rem 0.75rem;
   padding: 0.55rem 0.65rem;
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
 }
 
 .jimeng-login-session {
@@ -452,13 +452,13 @@
 
 .jimeng-login-session strong {
   color: #1e2a2d;
-  font-size: 0.85rem;
+  font-size: var(--dt-text, 0.85rem);
 }
 
 .jimeng-login-session small {
   margin-top: 0.35rem;
   color: #506369;
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   line-height: 1.55;
 }
 
@@ -477,7 +477,7 @@
   place-items: center;
   gap: 0.45rem;
   color: #475569;
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
   font-weight: 800;
 }
 
@@ -500,7 +500,7 @@
   border-radius: 0.62rem;
   background: #dff2b6;
   color: #304515;
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   font-weight: 850;
   text-decoration: none;
   word-break: break-all;
@@ -512,14 +512,14 @@
   border-radius: 0.5rem;
   background: #f8f8f3;
   color: #1f271f;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   font-weight: 800;
   overflow-wrap: anywhere;
 }
 
 .jimeng-official-auth small {
   color: #596159;
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
 }
 
 .jimeng-pool-empty {
@@ -535,11 +535,11 @@
 
 .jimeng-pool-empty strong {
   color: #242b24;
-  font-size: 0.86rem;
+  font-size: var(--dt-text, 0.86rem);
 }
 
 .jimeng-pool-empty span {
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
 }
 
 @media (max-width: 1280px) {

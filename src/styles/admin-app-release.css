@@ -125,7 +125,7 @@
 
 .admin-release-metric-box small {
   color: var(--studio-muted);
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -225,7 +225,7 @@
 .admin-release-run-badge {
   padding: 0.1rem 0.48rem;
   border-radius: 999px;
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
   font-weight: 600;
 }
 
@@ -376,7 +376,7 @@
   display: block;
   min-width: 0;
   color: var(--studio-ink);
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
   line-height: 1.45;
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -569,7 +569,7 @@
 
 .admin-release-field small {
   color: var(--studio-muted);
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   line-height: 1.4;
 }
 
@@ -597,7 +597,7 @@
   display: block;
   margin-top: 0.14rem;
   color: var(--studio-muted);
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   line-height: 1.35;
 }
 

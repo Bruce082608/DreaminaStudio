@@ -45,7 +45,7 @@
 .admin-notification-field label {
   padding: 0;
   color: var(--a-text-2);
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   font-weight: 550;
   line-height: 1.4;
 }
@@ -84,7 +84,7 @@
   padding: 0 0.8rem;
   border-radius: var(--a-radius-sm);
   color: var(--a-muted);
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   font-weight: 550;
   cursor: pointer;
 }
@@ -132,7 +132,7 @@
 .admin-notification-field-head small,
 .admin-notification-recipient > small {
   color: var(--a-muted);
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
   font-variant-numeric: tabular-nums;
 }
 
@@ -167,7 +167,7 @@
 
 .admin-notification-color span {
   color: var(--a-muted);
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
 }
 
 .admin-notification-field select {
@@ -211,7 +211,7 @@
 .admin-notification-preview h3 {
   margin: 0;
   color: var(--a-text);
-  font-size: 0.85rem;
+  font-size: var(--dt-text, 0.85rem);
   font-weight: 600;
 }
 
@@ -269,7 +269,7 @@
 
 .admin-notification-preview-item strong {
   color: var(--a-text);
-  font-size: 0.85rem;
+  font-size: var(--dt-text, 0.85rem);
   font-weight: 650;
   line-height: 1.4;
 }
@@ -278,7 +278,7 @@
 .admin-notification-preview-recipient {
   margin: 0;
   color: var(--a-text-2);
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -295,7 +295,7 @@
 
 .admin-notification-preview-item small,
 .admin-notification-preview-recipient {
-  font-size: 0.72rem;
+  font-size: var(--dt-note, 0.72rem);
 }
 
 .admin-notification-footer {
@@ -316,7 +316,7 @@
   border-radius: var(--a-radius-sm);
   background: var(--a-warn-bg);
   color: var(--a-warn);
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   line-height: 1.45;
   cursor: pointer;
 }

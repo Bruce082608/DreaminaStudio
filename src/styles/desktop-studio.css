@@ -843,6 +843,10 @@
 
 .workspace-shell.dt-workspace .task-switch {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: start stretch;
+  place-items: stretch;
+  width: 100%;
   gap: 5px;
   min-height: 0;
   margin: 0;
@@ -873,7 +877,8 @@
 
 .workspace-shell.dt-workspace .single-task-tabs {
   display: grid;
-  gap: 0;
+  justify-content: stretch;
+  gap: 2px;
   overflow-y: auto;
 }
 
@@ -940,8 +945,12 @@
 
 .workspace-shell.dt-workspace .single-composer-toolbar {
   gap: 0.25rem;
-  min-height: 0;
-  padding: 0.4375rem 0.3125rem 0.3125rem;
+  padding: 0.4375rem 0.375rem 0.375rem;
+}
+
+/* A flex box, so no line of text adds its own height around the button. */
+.workspace-shell.dt-workspace .single-submit-wrap {
+  display: flex;
 }
 
 .workspace-shell.dt-workspace .single-toolbar-options {
@@ -1607,7 +1616,7 @@
 
 .dt-agent-card {
   position: relative;
-  padding: 0.6875rem 0.3125rem 0.3125rem;
+  padding: 0.6875rem 0.375rem 0.375rem;
   border: 1px solid var(--dt-composer-line);
   border-radius: 0.875rem;
   background: var(--dt-composer);
@@ -1654,7 +1663,7 @@
   min-width: 0;
   min-height: var(--dt-input-min-height);
   max-height: 11rem;
-  padding: 0 0.625rem;
+  padding: 0 0.5625rem;
   font-size: var(--dt-text-input);
   line-height: 1.5;
   field-sizing: content;
@@ -2666,7 +2675,7 @@
   align-items: baseline;
   gap: 0.25rem;
   min-width: 0;
-  margin-left: -0.25rem;
+  margin-left: -0.375rem;
   padding: 0.25rem 0.375rem;
   border: 0;
   border-radius: 7px;

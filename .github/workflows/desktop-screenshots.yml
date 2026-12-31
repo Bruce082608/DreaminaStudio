@@ -27,19 +27,9 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - name: Measure and take pictures
-        run: npx playwright test desktop-typography desktop-font-probe desktop-screenshots
+        run: npx playwright test desktop-typography desktop-screenshots
         env:
           DESKTOP_SCREENSHOTS: screenshots/after
-      - name: Measure the previous version
-        if: always()
-        continue-on-error: true
-        run: |
-          git fetch --depth=1 origin 0f274fa3ec8abbdfcf1f39600c49b4a2396b4bcf
-          rm -rf src
-          git checkout 0f274fa3ec8abbdfcf1f39600c49b4a2396b4bcf -- src
-          npx playwright test desktop-typography
-        env:
-          DESKTOP_SCREENSHOTS: screenshots/before
       - name: Keep the pictures on a side branch
         if: always()
         run: |

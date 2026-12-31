@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import {
+  Brain,
   Box,
   CircleOff,
   Clapperboard,
@@ -15,9 +16,6 @@ import {
   PenLine,
   ShieldCheck,
   ShieldOff,
-  SignalHigh,
-  SignalLow,
-  SignalMedium,
   Zap,
 } from 'lucide-react';
 import AdaptiveIcon from './desktop/AdaptiveIcon';
@@ -803,15 +801,15 @@ export function ThoughtOffIcon(props) {
 }
 
 export function ThoughtLowIcon(props) {
-  return <AdaptiveIcon twoTone={ThoughtLowIconTwoTone} line={SignalLow} base="local-agent-custom-icon" {...props} />;
+  return <AdaptiveIcon twoTone={ThoughtLowIconTwoTone} line={Brain} base="local-agent-custom-icon" {...props} />;
 }
 
 export function ThoughtMediumIcon(props) {
-  return <AdaptiveIcon twoTone={ThoughtMediumIconTwoTone} line={SignalMedium} base="local-agent-custom-icon" {...props} />;
+  return <AdaptiveIcon twoTone={ThoughtMediumIconTwoTone} line={Brain} base="local-agent-custom-icon" {...props} />;
 }
 
 export function ThoughtHighIcon(props) {
-  return <AdaptiveIcon twoTone={ThoughtHighIconTwoTone} line={SignalHigh} base="local-agent-custom-icon" {...props} />;
+  return <AdaptiveIcon twoTone={ThoughtHighIconTwoTone} line={Brain} base="local-agent-custom-icon" {...props} />;
 }
 
 export function SiteAccessOffIcon(props) {

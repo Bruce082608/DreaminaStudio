@@ -151,6 +151,7 @@
 
 :root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-message {
   font-size: var(--studio-text-md);
+  font-weight: 400;
 }
 
 :root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-message.user {

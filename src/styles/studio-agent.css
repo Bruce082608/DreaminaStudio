@@ -1041,7 +1041,7 @@ aside.studio-agent-panel .local-connect-intro h2 {
   }
 
   .workspace-shell .agent-composer-tools .single-dropdown-trigger > strong {
-    font-size: 0.72rem;
+    font-size: var(--dt-note, 0.72rem);
   }
 
   .workspace-shell .agent-composer-tools .single-dropdown-trigger .local-agent-custom-icon {

@@ -27,7 +27,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.85rem;
+  font-size: var(--dt-text, 0.85rem);
 }
 
 .model-catalog small,
@@ -35,14 +35,14 @@
 .model-catalog-note {
   margin: 0;
   color: var(--a-muted, #676761);
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .model-catalog h4 {
   margin: 0.2rem 0 0;
-  font-size: 0.78rem;
+  font-size: var(--dt-note, 0.78rem);
   font-weight: 600;
 }
 
@@ -80,7 +80,7 @@
   border: 1px solid var(--a-border, #deded9);
   border-radius: 999px;
   color: var(--a-muted, #676761);
-  font-size: 0.68rem;
+  font-size: var(--dt-note, 0.68rem);
   font-style: normal;
   font-weight: 500;
 }
@@ -95,7 +95,7 @@
   gap: 0.4rem;
   margin: 0;
   color: #a4631c;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   line-height: 1.6;
 }
 
@@ -118,7 +118,7 @@
 
 .model-catalog-field { display: grid; gap: 0.3rem; min-width: 0; }
 .model-catalog-field > span,
-.model-catalog-chips legend { padding: 0; color: var(--a-muted, #676761); font-size: 0.73rem; }
+.model-catalog-chips legend { padding: 0; color: var(--a-muted, #676761); font-size: var(--dt-note, 0.73rem); }
 
 .model-catalog-field input {
   width: 100%;
@@ -129,7 +129,7 @@
   background: var(--a-surface, #fff);
   color: inherit;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--dt-text, 0.82rem);
 }
 
 .model-catalog-chips { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -143,7 +143,7 @@
   padding: 0.25rem 0.65rem;
   border: 1px solid var(--a-border, #deded9);
   border-radius: 999px;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   cursor: pointer;
 }
 
@@ -152,9 +152,9 @@
 .model-catalog-toggles input { width: 0.95rem; height: 0.95rem; min-height: 0; margin: 0; accent-color: #3c8a62; }
 
 .model-catalog-toggles { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; }
-.model-catalog-toggles label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; }
+.model-catalog-toggles label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--dt-note, 0.78rem); }
 
-.model-catalog-raw summary { color: var(--a-muted, #676761); font-size: 0.75rem; cursor: pointer; }
+.model-catalog-raw summary { color: var(--a-muted, #676761); font-size: var(--dt-note, 0.75rem); cursor: pointer; }
 .model-catalog-raw pre {
   max-height: 16rem;
   margin: 0.5rem 0 0;
@@ -162,7 +162,7 @@
   overflow: auto;
   border: 1px solid var(--a-border, #deded9);
   border-radius: 0.45rem;
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
