@@ -201,6 +201,11 @@
   border-radius: 8px;
 }
 
+/* The second sheet covers the bottom edge of the card, which shows as a gap in a one pixel border. */
+:root.is-native-desktop .workspace-shell .history-folder-card::before {
+  content: none;
+}
+
 :root.is-native-desktop .asset-upload-label {
   border-radius: 8px;
 }

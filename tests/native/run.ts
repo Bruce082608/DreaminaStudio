@@ -51,14 +51,14 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
     const { serverUrl = '', apiPrefix = '' } = (window as unknown as { __DREAMINA_DESKTOP_INFO__: Record<string, string> }).__DREAMINA_DESKTOP_INFO__;
     const endpoint = JSON.stringify([serverUrl, apiPrefix]);
     localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({ ...value, desktopEndpoint: endpoint }));
-    for (const key of ['dreamina_studio_agent_conversation', `dreamina_studio_agent_conversation:${endpoint}`]) localStorage.setItem(key, 'chat-1');
+    for (const key of ['dreamina_studio_agent_conversation', `dreamina_studio_agent_conversation:${value.user.id}`]) localStorage.setItem(key, 'chat-1');
   }, session);
   await page.goto(`${origin}/#/create`);
   await page.reload();
   await nav.getByText('雪山脚下的木屋').waitFor();
   console.log(await page.evaluate(() => `page ${window.innerWidth}x${window.innerHeight} at ${window.devicePixelRatio}, ${navigator.userAgent}`));
   await shot('02-create');
-  await shot('02-create-on-desktop', 60);
+  await shot('02-create-on-desktop', 9999);
   await step('typing', async () => {
     await page.locator('.single-composer textarea').fill('清晨的古桥，薄雾贴着水面，镜头缓慢前推，远处亮起一盏灯');
     await shot('03-typing');
@@ -69,7 +69,7 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
     await page.keyboard.press('Escape');
   });
   await step('models', async () => {
-    await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').click();
+    await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').dispatchEvent('click');
     await shot('05-model-menu');
     await page.keyboard.press('Escape');
   });
@@ -101,10 +101,21 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
     await page.getByRole('button', { name: '充值' }).first().click();
     await shot('13-credits');
   });
+  await step('admin', async () => {
+    await page.goto(`${origin}/#/admin`);
+    await shot('14-admin');
+  });
+  await step('sidebar', async () => {
+    await page.goto(`${origin}/#/create`);
+    await nav.getByText('雪山脚下的木屋').waitFor();
+    await page.getByRole('button', { name: /侧边栏|侧栏/ }).first().click();
+    await shot('15-sidebar-closed');
+    await page.getByRole('button', { name: /侧边栏|侧栏/ }).first().click();
+  });
 }
 
-powershell('-Mode', 'desktop');
 for (const theme of ['light', 'dark']) {
+  powershell('-Mode', 'desktop', '-Backdrop', String(theme === 'dark' ? 0x2b2724 : 0xd9d4ce));
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, 'desktop_config.json'), JSON.stringify({ serverUrl: 'http://127.0.0.1:8000', apiPrefix: '', darkTheme: theme === 'dark', autoCheckUpdates: false,
     windowWidth: 1640, windowHeight: 940, windowLeft: 140, windowTop: 50, hasWindowBounds: true, windowMaximized: false, closeToTray: false }));
