@@ -1,0 +1,222 @@
+/* Native modal lives in the top layer, above both workspace sidebars. */
+.image-preview-dialog {
+  width: min(72rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: calc(100svh - 2rem);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 16%);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-monitor);
+  color: var(--studio-on-media);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 35%);
+}
+
+.image-preview-dialog::backdrop {
+  background: rgb(12 12 11 / 78%);
+}
+
+.image-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 0.75rem 0.6rem 1rem;
+  border-bottom: 1px solid rgb(255 255 255 / 16%);
+}
+
+.image-preview-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-preview-header button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.image-preview-header button:hover {
+  background: rgb(255 255 255 / 14%);
+}
+
+.image-preview-header button:focus-visible {
+  outline: 2px solid var(--studio-on-media);
+  outline-offset: -2px;
+}
+
+.image-preview-stage {
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: min(48rem, calc(100dvh - 7rem));
+  padding: 1rem;
+  overflow: hidden;
+  background: var(--studio-monitor);
+  touch-action: none;
+}
+
+/* While zoomed, drags pan the image instead of scrolling or zooming the page. */
+.image-preview-stage.is-zoomed {
+  touch-action: none;
+}
+
+/* The image box is the picture itself (no letterbox), so it lines up with its
+   tile when it grows out of it. */
+.image-preview-stage img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  /* Wheel zoom around the pointer and drag-to-pan (ImagePreviewDialog). */
+  transform: translate(var(--pan-x, 0px), var(--pan-y, 0px)) scale(var(--zoom, 1));
+  transform-origin: 0 0;
+  transition: transform 140ms var(--studio-ease-out);
+  cursor: zoom-in;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.image-preview-stage.is-zoomed img {
+  cursor: grab;
+}
+
+.image-preview-stage.is-panning img {
+  cursor: grabbing;
+  transition: none;
+}
+
+:root[data-motion='reduce'] .image-preview-stage img {
+  transition: none;
+}
+
+.image-preview-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.15rem;
+  border-radius: var(--studio-radius-control);
+  background: rgb(255 255 255 / 8%);
+}
+
+.image-preview-header .image-preview-zoom button {
+  width: 2rem;
+  height: 2rem;
+}
+
+.image-preview-header .image-preview-zoom .image-preview-zoom-value {
+  width: auto;
+  min-width: 3.4rem;
+  padding: 0 0.4rem;
+  font-size: var(--studio-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.image-preview-header .image-preview-zoom button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.image-preview-header .image-preview-zoom button:disabled:hover {
+  background: transparent;
+}
+
+.image-preview-stage p {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0;
+  color: var(--studio-n300);
+  font-size: var(--studio-text-md);
+}
+
+/* Opens with a short lift and fade; where View Transitions run, the image
+   itself grows out of its tile instead (motion.css, studio-preview). */
+.image-preview-dialog[open] {
+  animation: studio-pop-in var(--studio-slow) var(--studio-ease-out) backwards;
+}
+
+.image-preview-dialog[open]::backdrop {
+  animation: studio-fade-in var(--studio-slow) var(--studio-ease-out) backwards;
+}
+
+/* Opened by growing the image out of its tile: no second entrance afterwards. */
+.image-preview-dialog.is-morphed[open],
+.image-preview-dialog.is-morphed[open]::backdrop {
+  animation: none;
+}
+
+.image-preview-dialog.is-closing {
+  pointer-events: none;
+  animation: studio-pop-out var(--studio-base) var(--studio-ease-in) both;
+}
+
+.image-preview-dialog.is-closing::backdrop {
+  animation: studio-fade-out var(--studio-base) var(--studio-ease-in) both;
+}
+
+:root[data-transition='preview'] .image-preview-dialog,
+:root[data-transition='preview'] .image-preview-dialog::backdrop {
+  animation: none;
+}
+
+:root[data-transition='preview'] .image-preview-stage img {
+  view-transition-name: studio-preview;
+}
+
+@media (max-width: 720px) {
+  .image-preview-dialog {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .image-preview-header {
+    gap: 0.45rem;
+    padding: calc(0.5rem + var(--app-safe-top)) max(0.55rem, var(--app-safe-right)) 0.5rem max(0.85rem, var(--app-safe-left));
+  }
+
+  .image-preview-header button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .image-preview-header .image-preview-zoom button {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
+  .image-preview-header .image-preview-zoom .image-preview-zoom-value {
+    min-width: 3rem;
+    padding: 0 0.25rem;
+  }
+
+  .image-preview-stage {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    padding: 0.5rem max(0.5rem, var(--app-safe-right)) calc(0.75rem + var(--app-safe-bottom)) max(0.5rem, var(--app-safe-left));
+  }
+}

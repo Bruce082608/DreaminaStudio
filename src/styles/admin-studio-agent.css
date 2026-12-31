@@ -1,0 +1,147 @@
+/* AI 导演 (DeepSeek) settings in the admin 服务配置 view; layout reuses admin-billing.css. */
+
+.studio-agent-config {
+  margin-top: 1rem;
+}
+
+.studio-agent-config .studio-agent-config-note {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  color: var(--a-muted);
+  font-size: var(--dt-note, 0.7rem);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.studio-agent-config .admin-notification-actions {
+  flex-wrap: wrap;
+}
+
+.admin-shell .studio-agent-config .secondary-link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.85rem;
+  border-color: var(--a-border-strong);
+  background: var(--a-surface);
+  color: var(--a-text-2);
+}
+
+.admin-shell .studio-agent-config .secondary-link-button:hover:not(:disabled) {
+  border-color: var(--a-border-strong);
+  background: var(--a-hover);
+  color: var(--a-text);
+}
+
+.admin-shell .studio-agent-config .secondary-link-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.studio-agent-config > form select {
+  width: 100%;
+  min-width: 0;
+  height: 2.55rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--a-border);
+  border-radius: 0.3rem;
+  outline: 0;
+  background: var(--a-surface);
+  color: var(--a-text);
+  font-size: var(--dt-note, 0.72rem);
+}
+
+.studio-agent-config > form select:focus {
+  border-color: var(--a-border-strong);
+  box-shadow: var(--a-ring);
+}
+
+/* System prompt editor: every row spans the form's full width. */
+.studio-agent-prompt > form > * {
+  grid-column: 1 / -1;
+}
+
+.studio-agent-prompt-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  color: var(--a-muted);
+  font-size: var(--dt-note, 0.66rem);
+}
+
+.studio-agent-prompt-status em {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--a-border);
+  border-radius: 999px;
+  color: var(--a-muted);
+  font-size: 0.62rem;
+  font-style: normal;
+  font-weight: 780;
+}
+
+.studio-agent-prompt-status em.enabled {
+  border-color: var(--a-good-border);
+  background: var(--a-good-bg);
+  color: var(--a-good);
+}
+
+.studio-agent-prompt-status .studio-agent-prompt-dirty {
+  color: var(--a-warn);
+  font-weight: 700;
+}
+
+.studio-agent-prompt-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 22rem;
+  max-height: 70vh;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--a-border);
+  border-radius: 0.3rem;
+  outline: 0;
+  background: var(--a-surface);
+  color: var(--a-text);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Microsoft YaHei Mono", monospace;
+  font-size: var(--dt-note, 0.74rem);
+  line-height: 1.65;
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.admin-shell .studio-agent-prompt-field textarea {
+  border-color: var(--a-border);
+  border-radius: 0.65rem;
+}
+
+.studio-agent-prompt-field textarea:focus {
+  border-color: var(--a-border-strong);
+  box-shadow: var(--a-ring);
+}
+
+.studio-agent-prompt-field > small {
+  justify-self: end;
+  color: var(--a-muted);
+  font-size: var(--dt-note, 0.66rem);
+}
+
+.studio-agent-prompt-field > small.invalid {
+  color: var(--a-bad);
+  font-weight: 700;
+}
+
+.admin-shell .studio-agent-config .secondary-link-button.is-confirming {
+  border-color: var(--a-bad-border);
+  background: var(--a-bad-bg);
+  color: var(--a-bad);
+}
+
+@media (max-width: 720px) {
+  .studio-agent-prompt-field textarea {
+    min-height: 12rem;
+    max-height: 45dvh;
+  }
+}

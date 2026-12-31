@@ -1,0 +1,596 @@
+/* Phone layout (<= 720px): bottom tabs, keyboard handling, safe areas, and 任务 progress list.
+   Desktop and tablet layouts are untouched; everything here is either
+   inside the phone media query or styles a component only phones render. */
+
+.workspace-shell {
+  --mobile-tabbar-height: 3.6rem;
+  --mobile-tabbar-space: calc(var(--mobile-tabbar-height) + var(--app-safe-bottom));
+}
+
+.mobile-tabbar {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  /* The bottom bar already provides 创作 on 个人中心 and 积分中心. */
+  :root .workspace-shell.has-mobile-tabbar .header-actions .workspace-back-button {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  /* ---------- critical stacking-context fix ---------- */
+  /* .workspace-shell > * sets z-index: 1 in workspace.css, which would trap
+     fixed phone bottom sheets (z-index: 70) beneath .mobile-tabbar (65) and
+     .app-header (40). Keep .workspace-body out of a z-index trap on phones. */
+  :root .workspace-shell > .workspace-body {
+    z-index: auto;
+  }
+
+  /* ---------- edge-to-edge top safe area ---------- */
+  :root .workspace-shell .app-header {
+    height: auto;
+    min-height: calc(var(--studio-header-height) + var(--app-safe-top));
+    padding-top: var(--app-safe-top);
+    padding-right: max(0.75rem, var(--app-safe-right));
+    padding-left: max(0.75rem, var(--app-safe-left));
+  }
+
+  /* Bleed header background full width even when .workspace-shell has landscape cutouts. */
+  :root .workspace-shell {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  :root .workspace-shell > .workspace-body {
+    padding-right: max(0.85rem, var(--app-safe-right));
+    padding-left: max(0.85rem, var(--app-safe-left));
+  }
+
+  :root .workspace-shell > .profile-page,
+  :root .workspace-shell > .credits-page {
+    width: 100%;
+    max-width: 100%;
+    padding-right: max(0.85rem, var(--app-safe-right));
+    padding-left: max(0.85rem, var(--app-safe-left));
+  }
+
+  /* ---------- virtual keyboard adaptation ---------- */
+  /* Hide the bottom tab bar while the Android/iOS soft keyboard is open so
+     inputs, AI 导演 composer, and submit buttons get full viewport height. */
+  html.is-keyboard-open .workspace-shell {
+    --mobile-tabbar-space: 0px;
+  }
+
+  html.is-keyboard-open .workspace-shell .mobile-tabbar {
+    transform: translateY(115%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* ---------- bottom tab bar ---------- */
+
+  /* :root outranks `.workspace-shell > * { position: relative }`, which the
+     production bundle orders after this file. */
+  :root .mobile-tabbar {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    /* Above drawers (60), below bottom sheets (70) and dialogs. */
+    z-index: calc(var(--studio-z-drawer) + 5);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    height: var(--mobile-tabbar-space);
+    padding: 0 var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left);
+    border-top: 1px solid var(--studio-line);
+    background: color-mix(in srgb, var(--studio-surface) 97%, transparent);
+    backdrop-filter: blur(16px) saturate(1.4);
+    transition: transform var(--studio-base) var(--studio-ease), opacity var(--studio-fast) ease;
+  }
+
+  .mobile-tabbar .mobile-tab {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.15rem;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--studio-faint);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  .mobile-tabbar .mobile-tab.active {
+    color: var(--studio-ink);
+    font-weight: 600;
+  }
+
+  /* A short line on the active tab's top edge stays centered even with asymmetric landscape insets. */
+  .mobile-tab.active::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    left: 50%;
+    width: 1.8rem;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: var(--studio-ink);
+    transform: translateX(-50%);
+    animation: studio-fade-in var(--studio-base) var(--studio-ease-out);
+  }
+
+  .mobile-tab-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    transition: scale var(--studio-instant) var(--studio-ease-out);
+  }
+
+  .mobile-tab:active .mobile-tab-icon {
+    scale: 0.88;
+  }
+
+  .mobile-tab.active .mobile-tab-icon {
+    animation: studio-pop-in var(--studio-slow) var(--studio-ease-spring);
+  }
+
+  .mobile-tab:not(.active) .mobile-tab-icon .studio-icon {
+    opacity: 0.72;
+    filter: saturate(0.72);
+    transition: opacity var(--studio-fast) ease, filter var(--studio-fast) ease;
+  }
+
+  .mobile-tab.active .mobile-tab-icon .studio-icon {
+    opacity: 1;
+    filter: saturate(1.08);
+  }
+
+  .mobile-tab:focus-visible {
+    outline: 2px solid var(--studio-brand);
+    outline-offset: -4px;
+    border-radius: var(--studio-radius-control);
+  }
+
+  .mobile-tab-badge {
+    position: absolute;
+    top: -0.35rem;
+    left: calc(100% - 0.55rem);
+    min-width: 1.05rem;
+    height: 1.05rem;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    background: var(--studio-brand);
+    box-shadow: 0 0 0 2px var(--studio-surface);
+    color: var(--studio-on-brand);
+    font-size: 0.625rem;
+    font-weight: 600;
+    line-height: 1.05rem;
+    text-align: center;
+    animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
+  }
+
+  :root .workspace-shell.has-mobile-tabbar .app-header button.workspace-brand {
+    min-height: 2.75rem;
+  }
+
+  /* ---------- room for the bar ---------- */
+
+  :root .workspace-shell.has-mobile-tabbar {
+    padding-bottom: var(--mobile-tabbar-space);
+  }
+
+  /* Avoid stacking 6rem workspace dead-space on top of the tabbar height, and fill
+     only what the header and the tab bar leave, so a short page does not scroll. */
+  :root .workspace-shell.has-mobile-tabbar .single-workspace {
+    min-height: calc(100svh - var(--studio-header-height) - var(--app-safe-top) - var(--mobile-tabbar-space) - 1px);
+    padding-bottom: 1.5rem;
+  }
+
+  /* PhoneSheetPortal: a plain box, so the fixed sheets inside stack against the whole page. */
+  :root .workspace-shell > .phone-sheet-layer {
+    position: static;
+    z-index: auto;
+  }
+
+  /* An open folder takes over the 任务 tab. */
+  .workspace-shell .single-workspace.mobile-view-tasks:has(.history-folder-view) > .mobile-tasks {
+    display: none;
+  }
+
+  /* Drawers start cleanly under the live header bottom (accounting for banners & status bar)
+     and end above the bottom tab bar so navigation stays reachable. */
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-panel,
+  :root .workspace-shell.has-mobile-tabbar .asset-library-panel {
+    top: var(--studio-header-bottom);
+    bottom: var(--mobile-tabbar-space);
+    padding-right: var(--app-safe-right);
+    padding-bottom: 0;
+    padding-left: var(--app-safe-left);
+  }
+
+  /* AI 导演 & 资产库 are full-screen mobile sheets on phones. */
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-panel,
+  :root .workspace-shell.has-mobile-tabbar .asset-library-panel {
+    width: 100%;
+    max-width: 100%;
+    border-right: 0;
+    border-left: 0;
+    box-shadow: none;
+  }
+
+  :root .workspace-shell.has-mobile-tabbar .asset-library-backdrop,
+  :root .workspace-shell.has-mobile-tabbar .studio-agent-backdrop {
+    top: var(--studio-header-bottom);
+    bottom: var(--mobile-tabbar-space);
+  }
+
+  /* The floating help button would sit on results and the submit row. */
+  :root .workspace-shell.has-mobile-tabbar .workspace-support-fab {
+    display: none;
+  }
+
+  /* The bottom bar replaces the header's AI 导演 toggle. */
+  .workspace-shell.has-mobile-tabbar .agent-header-button {
+    display: none;
+  }
+
+  /* The install banner is outside the shell, so the bar height is repeated here. */
+  body:has(.mobile-tabbar) .install-hint {
+    bottom: calc(3.6rem + var(--app-safe-bottom) + 0.6rem);
+  }
+
+  /* ---------- views ---------- */
+
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-clip-stage,
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-inspiration,
+  .workspace-shell .single-workspace.mobile-view-tasks > .inspiration-inline,
+  .workspace-shell .single-workspace.mobile-view-tasks > .single-result-panel,
+  .workspace-shell .single-workspace.mobile-view-tasks > .sample-videos,
+  .workspace-shell .single-workspace.mobile-view-create > .single-history-panel,
+  .workspace-shell .single-workspace.mobile-view-create > .project-list-state {
+    display: none;
+  }
+}
+
+/* ---------- 任务 tab ---------- */
+
+.mobile-tasks {
+  display: grid;
+  gap: 0.75rem;
+  padding-top: 1rem;
+}
+
+.mobile-tasks-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+}
+
+.mobile-tasks-heading h2 {
+  margin: 0;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-lg);
+  font-weight: 600;
+}
+
+.mobile-tasks-heading span {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-sm);
+}
+
+.mobile-task-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mobile-task-card {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  width: 100%;
+  min-height: 4.75rem;
+  padding: 0.7rem 0.6rem 0.7rem 0.7rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.mobile-task-card:active {
+  background: var(--studio-n50);
+}
+
+.mobile-task-card.is-live {
+  border-color: var(--studio-brand-line);
+}
+
+.mobile-task-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface-soft);
+  color: var(--studio-faint);
+}
+
+.mobile-task-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mobile-task-cover-spinner {
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  color: var(--studio-brand);
+}
+
+.mobile-task-body {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.mobile-task-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--studio-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.mobile-task-meta {
+  overflow: hidden;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-task-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.15rem;
+}
+
+.mobile-task-progress strong {
+  min-width: 2.4rem;
+  color: var(--studio-brand-ink);
+  font-size: var(--studio-text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.mobile-task-state {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+}
+
+.mobile-task-state > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-task-state em {
+  flex: none;
+  margin-left: auto;
+  color: var(--studio-faint);
+  font-style: normal;
+}
+
+.mobile-task-card.is-completed .mobile-task-state svg {
+  color: var(--studio-success);
+}
+
+.mobile-task-state.is-danger {
+  color: var(--studio-danger-ink);
+}
+
+.mobile-task-failure {
+  color: var(--studio-danger-ink);
+  font-size: var(--studio-text-xs);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.mobile-task-chevron {
+  color: var(--studio-n400);
+}
+
+.mobile-tasks-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 4.25rem;
+  padding: 0.6rem 0.75rem 0.6rem 1rem;
+  border: 1px dashed var(--studio-line-hover);
+  border-radius: var(--studio-radius-card);
+  color: var(--studio-faint);
+}
+
+.mobile-tasks-empty > svg {
+  flex: none;
+}
+
+.mobile-tasks-empty p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--studio-text-md);
+}
+
+.mobile-tasks .mobile-tasks-empty button {
+  flex: none;
+  min-height: 2.75rem;
+  padding: 0 1.1rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--studio-accent);
+  color: var(--studio-on-ink);
+  font-size: var(--studio-text-md);
+  font-weight: 600;
+}
+
+/* The history list sits under the task list on the 任务 tab. */
+.mobile-tasks + .single-history-panel {
+  margin-top: 1.25rem;
+}
+
+/* After a long download the share sheet needs a fresh tap. */
+.workspace-shell .single-share-ready {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.6rem 0.6rem 0.85rem;
+  border: 1px solid var(--studio-brand-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-brand-soft);
+  color: var(--studio-brand-ink);
+  font-size: var(--studio-text-sm);
+}
+
+.workspace-shell .single-share-ready button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.75rem;
+  padding: 0 1.05rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--studio-brand);
+  color: var(--studio-on-brand);
+  font-size: var(--studio-text-sm);
+  font-weight: 600;
+}
+
+/* ---------- wide screens with system bars: tablets and landscape phones ---------- */
+
+/* Everything that sits under or sticks below the header measures from its height,
+   so the inset goes into that height. Desktop browsers report no inset. */
+@media (min-width: 721px) {
+  :root .workspace-shell {
+    --studio-header-height: calc(3.75rem + var(--app-safe-top));
+  }
+
+  :root .workspace-shell .app-header {
+    padding-top: var(--app-safe-top);
+  }
+}
+
+/* A landscape phone has about 400px: a lower header, and menus as centred sheets
+   because a popover would end below the screen. */
+@media (min-width: 721px) and (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  :root .workspace-shell {
+    --studio-header-height: calc(3.25rem + var(--app-safe-top));
+  }
+
+  /* One line to type in leaves the rest of the drawer to the conversation. */
+  .workspace-shell .studio-agent-panel .agent-composer textarea {
+    height: 2.75rem !important;
+    min-height: 2.75rem;
+    max-height: 4.5rem !important;
+  }
+
+  .workspace-shell .studio-agent-panel :is(.agent-panel-header, .agent-pinned-plan) {
+    padding-block: 0.25rem;
+  }
+
+  .workspace-shell .studio-agent-panel .agent-composer {
+    margin-bottom: 0.4rem;
+  }
+
+  .asset-library-panel .asset-library-footer {
+    display: none;
+  }
+
+  .workspace-shell .workspace-brand-copy small {
+    display: none;
+  }
+
+  :root .workspace-shell .single-composer .single-dropdown-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--studio-z-menu) - 1);
+    display: block;
+    background: rgba(20, 20, 19, 0.32);
+  }
+
+  .workspace-shell .single-composer :is(.single-params-panel, .folder-picker-menu, .single-dropdown-menu) {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: var(--studio-z-menu);
+    width: min(32rem, 100%);
+    max-height: calc(100dvh - var(--app-safe-top) - 0.75rem);
+    margin-inline: auto;
+    padding-bottom: var(--app-safe-bottom);
+    overflow-y: auto;
+    border-radius: var(--studio-radius-card) var(--studio-radius-card) 0 0;
+    box-shadow: 0 -12px 40px rgba(22, 22, 20, 0.16);
+  }
+
+  :root .workspace-shell .workspace-support-fab {
+    display: none;
+  }
+}
+
+@media (max-width: 350px) {
+  .workspace-shell:not(.credits-shell, .profile-shell) .workspace-brand {
+    display: none;
+  }
+
+  .workspace-shell .header-actions {
+    flex: 1;
+    justify-content: space-between;
+  }
+}
+
+/* Small tablets: the header keeps one line; what does not fit leaves instead of wrapping. */
+@media (min-width: 721px) {
+  .workspace-shell .app-header :is(strong, small, span, button) {
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 721px) and (max-width: 880px) {
+  .workspace-shell:not(.credits-shell, .profile-shell) .workspace-brand-copy,
+  .workspace-shell .credit-header-button > span {
+    display: none;
+  }
+
+  .workspace-shell .header-actions {
+    gap: 0.4rem;
+  }
+}

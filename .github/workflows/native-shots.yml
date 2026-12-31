@@ -1,0 +1,50 @@
+name: Native window pictures
+
+# Side branch only: compiles the Windows client and photographs its window with made-up data. Nothing is released.
+on:
+  push:
+    branches: [desktop-ui-screenshots]
+
+permissions:
+  contents: write
+
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: python -m pip install pillow==12.2.0
+      - name: Compile the client
+        shell: powershell
+        run: .\scripts\release_desktop.ps1 -SkipPublicCopy
+      - name: Sample time zone and WebView2
+        shell: powershell
+        run: |
+          tzutil /s "Singapore Standard Time"
+          Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue | Select-Object pv | Format-List
+      - name: Start it and take pictures
+        shell: bash
+        run: |
+          node --import tsx tests/native/server.ts > server.log 2>&1 &
+          sleep 4
+          node --import tsx tests/native/run.ts; code=$?
+          cat server.log
+          exit $code
+      - name: Keep the pictures on this branch
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f screenshots/native
+          git commit -qm "Native window pictures of $GITHUB_SHA"
+          git push origin HEAD:desktop-ui-screenshots

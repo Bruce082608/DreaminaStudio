@@ -1,0 +1,357 @@
+.admin-users-panel {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.admin-user-table .user-row {
+  grid-template-columns: minmax(15rem, 1.4fr) 0.62fr 0.52fr 0.58fr 0.68fr 0.58fr repeat(2, minmax(8.2rem, 0.82fr)) minmax(11.5rem, 1.05fr);
+  min-width: 83rem;
+}
+
+.admin-user-table .user-avatar {
+  overflow: hidden;
+}
+
+.user-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  margin: -0.25rem -0.4rem;
+  padding: 0.25rem 0.4rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.user-sort-button svg {
+  flex: none;
+  opacity: 0.45;
+}
+
+.user-sort-button:hover,
+.user-sort-button.active {
+  color: var(--a-text, #1f271f);
+}
+
+.user-sort-button:hover svg,
+.user-sort-button.active svg {
+  opacity: 1;
+}
+
+.user-sort-button:hover {
+  background: var(--a-border, rgba(0, 0, 0, 0.06));
+}
+
+.user-sort-button:focus-visible {
+  outline: 2px solid var(--a-info, #2c5ea6);
+  outline-offset: 1px;
+}
+
+.user-sort-button .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.admin-user-table .user-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.user-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.user-action-muted {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.2rem;
+  padding: 0 0.55rem;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  border-radius: 0.62rem;
+  color: #64748b;
+  font-size: var(--dt-note, 0.74rem);
+  font-weight: 700;
+}
+
+.user-role-toggle-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.32rem;
+  min-height: 2.2rem;
+  padding: 0 0.65rem;
+  border: 1px solid #9972d1;
+  border-radius: 0.62rem;
+  background: #f5efff;
+  color: #5b21b6;
+  font: inherit;
+  font-size: var(--dt-note, 0.75rem);
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.user-role-toggle-button:hover:not(:disabled) {
+  border-color: #814cb6;
+  background: #ede1ff;
+  color: #4c1d95;
+}
+
+.user-role-toggle-button.demote {
+  border-color: #ce786f;
+  background: var(--a-bad-bg);
+  color: var(--a-bad);
+}
+
+.user-role-toggle-button.demote:hover:not(:disabled) {
+  border-color: #b04d42;
+  background: #fbe6e2;
+  color: #8f2d21;
+}
+
+.admin-shell .user-role-toggle-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.user-role-toggle-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.admin-user-message {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid;
+  border-radius: 0.7rem;
+  font-size: var(--dt-text, 0.8rem);
+  font-weight: 750;
+}
+
+.admin-user-message.error {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(127, 29, 29, 0.2);
+  color: #fecaca;
+}
+
+.admin-user-message.success {
+  border-color: rgba(74, 222, 128, 0.3);
+  background: rgba(20, 83, 45, 0.2);
+  color: #bbf7d0;
+}
+
+.user-credit-balance {
+  color: #bae6fd;
+  font-size: var(--dt-text, 0.92rem) !important;
+}
+
+.user-credit-grant-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 2.2rem;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 0.62rem;
+  background: rgba(14, 116, 144, 0.14);
+  color: #bae6fd;
+  font: inherit;
+  font-size: var(--dt-note, 0.76rem);
+  font-weight: 850;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.user-credit-grant-button:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(14, 116, 144, 0.28);
+  color: #fff;
+}
+
+.user-credit-grant-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.admin-user-grant-backdrop {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: calc(1rem + var(--app-safe-top)) max(1rem, var(--app-safe-right)) calc(1rem + var(--app-safe-bottom)) max(1rem, var(--app-safe-left));
+  background: rgba(2, 6, 12, 0.74);
+  backdrop-filter: blur(8px);
+}
+
+.admin-user-grant-dialog {
+  width: min(30rem, 100%);
+  max-height: calc(100dvh - 2rem - var(--app-safe-top) - var(--app-safe-bottom));
+  overflow-y: auto;
+  border: 1px solid rgba(125, 211, 252, 0.23);
+  border-radius: 1rem;
+  background: #0b1119;
+  box-shadow: 0 1.6rem 5rem rgba(0, 0, 0, 0.48);
+}
+
+.admin-user-grant-dialog > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 1rem 1.1rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.admin-user-grant-dialog > header > span {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 0.72rem;
+  background: rgba(56, 189, 248, 0.13);
+  color: #7dd3fc;
+}
+
+.admin-user-grant-dialog header small,
+.admin-user-grant-dialog header p {
+  margin: 0;
+  color: #8090a3;
+  font-size: var(--dt-note, 0.73rem);
+}
+
+.admin-user-grant-dialog header h2 {
+  margin: 0.15rem 0;
+  color: #f8fbff;
+  font-size: 1.05rem;
+}
+
+.admin-user-grant-dialog header button {
+  display: grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.6rem;
+  background: rgba(255, 255, 255, 0.04);
+  color: #9aa7b8;
+  cursor: pointer;
+}
+
+.admin-user-grant-balance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1rem 1.1rem 0;
+  padding: 0.8rem;
+  border: 1px solid rgba(56, 189, 248, 0.15);
+  border-radius: 0.72rem;
+  background: rgba(14, 116, 144, 0.08);
+  color: #8fa0b3;
+  font-size: var(--dt-note, 0.78rem);
+}
+
+.admin-user-grant-balance strong {
+  color: #e0f2fe;
+  font-size: 1.15rem;
+}
+
+.admin-user-grant-dialog form {
+  display: grid;
+  gap: 0.55rem;
+  padding: 1rem 1.1rem 1.1rem;
+}
+
+.admin-user-grant-dialog form label {
+  margin-top: 0.2rem;
+  color: #b9c5d3;
+  font-size: var(--dt-note, 0.76rem);
+  font-weight: 800;
+}
+
+.admin-user-grant-dialog form input {
+  width: 100%;
+  min-height: 2.65rem;
+  padding: 0 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  outline: 0;
+  border-radius: 0.68rem;
+  background: rgba(2, 6, 12, 0.62);
+  color: #f8fbff;
+  font: inherit;
+}
+
+.admin-user-grant-dialog form input:focus {
+  border-color: rgba(56, 189, 248, 0.58);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.08);
+}
+
+.admin-user-grant-dialog form > p {
+  margin: 0.25rem 0 0;
+  color: #718096;
+  font-size: var(--dt-note, 0.73rem);
+  line-height: 1.55;
+}
+
+.admin-user-grant-error {
+  color: #fca5a5;
+  font-size: var(--dt-note, 0.75rem);
+  font-weight: 750;
+}
+
+.admin-user-grant-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  margin-top: 0.55rem;
+}
+
+.admin-user-grant-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-width: 6.5rem;
+  min-height: 2.45rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0.65rem;
+  background: rgba(255, 255, 255, 0.04);
+  color: #bdc8d5;
+  font: inherit;
+  font-size: var(--dt-note, 0.78rem);
+  font-weight: 850;
+  cursor: pointer;
+}
+
+.admin-user-grant-actions button.primary {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: #0e7490;
+  color: #fff;
+}
+
+.admin-user-grant-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+@media (max-width: 560px) {
+  .admin-user-grant-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}

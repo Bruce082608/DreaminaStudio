@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 170" fill="none">
+  <defs>
+    <radialGradient id="haze" cx="78%" cy="47%" r="56%">
+      <stop stop-color="#ffdc97"/>
+      <stop offset=".24" stop-color="#ff965f" stop-opacity=".9"/>
+      <stop offset=".62" stop-color="#dd7484" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#c484a3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#734e6b" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#263e5c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ripple" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffffde"/>
+      <stop offset="1" stop-color="#ffb57b" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset=".43" stop-color="white" stop-opacity="0"/>
+      <stop offset=".74" stop-color="white"/>
+    </linearGradient>
+    <mask id="edge"><path fill="url(#fade)" d="M0 0h420v170H0z"/></mask>
+    <filter id="bloom" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="9"/></filter>
+  </defs>
+  <g mask="url(#edge)">
+    <path fill="url(#haze)" d="M0 0h420v170H0z"/>
+    <circle cx="333" cy="73" r="47" stroke="#ffe1c0" stroke-opacity=".34" stroke-width=".65"/>
+    <circle cx="333" cy="73" r="20" fill="#ffdf93" filter="url(#bloom)"/>
+    <circle cx="333" cy="73" r="17" fill="#fff5d9"/>
+    <path d="M149 100V70l30-10 21 8 16-1 22 9 20-2 19 8 12 1 21 9 16 4 29-2 24-11 11-2 30-17v36Z" fill="#a76070" opacity=".48"/>
+    <path d="M149 99V55l37 11 12 7 11-2 21 3 15 9 17-1 19 8 20 4 19 4h34l23-7 15-9 9 1 19-7v23Z" fill="#563e5a" opacity=".63"/>
+    <path d="M117 99V62l53 10 32 9 14-3 24 10 27 4 25 7Zm245 0 23-5 14-6 21-3v14Z" fill="#2b354e" opacity=".9"/>
+    <path d="M100 99h320v71H100z" fill="url(#sea)"/>
+    <path stroke="#ffdcaf" stroke-opacity=".5" d="M267 99h153"/>
+    <path stroke="url(#ripple)" stroke-linecap="round" stroke-width="1.6" d="M312 100h39M321 103h24M305 106h35M322 109h30M318 112h21M330 115h29M310 118h32M326 121h22M315 124h20M330 127h23M318 130h22M324 134h36M305 138h27M319 142h29M327 146h17M312 151h19M329 155h20"/>
+    <path stroke="#ffddae" stroke-linecap="round" stroke-width=".8" opacity=".52" d="M263 102h31m-4 4h22m-8 6h11m-27 4h14m68-13h24m-36 7h18m-31 4h15m-53 8h9m39 2h18m-83 6h8m58 1h29m-84 11h11m36-3h8"/>
+    <path d="M249 49q6-2 10 2 2-6 9-7-7 3-8 10-5-5-11-5Zm22 10q4-1 7 2 1-4 6-5-4 2-6 7-3-3-7-4Zm9-25q3-1 5 1 2-3 5-3-3 1-5 5-2-2-5-3Z" fill="#392d43"/>
+  </g>
+</svg>

@@ -1,0 +1,1620 @@
+/* Shared application design system. */
+:root:has(dialog.studio-modal-layer[open]) { overflow: hidden; }
+dialog.studio-modal-layer {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.studio-modal-layer::backdrop { background: transparent; }
+
+.auth-shell,
+.workspace-shell,
+.admin-shell {
+  --app-ink: #0a0c0a;
+  --app-panel: #131613;
+  --app-panel-soft: #1a1e1a;
+  --app-paper: #ecebe3;
+  --app-paper-strong: #fafaf6;
+  --app-line: #c9c9c0;
+  --app-line-dark: #303530;
+  --app-muted: #696e67;
+  --app-muted-dark: #929990;
+  --app-acid: #c7f36a;
+  --app-cyan: #55d3d7;
+  --app-warm: #ffb45c;
+  min-width: 320px;
+  font-family: Inter, "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+}
+
+.auth-shell *,
+.workspace-shell *,
+.admin-shell * {
+  letter-spacing: 0;
+}
+
+.auth-shell button:focus-visible,
+.auth-shell input:focus-visible,
+.workspace-shell button:focus-visible,
+.workspace-shell input:focus-visible,
+.workspace-shell textarea:focus-visible,
+.admin-shell button:focus-visible,
+.admin-shell input:focus-visible,
+.admin-shell select:focus-visible {
+  outline: 2px solid var(--app-acid);
+  outline-offset: 2px;
+}
+
+.auth-shell .brand-logo-image,
+.workspace-shell .brand-logo-image,
+.admin-shell .brand-logo-image {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 0.4rem;
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .primary-button,
+:is(.auth-shell, .workspace-shell, .admin-shell) .submit-button {
+  min-height: 3rem;
+  border: 1px solid var(--app-acid);
+  border-radius: 0.35rem;
+  background: var(--app-acid);
+  color: var(--app-ink);
+  box-shadow: none;
+  font-weight: 850;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease;
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .primary-button:hover,
+:is(.auth-shell, .workspace-shell, .admin-shell) .submit-button:hover:not(:disabled) {
+  border-color: #ddff94;
+  background: #ddff94;
+  box-shadow: none;
+  transform: translateY(-1px);
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .ghost-button,
+:is(.auth-shell, .workspace-shell, .admin-shell) .icon-text-button,
+:is(.auth-shell, .workspace-shell, .admin-shell) .icon-button,
+:is(.auth-shell, .workspace-shell, .admin-shell) .secondary-link-button {
+  min-height: 2.55rem;
+  border: 1px solid var(--app-line-dark);
+  border-radius: 0.35rem;
+  background: transparent;
+  color: #e7ebe5;
+  box-shadow: none;
+  font-weight: 760;
+  transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .ghost-button:hover,
+:is(.auth-shell, .workspace-shell, .admin-shell) .icon-text-button:hover,
+:is(.auth-shell, .workspace-shell, .admin-shell) .icon-button:hover,
+:is(.auth-shell, .workspace-shell, .admin-shell) .secondary-link-button:hover {
+  border-color: var(--app-acid);
+  background: rgba(199, 243, 106, 0.08);
+  color: var(--app-acid);
+  transform: none;
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .ghost-button:disabled,
+.auth-shell .auth-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+:is(.auth-shell, .workspace-shell, .admin-shell) .api-error,
+:is(.auth-shell, .workspace-shell, .admin-shell) .api-success {
+  border-radius: 0.3rem;
+}
+
+/* Authentication */
+.auth-shell {
+  position: relative;
+  min-height: 100svh;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--app-ink);
+  color: #ffffff;
+}
+
+.auth-shell .flow-field {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background: url('../assets/home-hero.webp') center 48% / cover no-repeat;
+  opacity: 1;
+}
+
+.auth-shell .flow-field::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background:
+    linear-gradient(90deg, rgba(5, 8, 6, 0.94) 0%, rgba(5, 8, 6, 0.76) 42%, rgba(5, 8, 6, 0.38) 72%),
+    linear-gradient(180deg, rgba(5, 8, 6, 0.72), transparent 30%, rgba(5, 8, 6, 0.82));
+}
+
+.auth-shell .flow-line,
+.auth-shell .scan-grid {
+  display: none;
+}
+
+.auth-shell .intro-nav {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 4;
+  width: min(100% - 3rem, 86rem);
+  min-height: 5rem;
+  margin: 0 auto;
+  padding: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.auth-shell .brand-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+}
+
+.auth-shell .auth-nav .ghost-button {
+  padding: 0 1rem;
+  border-color: rgba(255, 255, 255, 0.32);
+  background: rgba(5, 8, 6, 0.34);
+  backdrop-filter: blur(10px);
+}
+
+.auth-shell .auth-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(22rem, 0.7fr);
+  align-items: center;
+  gap: 5rem;
+  width: min(100% - 3rem, 86rem);
+  min-height: 100svh;
+  margin: 0 auto;
+  padding: 7.5rem 0 3rem;
+}
+
+.auth-shell .auth-copy {
+  max-width: 43rem;
+}
+
+.auth-shell .eyebrow {
+  min-height: 2rem;
+  margin-bottom: 1.25rem;
+  border-color: rgba(199, 243, 106, 0.55);
+  background: rgba(8, 12, 8, 0.5);
+  color: var(--app-acid);
+  backdrop-filter: blur(10px);
+}
+
+.auth-shell .auth-copy h1 {
+  max-width: 42rem;
+  margin: 0;
+  color: #ffffff;
+  font-size: 4.3rem;
+  font-weight: 750;
+  line-height: 1.02;
+  text-wrap: balance;
+}
+
+.auth-shell .auth-copy > p {
+  max-width: 37rem;
+  margin: 1.4rem 0 0;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.96rem;
+  line-height: 1.85;
+}
+
+.auth-shell .auth-proof-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin-top: 2.2rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.24);
+}
+
+.auth-shell .auth-proof-grid > div {
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 0.8rem;
+  min-height: 7rem;
+  padding: 1rem 1rem 1rem 0;
+  border: 0;
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.auth-shell .auth-proof-grid > div:not(:first-child) {
+  padding-left: 1rem;
+}
+
+.auth-shell .auth-proof-grid > div:last-child {
+  border-right: 0;
+}
+
+.auth-shell .auth-proof-grid svg {
+  color: var(--app-acid);
+}
+
+.auth-shell .auth-proof-grid span {
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.auth-shell .auth-card {
+  position: relative;
+  width: min(100%, 28rem);
+  justify-self: end;
+  padding: 1.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  border-radius: 0.5rem;
+  background: rgba(244, 243, 235, 0.97);
+  color: var(--app-ink);
+  box-shadow: 0 2.2rem 6rem rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(18px);
+}
+
+.auth-shell .auth-card::before {
+  display: none;
+}
+
+.auth-shell .auth-card-head {
+  gap: 0.8rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: 1.2rem;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.auth-shell .auth-card-head > span {
+  width: 2.7rem;
+  height: 2.7rem;
+  border: 1px solid #2e332e;
+  border-radius: 50%;
+  background: var(--app-ink);
+  color: var(--app-acid);
+}
+
+.auth-shell .auth-card-head h2 {
+  color: var(--app-ink);
+  font-size: 1.35rem;
+}
+
+.auth-shell .auth-card-head p {
+  color: var(--app-muted);
+  font-size: 0.76rem;
+}
+
+.auth-shell .auth-field {
+  gap: 0.45rem;
+  margin-top: 1rem;
+}
+
+.auth-shell .auth-field > span {
+  color: #3d423c;
+  font-size: 0.74rem;
+}
+
+.auth-shell .auth-field > div {
+  min-height: 3.05rem;
+  border: 1px solid #bfc1b8;
+  border-radius: 0.35rem;
+  background: #ffffff;
+  color: #747a72;
+}
+
+.auth-shell .auth-field > div:focus-within {
+  border-color: #758f3d;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(199, 243, 106, 0.3);
+}
+
+.auth-shell .auth-field input {
+  color: var(--app-ink);
+}
+
+.auth-shell .auth-field input::placeholder {
+  color: #9a9e97;
+}
+
+.auth-shell .auth-verification-row {
+  padding-right: 0.35rem;
+}
+
+.auth-shell .auth-verification-hint {
+  margin: 0.42rem 0 0;
+  color: #747a72;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.auth-shell .verification-code-button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 6.6rem;
+  min-height: 2.35rem;
+  padding: 0 0.85rem;
+  border: 1px solid #2e332e;
+  border-radius: 0.32rem;
+  background: var(--app-ink);
+  color: var(--app-acid);
+  font-size: 0.74rem;
+  font-weight: 850;
+  white-space: nowrap;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+
+.auth-shell .verification-code-button:hover:not(:disabled) {
+  border-color: #758f3d;
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.auth-shell .verification-code-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.auth-shell .auth-card .submit-button {
+  margin-top: 1.3rem;
+  border-color: var(--app-ink);
+  background: var(--app-ink);
+  color: #ffffff;
+}
+
+.auth-shell .auth-card .submit-button:hover:not(:disabled) {
+  border-color: var(--app-acid);
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.auth-shell .auth-switch {
+  color: #3b4930;
+  font-size: 0.8rem;
+}
+
+.auth-shell .api-error {
+  border-color: #e5a49d;
+  background: #fff0ed;
+  color: #8a2b24;
+}
+
+.auth-shell .api-success {
+  border-color: #a8c76c;
+  background: #f0f8df;
+  color: #3c5621;
+}
+
+/* Creation workspace */
+.workspace-shell {
+  min-height: 100svh;
+  padding-bottom: 1.25rem;
+  background: var(--app-paper);
+  color: var(--app-ink);
+}
+
+.workspace-shell::before {
+  display: none;
+}
+
+.workspace-shell .app-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-height: 4.25rem;
+  padding: 0 max(1rem, calc((100% - 96rem) / 2));
+  border-bottom: 1px solid var(--app-line-dark);
+  background: rgba(10, 12, 10, 0.97);
+  backdrop-filter: blur(16px);
+}
+
+.workspace-shell .app-header .brand-mark {
+  color: #ffffff;
+  font-size: 0.92rem;
+}
+
+.workspace-shell .header-actions {
+  gap: 0.42rem;
+}
+
+.workspace-shell .app-header .icon-text-button,
+.workspace-shell .app-header .icon-button {
+  border-color: #323732;
+  background: #131613;
+}
+
+.workspace-shell .project-list {
+  gap: 0;
+  border-top: 1px solid #303530;
+}
+
+.workspace-shell .video-preview {
+  min-height: 17rem;
+  border-color: #343934;
+  border-radius: 0.3rem;
+  background: #050705;
+}
+
+.workspace-shell .preview-caption span {
+  color: #9aa198;
+}
+
+.workspace-shell .progress-track {
+  height: 0.35rem;
+  border-radius: 0;
+  background: #303530;
+}
+
+.workspace-shell .progress-track span {
+  border-radius: 0;
+  background: var(--app-acid);
+}
+
+.workspace-shell .status-pill.locked {
+  border-color: rgba(255, 180, 92, 0.45);
+  background: rgba(255, 180, 92, 0.12);
+  color: var(--app-warm);
+}
+
+/* Administration */
+.admin-shell {
+  min-height: 100svh;
+  background: var(--app-paper);
+  color: var(--app-ink);
+}
+
+.admin-shell::before {
+  display: none;
+}
+
+.admin-dashboard-shell {
+  --admin-sidebar-width: 16rem;
+  display: block;
+  background: var(--app-paper);
+}
+
+.admin-shell .admin-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: var(--admin-sidebar-width);
+  height: 100svh;
+  padding: 1rem;
+  border-right: 1px solid #292e29;
+  background: #0d100e;
+  color: #ffffff;
+}
+
+.admin-shell .admin-sidebar .brand-button {
+  min-height: 3.2rem;
+  justify-content: flex-start;
+  padding: 0 0.35rem 1rem;
+  border-bottom: 1px solid #303530;
+  color: #ffffff;
+}
+
+.admin-shell .admin-menu {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 1.2rem;
+}
+
+.admin-shell .admin-menu button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+  min-height: 3.7rem;
+  padding: 0.65rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: #a2aaa1;
+  text-align: left;
+}
+
+.admin-shell .admin-menu button > svg {
+  margin-top: 0.12rem;
+}
+
+.admin-shell .admin-menu button > span,
+.admin-shell .admin-menu button strong,
+.admin-shell .admin-menu button small {
+  display: block;
+  min-width: 0;
+}
+
+.admin-shell .admin-menu button strong {
+  color: inherit;
+  font-size: 0.8rem;
+}
+
+.admin-shell .admin-menu button small {
+  margin-top: 0.18rem;
+  overflow: hidden;
+  color: #666e66;
+  font-size: 0.63rem;
+  font-weight: 650;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-shell .admin-menu button:hover {
+  border-color: #313731;
+  background: #171a17;
+  color: #ffffff;
+}
+
+.admin-shell .admin-menu button.active {
+  border-color: var(--app-acid);
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.admin-shell .admin-menu button.active small {
+  color: #4f612e;
+}
+
+.admin-shell .admin-sidebar .header-actions {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: auto;
+}
+
+.admin-shell .admin-sidebar .icon-text-button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: #303530;
+  background: #151815;
+}
+
+.admin-shell .admin-sidebar .icon-text-button.danger:hover {
+  border-color: #ce776e;
+  background: rgba(206, 119, 110, 0.08);
+  color: #ffaaa2;
+}
+
+.admin-shell .admin-main {
+  min-height: 100svh;
+  margin-left: var(--admin-sidebar-width);
+  background: var(--app-paper);
+}
+
+.admin-shell .admin-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-height: 4.25rem;
+  padding: 0 1.25rem;
+  border-bottom: 1px solid var(--app-line);
+  background: rgba(244, 243, 235, 0.96);
+  color: var(--app-ink);
+  backdrop-filter: blur(16px);
+}
+
+.admin-shell .admin-topbar .ghost-button {
+  border-color: #bfc1b8;
+  background: #fafaf6;
+  color: #30352f;
+}
+
+.admin-shell .admin-topbar .ghost-button:hover {
+  border-color: #78913f;
+  background: #eaf5d2;
+  color: #465b20;
+}
+
+.admin-shell .admin-content {
+  display: grid;
+  gap: 1rem;
+  max-width: 100rem;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+.admin-shell .admin-hero,
+.admin-shell .admin-insight-grid,
+.admin-shell .admin-stat-grid,
+.admin-shell .admin-panel {
+  width: 100%;
+  margin: 0;
+}
+
+.admin-shell .admin-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 2rem;
+  min-height: 17rem;
+  padding: 2rem 0 1.5rem;
+  border-bottom: 1px solid #aeb1a7;
+  background: transparent;
+}
+
+.admin-shell .admin-hero .eyebrow {
+  border-color: #769039;
+  background: transparent;
+  color: #516a24;
+}
+
+.admin-shell .admin-hero h1 {
+  max-width: 46rem;
+  margin: 1rem 0 0;
+  color: var(--app-ink);
+  font-size: 3rem;
+  font-weight: 740;
+  line-height: 1.08;
+}
+
+.admin-shell .admin-hero p {
+  max-width: 47rem;
+  margin-top: 1rem;
+  color: var(--app-muted);
+  font-size: 0.88rem;
+  line-height: 1.75;
+}
+
+.admin-shell .admin-hero-actions {
+  margin-top: 1.35rem;
+}
+
+.admin-shell .admin-hero .secondary-link-button {
+  border-color: #b7b9b0;
+  background: #fafaf6;
+  color: #313631;
+}
+
+.admin-shell .admin-user-chip {
+  min-width: 14rem;
+  padding: 0.8rem;
+  border: 1px solid #282d28;
+  border-radius: 0.4rem;
+  background: #111411;
+  color: #ffffff;
+}
+
+.admin-shell .admin-user-chip > span {
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.admin-shell .admin-user-chip strong {
+  color: #ffffff;
+}
+
+.admin-shell .admin-user-chip small {
+  color: #8f978e;
+}
+
+.admin-shell .admin-insight-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.admin-shell .admin-insight-card,
+.admin-shell .admin-stat-card {
+  border: 1px solid var(--app-line);
+  border-radius: 0.35rem;
+  background: var(--app-paper-strong);
+  box-shadow: none;
+}
+
+.admin-shell .admin-insight-card {
+  min-height: 9.5rem;
+  padding: 1rem;
+}
+
+.admin-shell .admin-insight-card:first-child {
+  border-top: 3px solid var(--app-warm);
+}
+
+.admin-shell .admin-insight-card:nth-child(2) {
+  border-top: 3px solid var(--app-acid);
+}
+
+.admin-shell .admin-insight-card span {
+  color: #555b54;
+}
+
+.admin-shell .admin-insight-card svg {
+  color: #61782f;
+}
+
+.admin-shell .admin-insight-card strong {
+  color: var(--app-ink);
+  font-size: 1.65rem;
+}
+
+.admin-shell .admin-insight-card p {
+  color: var(--app-muted);
+}
+
+.admin-shell .admin-stat-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.admin-shell .admin-stat-card {
+  min-height: 7rem;
+  padding: 0.85rem;
+}
+
+.admin-shell .admin-stat-card svg {
+  color: #61782f;
+}
+
+.admin-shell .admin-stat-card strong {
+  color: var(--app-ink);
+  font-size: 1.35rem;
+}
+
+.admin-shell .admin-stat-card span {
+  color: var(--app-muted);
+}
+
+.admin-shell .admin-panel {
+  position: relative;
+  padding: 1rem;
+  overflow: hidden;
+  border: 1px solid var(--app-line);
+  border-radius: 0.45rem;
+  background: var(--app-paper-strong);
+  color: var(--app-ink);
+  box-shadow: none;
+}
+
+.admin-shell .admin-panel::before {
+  display: none;
+}
+
+.admin-shell .admin-panel .section-heading {
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--app-line);
+}
+
+.admin-shell .admin-panel .section-heading span,
+.admin-shell .agent-run-list-head strong,
+.admin-shell .jimeng-doc-card span,
+.admin-shell .admin-system-card strong {
+  color: var(--app-ink);
+}
+
+.admin-shell .admin-panel .section-heading span svg,
+.admin-shell .jimeng-doc-card svg,
+.admin-shell .admin-system-card svg {
+  color: #61782f;
+}
+
+.admin-shell .admin-panel .section-heading small,
+.admin-shell .agent-run-list-head small {
+  color: var(--app-muted);
+}
+
+.admin-shell .agent-config-form,
+.admin-shell .agent-status-panel,
+.admin-shell .agent-status-card,
+.admin-shell .agent-run-list,
+.admin-shell .jimeng-account-tile,
+.admin-shell .jimeng-task-section,
+.admin-shell .jimeng-doc-card,
+.admin-shell .jimeng-model-reference,
+.admin-shell .admin-system-card {
+  border-color: var(--app-line);
+  border-radius: 0.35rem;
+  background: #f1f0e9;
+  box-shadow: none;
+}
+
+.admin-shell .auth-field > span {
+  color: #4f554e;
+}
+
+.admin-shell .auth-field > div {
+  min-height: 2.8rem;
+  border-color: #bfc1b8;
+  border-radius: 0.3rem;
+  background: #ffffff;
+  color: #747a72;
+}
+
+.admin-shell .auth-field > div:focus-within {
+  border-color: #78913f;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(199, 243, 106, 0.25);
+}
+
+.admin-shell .auth-field input,
+.admin-shell .auth-field select {
+  color: var(--app-ink);
+}
+
+.admin-shell .agent-status-card span,
+.admin-shell .jimeng-account-tile span,
+.admin-shell .admin-system-card span {
+  color: #555b54;
+}
+
+.admin-shell .agent-status-card strong,
+.admin-shell .jimeng-account-tile strong {
+  color: var(--app-ink);
+}
+
+.admin-shell .agent-status-card small,
+.admin-shell .jimeng-account-tile small,
+.admin-shell .admin-system-card p,
+.admin-shell .jimeng-doc-card ul {
+  color: var(--app-muted);
+}
+
+.admin-shell .jimeng-cmd-card {
+  border-color: var(--app-line);
+  border-radius: 0.35rem;
+  background: #f1f0e9;
+  box-shadow: none;
+}
+
+.admin-shell .jimeng-cmd-name svg {
+  color: #61782f;
+}
+
+.admin-shell .jimeng-cmd-name code {
+  border-color: #88a84a;
+  background: #eaf5d3;
+  color: #22290f;
+}
+
+.admin-shell .jimeng-cmd-summary {
+  color: #2f342d;
+}
+
+.admin-shell .jimeng-cmd-block > strong {
+  color: #565b53;
+}
+
+.admin-shell .jimeng-cmd-block ul {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-flag-row {
+  border: 1px solid #e3e3d8;
+  background: #ffffff;
+}
+
+.admin-shell .jimeng-flag-row code {
+  color: #3d5a17;
+}
+
+.admin-shell .jimeng-flag-row span {
+  color: #3f443c;
+}
+
+.admin-shell .jimeng-cmd-examples {
+  border-color: #171a17;
+  background: #171a17;
+  color: #d5e4b8;
+}
+
+.admin-shell .jimeng-account-tile.primary {
+  border-color: #88a84a;
+  background: #eaf5d3;
+}
+
+.admin-shell .jimeng-account-tile svg {
+  color: #61782f;
+}
+
+.admin-shell .agent-run-item {
+  border-bottom: 1px solid var(--app-line);
+}
+
+.admin-shell .agent-run-item strong,
+.admin-shell .jimeng-task-row strong {
+  color: var(--app-ink);
+}
+
+.admin-shell .agent-run-item small,
+.admin-shell .jimeng-task-row small {
+  color: var(--app-muted);
+}
+
+.admin-shell .jimeng-task-table,
+.admin-shell .jimeng-model-table,
+.admin-shell .user-table {
+  overflow-x: auto;
+  border: 1px solid var(--app-line);
+  border-radius: 0.3rem;
+  background: #ffffff;
+}
+
+.admin-shell .jimeng-task-row,
+.admin-shell .user-row {
+  border-color: #d4d5ce;
+  color: #353a34;
+}
+
+.admin-shell .jimeng-task-head,
+.admin-shell .jimeng-model-head,
+.admin-shell .user-row-head {
+  background: #171a17;
+  color: #dce1d9;
+}
+
+.admin-shell .user-row-head span {
+  color: #dce1d9;
+}
+
+.admin-shell .user-row strong,
+.admin-shell .user-row em {
+  color: var(--app-ink);
+}
+
+.admin-shell .user-row small {
+  color: var(--app-muted);
+}
+
+.admin-shell .user-avatar {
+  background: var(--app-acid);
+  color: var(--app-ink);
+}
+
+.admin-shell .role-badge,
+.admin-shell .status-badge,
+.admin-shell .status-pill {
+  border-radius: 999px;
+}
+
+.admin-shell .admin-system-actions .secondary-link-button {
+  border-color: #b9bbb2;
+  background: #ffffff;
+  color: #30352f;
+}
+
+.admin-shell .empty-admin-state {
+  border: 1px solid var(--app-line);
+  border-radius: 0.45rem;
+  background: var(--app-paper-strong);
+  color: var(--app-ink);
+}
+
+.admin-shell .empty-admin-state p {
+  color: var(--app-muted);
+}
+
+/* Task management is rendered on the administration paper theme. Keep every
+   informational color readable against that light surface. */
+.admin-shell .submission-control-card {
+  border-color: #9fc794;
+  background: #e8f4e5;
+}
+
+.admin-shell .submission-control-card.paused {
+  border-color: #d7a65e;
+  background: #fff0d8;
+}
+
+.admin-shell .submission-control-icon {
+  background: #cfeaca;
+  color: #285a2b;
+}
+
+.admin-shell .submission-control-card.paused .submission-control-icon {
+  background: #f4d9a9;
+  color: #754b08;
+}
+
+.admin-shell .submission-control-copy small {
+  color: #476044;
+}
+
+.admin-shell .submission-control-copy strong {
+  color: #17361d;
+}
+
+.admin-shell .submission-control-copy p {
+  color: #465448;
+}
+
+.admin-shell .submission-pause-button {
+  border-color: #8e2e27;
+  background: #9f352d;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.admin-shell .submission-pause-button:hover:not(:disabled) {
+  border-color: #6f1f19;
+  background: #7d2822;
+}
+
+.admin-shell .admin-site-control-card {
+  border-color: #9fc794;
+  background: #e8f4e5;
+}
+
+.admin-shell .admin-site-control-card.paused {
+  border-color: #d7a65e;
+  background: #fff0d8;
+}
+
+.admin-shell .admin-site-control-icon {
+  background: #cfeaca;
+  color: #285a2b;
+}
+
+.admin-shell .admin-site-control-card.paused .admin-site-control-icon {
+  background: #f4d9a9;
+  color: #754b08;
+}
+
+.admin-shell .admin-site-control-card small {
+  color: #476044;
+}
+
+.admin-shell .admin-site-control-card strong {
+  color: #17361d;
+}
+
+.admin-shell .admin-site-control-card p {
+  color: #465448;
+}
+
+.admin-shell .admin-task-heading span {
+  color: var(--app-ink);
+}
+
+.admin-shell .admin-task-heading span svg {
+  color: #446f29;
+}
+
+.admin-shell .admin-task-heading small {
+  color: #555e56;
+}
+
+.admin-shell .admin-task-heading > strong {
+  color: #245d63;
+}
+
+.admin-shell .admin-task-filters label > span {
+  color: #3e473f;
+}
+
+.admin-shell .admin-task-filters input,
+.admin-shell .admin-task-filters select {
+  border-color: #aeb3aa;
+  background: #ffffff;
+  color: #151915;
+}
+
+.admin-shell .admin-task-filters input::placeholder {
+  color: #727970;
+  opacity: 1;
+}
+
+.admin-shell .admin-task-filters input:focus,
+.admin-shell .admin-task-filters select:focus {
+  border-color: #627b31;
+  box-shadow: 0 0 0 3px rgba(121, 153, 55, 0.18);
+}
+
+.admin-shell .admin-task-card {
+  border-color: #c5c9c0;
+  background: #ffffff;
+  box-shadow: 0 1px 0 rgba(10, 12, 10, 0.04);
+}
+
+.admin-shell .admin-task-card-head {
+  background: #fbfbf7;
+}
+
+.admin-shell .admin-task-user > span {
+  background: #d8eef0;
+  color: #155e64;
+}
+
+.admin-shell .admin-task-user strong {
+  color: #111511;
+}
+
+.admin-shell .admin-task-user small {
+  color: #4f594f;
+}
+
+.admin-shell .admin-task-submit-time small {
+  color: #596159;
+}
+
+.admin-shell .admin-task-submit-time strong {
+  color: #202620;
+}
+
+.admin-shell .admin-task-meta span {
+  border: 1px solid #d1d5cd;
+  background: #edf0e9;
+  color: #3d473e;
+}
+
+.admin-shell .admin-task-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.55rem;
+  margin: 0 0.85rem 0.8rem;
+}
+
+.admin-shell .admin-task-queue-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  min-width: 0;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid #c8cec3;
+  border-left: 3px solid #6f7c69;
+  border-radius: 0.35rem;
+  background: #f5f6f0;
+}
+
+.admin-shell .admin-task-queue-item.official {
+  border-left-color: #27848b;
+  background: #eef7f7;
+}
+
+.admin-shell .admin-task-queue-item.upstream {
+  border-left-color: #ad7a20;
+  background: #fbf5e8;
+}
+
+.admin-shell .admin-task-queue-item > span,
+.admin-shell .admin-task-queue-item > small {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.admin-shell .admin-task-queue-item > span {
+  color: #465047;
+  font-size: 0.69rem;
+  font-weight: 800;
+}
+
+.admin-shell .admin-task-queue-item > span svg {
+  flex: 0 0 auto;
+  color: #5d7150;
+}
+
+.admin-shell .admin-task-queue-item > strong {
+  color: #111711;
+  font-size: 0.92rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.admin-shell .admin-task-queue-item > small {
+  grid-column: 1 / -1;
+  color: #60685f;
+  font-size: 0.66rem;
+}
+
+.admin-shell .admin-task-queue-item > small svg {
+  flex: 0 0 auto;
+  color: #8c691f;
+}
+
+.admin-shell .admin-task-idea {
+  border-left-color: #258e96;
+  background: #eaf5f5;
+}
+
+.admin-shell .admin-task-idea small {
+  color: #176d74;
+}
+
+.admin-shell .admin-task-idea p,
+.admin-shell .admin-task-details p {
+  color: #29322d;
+}
+
+.admin-shell .admin-task-details {
+  border-top-color: #d3d6ce;
+  background: #fbfbf7;
+}
+
+.admin-shell .admin-task-details summary {
+  color: #176970;
+}
+
+.admin-shell .admin-task-details summary:hover {
+  color: #0d4d52;
+  background: #edf6f3;
+}
+
+.admin-shell .admin-task-detail-grid > div,
+.admin-shell .admin-task-scenes {
+  border-color: #cfd3ca;
+  background: #f3f4ed;
+}
+
+.admin-shell .admin-task-detail-grid strong,
+.admin-shell .admin-task-scenes > strong {
+  color: #141914;
+}
+
+.admin-shell .admin-task-detail-grid ul {
+  color: #3f4941;
+}
+
+.admin-shell .admin-task-scenes > div {
+  border-top-color: #d2d6cd;
+}
+
+.admin-shell .admin-task-scenes span {
+  color: #185e64;
+}
+
+.admin-shell .admin-task-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #8e271f !important;
+}
+
+.admin-shell .admin-task-empty {
+  border-color: #aeb4aa;
+  background: #f7f7f1;
+  color: #4d564e;
+}
+
+.admin-shell .admin-task-card .status-pill {
+  border: 1px solid transparent;
+}
+
+.admin-shell .admin-task-card .status-pill.done {
+  border-color: #9ac9a7;
+  background: #dcefe1;
+  color: #185f31;
+}
+
+.admin-shell .admin-task-card .status-pill.active {
+  border-color: #9fc8d6;
+  background: #deeff4;
+  color: #155a70;
+}
+
+.admin-shell .admin-task-card .status-pill.queued,
+.admin-shell .admin-task-card .status-pill.locked {
+  border-color: #b9beb5;
+  background: #e8eae4;
+  color: #3d463e;
+}
+
+.admin-shell .admin-task-card .status-pill.failed {
+  border-color: #e0aaa5;
+  background: #f8e1df;
+  color: #8b2c24;
+}
+
+@media (max-width: 1360px) and (min-width: 1101px) {
+  .workspace-shell .workspace-grid {
+    grid-template-columns: 11.5rem minmax(30rem, 1fr) minmax(19rem, 0.62fr);
+  }
+
+  .workspace-shell .history-rail {
+    display: flex;
+  }
+}
+
+@media (max-width: 1180px) {
+  .admin-shell .admin-insight-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-shell .admin-stat-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1100px) {
+  .workspace-shell .workspace-grid {
+    grid-template-columns: minmax(0, 1.2fr) minmax(19rem, 0.8fr);
+  }
+
+  .workspace-shell .history-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .auth-shell {
+    overflow-y: auto;
+  }
+
+  .auth-shell .auth-layout {
+    grid-template-columns: 1fr;
+    gap: 2.5rem;
+    min-height: auto;
+    padding-top: 8rem;
+  }
+
+  .auth-shell .auth-copy,
+  .auth-shell .auth-card {
+    max-width: 42rem;
+    width: 100%;
+    justify-self: start;
+  }
+
+  .auth-shell .auth-card {
+    margin-bottom: 3rem;
+  }
+
+  .workspace-shell .workspace-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-shell .director-panel {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .admin-dashboard-shell {
+    --admin-sidebar-width: 0rem;
+  }
+
+  .admin-shell .admin-sidebar {
+    position: sticky;
+    top: 0;
+    width: 100%;
+    height: auto;
+    padding: 0.7rem;
+    border-right: 0;
+    border-bottom: 1px solid #303530;
+  }
+
+  .admin-shell .admin-sidebar .brand-button {
+    min-height: 2.7rem;
+    padding-bottom: 0.6rem;
+  }
+
+  .admin-shell .admin-menu {
+    display: flex;
+    gap: 0.4rem;
+    margin-top: 0.65rem;
+    overflow-x: auto;
+  }
+
+  .admin-shell .admin-menu button {
+    width: auto;
+    flex: 0 0 auto;
+    min-width: 7.5rem;
+    min-height: 2.8rem;
+    align-items: center;
+    padding: 0.55rem 0.7rem;
+  }
+
+  .admin-shell .admin-menu button small {
+    display: none;
+  }
+
+  .admin-shell .admin-sidebar .header-actions {
+    display: none;
+  }
+
+  .admin-shell .admin-main {
+    margin-left: 0;
+  }
+
+  .admin-shell .admin-topbar {
+    top: 7.75rem;
+  }
+
+  .admin-shell .admin-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-shell .admin-user-chip {
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .auth-shell .intro-nav {
+    width: calc(100% - 1.5rem);
+    min-height: 4.4rem;
+  }
+
+  .auth-shell .brand-mark {
+    flex: 0 1 auto;
+  }
+
+  .auth-shell .auth-nav .ghost-button {
+    min-height: 2.4rem;
+    padding: 0 0.7rem;
+    font-size: 0.72rem;
+  }
+
+  .auth-shell .auth-layout {
+    width: calc(100% - 1.5rem);
+    gap: 1.8rem;
+    padding-top: 6.5rem;
+  }
+
+  .auth-shell .auth-copy h1 {
+    font-size: 2.65rem;
+  }
+
+  .auth-shell .auth-copy > p {
+    font-size: 0.84rem;
+  }
+
+  .auth-shell .auth-proof-grid {
+    grid-template-columns: 1fr;
+    margin-top: 1.4rem;
+  }
+
+  .auth-shell .auth-proof-grid > div,
+  .auth-shell .auth-proof-grid > div:not(:first-child) {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    min-height: 3.2rem;
+    padding: 0.7rem 0;
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  }
+
+  .auth-shell .auth-card {
+    padding: 1.1rem;
+  }
+
+  .workspace-shell .app-header {
+    min-height: 4rem;
+    padding: 0 0.75rem;
+  }
+
+  .workspace-shell .workspace-grid {
+    width: calc(100% - 0.75rem);
+  }
+
+  .workspace-shell .creation-panel,
+  .workspace-shell .preview-panel,
+  .workspace-shell .progress-panel {
+    padding: 0.8rem;
+    border-radius: 0.35rem;
+  }
+
+  .workspace-shell .credit-console {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace-shell .recharge-package-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workspace-shell .duration-slider-labels {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .admin-shell .admin-topbar {
+    position: relative;
+    top: auto;
+    min-height: 4rem;
+  }
+
+  .admin-shell .admin-content {
+    padding: 0.75rem;
+  }
+
+  .admin-shell .admin-hero {
+    min-height: auto;
+    padding-top: 1rem;
+  }
+
+  .admin-shell .admin-hero h1 {
+    font-size: 2.25rem;
+  }
+
+  .admin-shell .admin-insight-grid,
+  .admin-shell .admin-stat-grid,
+  .admin-shell .jimeng-account-grid,
+  .admin-shell .admin-system-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-shell .jimeng-account-tile.wide {
+    grid-column: auto;
+  }
+
+  .admin-shell .admin-panel {
+    padding: 0.8rem;
+    border-radius: 0.35rem;
+  }
+
+  .admin-shell .admin-panel .section-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+
+  .admin-shell .admin-panel .section-heading > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .admin-shell .jimeng-pool-heading > div {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+}
+
+/* Reduced motion for every shell lives in motion.css (html[data-motion='reduce']). */
+
+/* Route loading placeholder: a quiet outline of the page, shown only when
+   loading takes longer than 300 ms. */
+.page-loader {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 1.25rem;
+  min-height: 100vh;
+  padding: 0 1.25rem 2rem;
+  animation: studio-fade-in var(--studio-base) var(--studio-ease-out) 300ms backwards;
+}
+
+.page-loader-bar {
+  justify-self: stretch;
+  height: var(--studio-header-height);
+  margin: 0 -1.25rem;
+  border-bottom: 1px solid var(--studio-line);
+  background: var(--studio-header);
+}
+
+.page-loader-block {
+  width: min(52rem, 100%);
+  border-radius: var(--studio-radius-card);
+  background: linear-gradient(90deg, var(--studio-n150) 25%, var(--studio-n100) 37%, var(--studio-n150) 63%);
+  background-size: 400% 100%;
+  animation: studio-shimmer 1.6s ease infinite;
+}
+
+.page-loader-block.is-title {
+  width: min(18rem, 60%);
+  height: 2rem;
+  margin-top: 3rem;
+}
+
+.page-loader-block.is-card {
+  height: 14rem;
+}
+
+.page-loader-label {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-sm);
+}
+
+:root[data-motion='reduce'] .page-loader-block {
+  animation: none;
+}
+.session-warning { --session-warning-height: 3.45rem; position: sticky; top: 0; z-index: 300; display: flex; align-items: center; justify-content: center; gap: .75rem; min-height: calc(var(--session-warning-height) + var(--app-safe-top)); padding: calc(.35rem + var(--app-safe-top)) max(1rem, var(--app-safe-right)) .35rem max(1rem, var(--app-safe-left)); line-height: 1.4; background: var(--studio-warm-soft); color: var(--studio-warm-ink); font-size: .8rem; text-align: left; }
+.session-warning button { flex: none; white-space: nowrap; }
+/* The bar already covers the status bar, so the header below it drops its own inset and sticks under it. */
+:root:root .session-warning ~ .workspace-shell .app-header { --app-safe-top: 0px; --studio-header-height: 3.75rem; top: calc(3.45rem + max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px))); }
+.session-warning button, .route-error button { min-height: 2.75rem; border: 1px solid currentColor; background: transparent; color: inherit; padding: .35rem .85rem; border-radius: .5rem; }
+.route-error { padding: 3rem 1rem; max-width: 40rem; margin: auto; text-align: center; }

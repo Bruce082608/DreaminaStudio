@@ -1,0 +1,215 @@
+/* Folds open on arrival and shut on dismissal (SiteNotificationBanner). */
+.site-notification-banner-shell {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: studio-fold-open var(--studio-slow) var(--studio-ease) backwards;
+}
+
+.site-notification-banner-shell[data-state='closing'] {
+  pointer-events: none;
+  animation: studio-fold-shut 240ms var(--studio-ease-in) both;
+}
+
+.site-notification-banner-fold {
+  min-height: 0;
+  overflow: hidden;
+}
+
+:root[data-motion='reduce'] .site-notification-banner-shell {
+  animation-duration: 0.01ms;
+}
+
+@keyframes studio-fold-open {
+  from { grid-template-rows: 0fr; opacity: 0; }
+}
+
+@keyframes studio-fold-shut {
+  to { grid-template-rows: 0fr; opacity: 0; }
+}
+
+.site-notification-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem max(0.7rem, var(--app-safe-right)) 0.45rem max(0.85rem, var(--app-safe-left));
+  background: linear-gradient(107deg, #14275c 0%, #16224b 45%, #303b86 82%, #8a472d 100%);
+  color: #fff;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.site-notification-banner.has-custom-color {
+  background: linear-gradient(107deg, rgb(5 9 20 / 76%), rgb(5 9 20 / 68%) 78%, rgb(5 9 20 / 73%)),
+    var(--site-notification-banner-color);
+}
+
+:root[data-motion='full'] .site-notification-banner::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 auto 0 0;
+  width: 38%;
+  background: linear-gradient(107deg, transparent 10%, rgb(255 255 255 / 9%) 50%, transparent 90%);
+  pointer-events: none;
+  animation: site-notification-banner-sheen 9s ease-in-out infinite;
+}
+
+@keyframes site-notification-banner-sheen {
+  0%, 12% { transform: translateX(-105%); }
+  78%, 100% { transform: translateX(270%); }
+}
+
+.site-notification-banner-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem 0.65rem;
+  min-width: 0;
+}
+
+.site-notification-banner-icon {
+  flex: 0 0 auto;
+  color: #d9e3ff;
+}
+
+.site-notification-banner-text {
+  min-width: 0;
+  max-width: 70rem;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.site-notification-banner-text strong {
+  margin-inline-end: 0.45rem;
+  color: #fff;
+  font-weight: 700;
+}
+
+.site-notification-banner-text span {
+  color: #eef1fc;
+}
+
+.site-notification-banner-action,
+.site-notification-banner-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.site-notification-banner-action {
+  min-height: 1.8rem;
+  max-width: 100%;
+  padding-inline: 0.8rem;
+  border-radius: 999px;
+  background: #f7f8ff;
+  color: #192653;
+  font-size: 0.76rem;
+  font-weight: 650;
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.site-notification-banner-action:hover {
+  background: #e5eaff;
+}
+
+.site-notification-banner-close {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.45rem;
+  background: rgb(255 255 255 / 13%);
+  color: #fff;
+}
+
+button.site-notification-banner-close {
+  cursor: pointer;
+}
+
+button.site-notification-banner-close:hover {
+  background: rgb(255 255 255 / 24%);
+}
+
+.site-notification-banner :is(button, a):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.site-notification-banner-error {
+  margin: 0;
+  padding: 0.4rem 1rem;
+  background: var(--studio-danger-soft);
+  color: var(--studio-danger);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .site-notification-banner-content {
+    justify-content: flex-start;
+  }
+
+  .site-notification-banner-text {
+    flex: 1 1 10rem;
+  }
+
+  .site-notification-banner-action {
+    min-height: 2.5rem;
+  }
+
+  .site-notification-banner-close {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .site-notification-banner-action {
+    min-height: 2.75rem;
+  }
+
+  .site-notification-banner-close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+
+/* With a banner above the header, the strip behind the system status bar stays the
+   page's own colour (its icons are drawn for that), the banner starts below it and
+   the header needs no inset of its own: it sticks right under the strip. */
+body:has(.site-notification-banner-shell):not(:has(.session-warning)) {
+  padding-top: var(--app-safe-top);
+}
+
+body:has(.site-notification-banner-shell):not(:has(.session-warning))::before {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: calc(var(--studio-z-sticky) + 1);
+  height: var(--app-safe-top);
+  background: var(--studio-bg);
+  content: '';
+}
+
+:root .site-notification-banner-shell ~ .workspace-shell .app-header {
+  --app-safe-top: 0px;
+  --studio-header-height: 3.75rem;
+
+  top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+}
+
+@media (max-width: 720px) {
+  .site-notification-banner {
+    align-items: start;
+    font-size: 0.8125rem;
+  }
+}

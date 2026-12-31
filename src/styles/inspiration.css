@@ -1,0 +1,393 @@
+/* 找灵感 lives inline at the top of the creation column (InspirationPanel).
+   It grows with its content and has no scroll areas of its own, so the wheel
+   always moves the page and the composer below stays a scroll away.
+   It is a size container: two columns when there is room, one column with a
+   页面 switch when the column is narrow (both sidebars docked, phones). */
+.inspiration-inline {
+  container: inspiration / inline-size;
+  display: flex;
+  flex-direction: column;
+  margin: 1.4rem 0 0;
+  color: var(--studio-text);
+  background: var(--studio-surface);
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+  box-shadow: var(--studio-shadow);
+  overflow: hidden;
+}
+.inspiration-inline[hidden] { display: none; }
+.inspiration-header h2:focus { outline: 0; }
+.inspiration-header h2:focus-visible { outline: 2px solid var(--studio-brand); outline-offset: 3px; border-radius: var(--studio-radius-sm); }
+
+/* Shown while the panel's code is still loading. */
+.inspiration-inline.is-loading { gap: 1rem; padding-bottom: 1.2rem; }
+.inspiration-inline.is-loading .inspiration-skeleton {
+  display: block;
+  margin: 0 1.2rem;
+  border-radius: var(--studio-radius-card);
+  background: linear-gradient(90deg, var(--studio-n150) 25%, var(--studio-n100) 37%, var(--studio-n150) 63%);
+  background-size: 400% 100%;
+  animation: studio-shimmer 1.6s var(--studio-ease-in-out) infinite;
+}
+.inspiration-inline.is-loading .inspiration-skeleton:first-of-type { height: 2.4rem; width: 40%; }
+.inspiration-inline.is-loading .inspiration-skeleton:last-of-type { height: 24rem; }
+.inspiration-inline :where(h2, h3, h4, p, ul, ol, dl, dd) { margin: 0; }
+.inspiration-inline a { color: var(--studio-brand-ink); text-underline-offset: .16em; }
+.inspiration-inline a svg { vertical-align: text-bottom; }
+.inspiration-inline :is(button, a, input, textarea, select, summary):focus-visible {
+  outline: 2px solid var(--studio-brand);
+  outline-offset: 2px;
+}
+.inspiration-inline :is(h2, h3, h4) { line-height: 1.3; }
+
+.inspiration-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: .8rem 1.2rem;
+  border-bottom: 1px solid var(--studio-line);
+}
+
+.inspiration-header div { display: flex; align-items: center; gap: .65rem; }
+.inspiration-header div > svg {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--studio-radius-control);
+  background: transparent;
+}
+.inspiration-header h2 { font-size: var(--studio-text-lg); font-weight: 600; }
+.inspiration-icon {
+  display: grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--studio-muted);
+}
+.inspiration-icon:hover { background: var(--studio-surface-soft); color: var(--studio-ink); }
+
+.inspiration-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(275px, 310px) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.inspiration-inputs {
+  min-width: 0;
+  padding: 1.15rem;
+  background: var(--studio-bg);
+  border-right: 1px solid var(--studio-line);
+}
+.inspiration-results {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.inspiration-results-content {
+  flex: 1;
+  padding: 1.15rem 1.3rem;
+  scroll-margin-top: calc(var(--studio-header-height) + 1rem);
+}
+.inspiration-layout h3 { font-size: var(--studio-text-lg); font-weight: 600; }
+.inspiration-layout h4 { font-size: var(--studio-text-md); font-weight: 600; }
+.inspiration-source-search { padding-top: 1.05rem; margin-top: 1.1rem; border-top: 1px solid var(--studio-line); }
+.inspiration-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; margin-top: .55rem; }
+.inspiration-follow { display: flex; align-items: center; flex-wrap: wrap; gap: .42rem; margin-top: .42rem; overflow-wrap: anywhere; }
+.inspiration-inputs label, .inspiration-report-select { display: grid; gap: .32rem; color: var(--studio-muted); font-size: var(--studio-text-sm); font-weight: 500; line-height: 1.45; }
+
+.inspiration-inline :is(input:not([type='checkbox']), textarea, select) {
+  width: 100%;
+  min-width: 0;
+  padding: .53rem .62rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
+}
+
+/* The file name reads as secondary text, like the other field hints. */
+.inspiration-inline input[type='file'] {
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+}
+
+.inspiration-inline input[type='file']::file-selector-button {
+  margin-right: .55rem;
+  padding: .25rem .5rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-sm);
+  background: var(--studio-bg);
+  color: var(--studio-n700);
+  font: inherit;
+  cursor: pointer;
+}
+.inspiration-inline input[type='checkbox'] { margin: 0; accent-color: var(--studio-brand); align-self: center; }
+.inspiration-inline .inspiration-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  justify-content: center;
+  align-items: center;
+  gap: .32rem;
+  min-height: 2.125rem;
+  padding: .36rem .62rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+  color: var(--studio-n700);
+  font-size: var(--studio-text-sm);
+  font-weight: 500;
+  transition: background var(--studio-fast) ease, border-color var(--studio-fast) ease, color var(--studio-fast) ease;
+}
+.inspiration-inline .inspiration-button:hover:not(:disabled) { background: var(--studio-bg); border-color: var(--studio-line-hover); color: var(--studio-ink); }
+.inspiration-inline .inspiration-button.primary {
+  padding-inline: .85rem;
+  border-color: var(--studio-accent);
+  border-radius: 999px;
+  background: var(--studio-accent);
+  color: var(--studio-on-ink);
+  font-weight: 600;
+}
+.inspiration-inline .inspiration-button.primary:hover:not(:disabled) { border-color: var(--studio-accent-strong); background: var(--studio-accent-strong); color: var(--studio-on-ink); }
+.inspiration-inline .inspiration-button:disabled { border-color: var(--studio-line); background: var(--studio-surface-soft); color: var(--studio-faint); }
+.inspiration-note { color: var(--studio-muted); font-size: var(--studio-text-xs); line-height: 1.5; }
+.inspiration-inputs section > .inspiration-note { margin-top: .48rem; }
+.inspiration-error { padding: .5rem .64rem; border: 1px solid var(--studio-danger-line); border-radius: var(--studio-radius-control); background: var(--studio-danger-soft); color: var(--studio-danger-ink); font-size: var(--studio-text-sm); overflow-wrap: anywhere; }
+.inspiration-inputs section > .inspiration-error { margin-top: .5rem; }
+.inspiration-candidates { display: grid; gap: .42rem; padding: .55rem 0 0; list-style: none; }
+.inspiration-candidates li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .38rem .45rem; border: 1px solid var(--studio-line); background: var(--studio-surface); border-radius: var(--studio-radius-control); }
+.inspiration-candidates a { font-size: var(--studio-text-xs); line-height: 1.4; overflow-wrap: anywhere; }
+.inspiration-inline :is(.inspiration-candidates, .inspiration-follow) .inspiration-button { min-height: 1.75rem; padding: .18rem .45rem; }
+.inspiration-form { display: grid; gap: .62rem; }
+.inspiration-form > .inspiration-button { justify-self: start; }
+.inspiration-form > .inspiration-button.primary { justify-self: stretch; }
+.inspiration-notes { border-radius: var(--studio-radius-control); padding: .45rem .58rem; background: var(--studio-surface-soft); color: var(--studio-n700); font-size: var(--studio-text-sm); }
+.inspiration-notes summary { cursor: pointer; }
+.inspiration-notes label { margin-top: .55rem; }
+.inspiration-notes p { margin-top: .45rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.inspiration-section-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.inspiration-results-toolbar {
+  flex: none;
+  display: grid;
+  gap: .55rem;
+  padding: .7rem 1.3rem;
+  border-bottom: 1px solid var(--studio-line);
+}
+.inspiration-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .75rem; }
+.inspiration-report-select {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .5rem;
+  width: min(100%, 20.5rem);
+}
+.inspiration-segments {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: .2rem;
+  padding: .18rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-bg);
+}
+.inspiration-segments button {
+  min-height: 1.85rem;
+  padding: .2rem .65rem;
+  border: 1px solid transparent;
+  border-radius: var(--studio-radius-sm);
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.inspiration-segments button:hover { color: var(--studio-ink); }
+.inspiration-segments button[aria-pressed='true'] {
+  border-color: var(--studio-line);
+  background: var(--studio-surface);
+  color: var(--studio-ink);
+  box-shadow: var(--studio-shadow-soft);
+  font-weight: 600;
+}
+.inspiration-report-switch { justify-self: start; }
+.inspiration-pane-switch { display: none; }
+.inspiration-empty { display: grid; justify-items: center; align-content: center; gap: .65rem; min-height: 205px; padding: 1rem; border: 1px dashed var(--studio-line-hover); background: var(--studio-bg); border-radius: var(--studio-radius-card); color: var(--studio-muted); font-size: var(--studio-text-sm); text-align: center; }
+.inspiration-results-content > .inspiration-error + * { margin-top: .7rem; }
+.inspiration-report, .inspiration-analysis:not([hidden]) { display: grid; gap: .85rem; min-width: 0; }
+.inspiration-report > header {
+  display: grid;
+  gap: .4rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-bg);
+  overflow-wrap: anywhere;
+}
+.inspiration-report-meta { display: flex; flex-wrap: wrap; gap: .25rem .65rem; align-items: baseline; justify-content: space-between; }
+.inspiration-report-meta :is(small, a) { font-size: var(--studio-text-xs); }
+.inspiration-report-meta small { color: var(--studio-muted); }
+.inspiration-report > header h3 { font-size: var(--studio-text-xl); }
+.inspiration-report > header p:not(.inspiration-note) { font-size: var(--studio-text-md); line-height: 1.55; }
+.inspiration-report-section { display: grid; gap: .45rem; min-width: 0; padding: .85rem 1rem; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-card); }
+.inspiration-report-section video { display: block; width: 100%; max-height: 230px; background: var(--studio-monitor); border-radius: var(--studio-radius-control); }
+.inspiration-timeline, .inspiration-insights { padding: 0; list-style: none; }
+.inspiration-timeline li { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); align-items: start; gap: .6rem; }
+.inspiration-timeline li, .inspiration-insights li { border-bottom: 1px solid var(--studio-line-soft); padding: .52rem 0; overflow-wrap: anywhere; font-size: var(--studio-text-sm); line-height: 1.5; }
+.inspiration-timeline li:last-child, .inspiration-insights li:last-child { border-bottom: 0; padding-bottom: 0; }
+.inspiration-interval { display: grid; text-align: center; gap: .1rem; }
+.inspiration-interval small { color: var(--studio-muted); font-size: var(--studio-text-xs); font-variant-numeric: tabular-nums; }
+.inspiration-time, .inspiration-timeline time { text-align: center; font-variant-numeric: tabular-nums; }
+.inspiration-inline .inspiration-time { border: 0; border-radius: var(--studio-radius-sm); padding: .16rem; background: var(--studio-surface-soft); color: var(--studio-n700); font-size: var(--studio-text-xs); }
+.inspiration-inline .inspiration-time:hover { background: var(--studio-brand-soft); color: var(--studio-brand-ink); }
+.inspiration-ideas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 226px), 1fr)); gap: .65rem; }
+.inspiration-idea { display: grid; grid-template-rows: auto auto 1fr auto; justify-items: start; align-items: start; gap: .48rem; padding: .8rem; border: 1px solid var(--studio-line); border-radius: var(--studio-radius-card); background: var(--studio-surface); font-size: var(--studio-text-sm); line-height: 1.5; overflow-wrap: anywhere; }
+.inspiration-idea > strong { font-size: var(--studio-text-md); }
+.inspiration-idea[data-selected='true'] { border-color: var(--studio-line-hover); background: var(--studio-bg); }
+.inspiration-idea dl { display: grid; gap: .22rem; }
+.inspiration-idea dl > div { display: grid; grid-template-columns: 2.4em minmax(0, 1fr); gap: .4rem; }
+.inspiration-idea dt { color: var(--studio-muted); font-weight: 600; }
+.inspiration-editor-slot { grid-column: 1 / -1; order: 1; min-width: 0; }
+
+.inspiration-brief {
+  display: grid;
+  gap: .85rem;
+  padding: .9rem 1rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-card);
+  background: var(--studio-bg);
+}
+.inspiration-brief header { display: grid; gap: .25rem; overflow-wrap: anywhere; }
+.inspiration-brief > .inspiration-button { justify-self: end; }
+.inspiration-brief-fields, .inspiration-brief-reference { display: grid; gap: .6rem; min-width: 0; }
+.inspiration-brief-fields { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; }
+.inspiration-brief-fields label:last-child { grid-column: 1 / -1; }
+.inspiration-brief-fields label { display: grid; gap: .28rem; color: var(--studio-n700); font-size: var(--studio-text-sm); font-weight: 500; }
+.inspiration-brief-fields textarea { resize: vertical; }
+.inspiration-brief-reference { border-top: 1px solid var(--studio-line); padding-top: .75rem; }
+.inspiration-brief-reference-heading, .inspiration-brief-upload { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.inspiration-brief-reference-heading strong { font-size: var(--studio-text-sm); font-weight: 600; }
+.inspiration-brief-upload { justify-content: flex-start; flex-wrap: wrap; }
+.inspiration-brief-reference .inspiration-error > button { display: flex; margin-top: .35rem; }
+.inspiration-brief-reference .inspiration-notes > :is(input, button) { margin-top: .5rem; }
+
+.inspiration-reference-list { display: grid; gap: .36rem; padding: 0; list-style: none; }
+.inspiration-reference-list li {
+  display: grid;
+  grid-template-columns: 3.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .45rem;
+  padding: .34rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-control);
+  background: var(--studio-surface);
+}
+.inspiration-reference-list li > div { display: grid; gap: .22rem; min-width: 0; }
+.inspiration-reference-list li input { padding: .28rem .4rem; }
+.inspiration-reference-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--studio-text-xs); }
+.inspiration-reference-thumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 2.55rem;
+  overflow: hidden;
+  border-radius: var(--studio-radius-sm);
+  background: var(--studio-surface-soft);
+  color: var(--studio-muted);
+}
+.inspiration-reference-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.inspiration-reference-list .inspiration-reference-thumb { height: 3.25rem; }
+.inspiration-library-groups {
+  max-height: 15rem;
+  margin-top: .5rem;
+  padding: .15rem;
+  overflow: auto;
+}
+.inspiration-library-groups h5 { margin: 0 0 .32rem; color: var(--studio-muted); font-size: var(--studio-text-xs); font-weight: 600; }
+.inspiration-library-groups section + section { margin-top: .65rem; }
+.inspiration-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: .4rem; }
+.inspiration-notes .inspiration-library-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .25rem;
+  margin: 0;
+  padding: .28rem;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--studio-radius-sm);
+  background: var(--studio-surface);
+  cursor: pointer;
+  font-size: var(--studio-text-xs);
+}
+.inspiration-library-choice .inspiration-reference-thumb { grid-column: 1 / -1; height: 3.5rem; }
+.inspiration-library-choice > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inspiration-library-choice:has(input:checked) { border-color: var(--studio-brand); background: var(--studio-brand-soft); }
+.inspiration-library-choice:has(input:disabled) { opacity: .55; cursor: default; }
+
+@container inspiration (max-width: 44rem) {
+  .inspiration-header {
+    position: sticky;
+    top: var(--studio-header-bottom);
+    z-index: 6;
+    padding: .55rem .8rem;
+    background: color-mix(in srgb, var(--studio-surface) 96%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .inspiration-pane-switch { display: grid; flex: none; margin: .55rem .8rem; }
+  .inspiration-layout { grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--studio-line); }
+  .inspiration-layout[data-pane='report'] > .inspiration-inputs,
+  .inspiration-layout[data-pane='sources'] > .inspiration-results { display: none; }
+  .inspiration-inputs, .inspiration-results-content { padding: .8rem; }
+  .inspiration-inputs { border-right: 0; }
+  .inspiration-results-toolbar { padding: .65rem .8rem; }
+  .inspiration-results-heading > h3 { display: none; }
+  .inspiration-report-select, .inspiration-report-switch { width: 100%; }
+  .inspiration-report-meta { row-gap: .3rem; }
+  .inspiration-ideas { grid-template-columns: minmax(0, 1fr); }
+  .inspiration-editor-slot { order: 0; }
+  .inspiration-brief-fields { grid-template-columns: minmax(0, 1fr); }
+  .inspiration-brief > .inspiration-button { justify-self: stretch; }
+  .inspiration-report-section video { max-height: 55dvh; }
+}
+
+/* `overflow: hidden` would make the card the header's scroll box and push the
+   sticky header down over the fields; clip keeps the rounded corners without one. */
+@media (max-width: 720px) {
+  .inspiration-inline {
+    overflow: clip;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .inspiration-icon {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .inspiration-inline .inspiration-button,
+  .inspiration-inline :is(.inspiration-candidates, .inspiration-follow) .inspiration-button,
+  .inspiration-segments button {
+    min-height: 2.75rem;
+  }
+
+  .inspiration-inline .inspiration-time {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .inspiration-notes summary {
+    min-height: 2.5rem;
+    display: flex;
+    align-items: center;
+  }
+}
