@@ -42,7 +42,7 @@ jobs:
         run: |
           node --import tsx tests/native/server.ts > server.log 2>&1 &
           sleep 4
-          node --import tsx tests/native/run.ts; code=$?
+          code=0; node --import tsx tests/native/run.ts || code=$?
           cat server.log
           exit $code
       - name: Keep the pictures on this branch

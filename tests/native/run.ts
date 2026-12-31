@@ -48,8 +48,10 @@ async function tour(theme: string, app: ChildProcess, page: Page) {
   await page.locator('.dt-auth-submit').waitFor();
   await shot('01-login');
   await page.evaluate((value) => {
-    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value));
-    localStorage.setItem('dreamina_studio_agent_conversation', 'chat-1');
+    const { serverUrl = '', apiPrefix = '' } = (window as unknown as { __DREAMINA_DESKTOP_INFO__: Record<string, string> }).__DREAMINA_DESKTOP_INFO__;
+    const endpoint = JSON.stringify([serverUrl, apiPrefix]);
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({ ...value, desktopEndpoint: endpoint }));
+    for (const key of ['dreamina_studio_agent_conversation', `dreamina_studio_agent_conversation:${endpoint}`]) localStorage.setItem(key, 'chat-1');
   }, session);
   await page.goto(`${origin}/#/create`);
   await page.reload();
