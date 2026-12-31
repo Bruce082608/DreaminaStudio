@@ -240,7 +240,9 @@ class TaskNotificationTest(AccountTestBase):
         agent_service.persist_agent_run(failed)
         self.assertEqual(self.notifications("task_failed"), [])
 
-        asyncio.run(run_retries._finish(failed, "原任务参数已无法重新提交"))
+        with self.store.transaction() as connection:
+            revision = self.store.retry_revision(failed.id, connection=connection)
+        asyncio.run(run_retries._finish(failed, revision, "原任务参数已无法重新提交"))
         self.assertEqual(len(self.notifications("task_failed")), 1)
 
 
