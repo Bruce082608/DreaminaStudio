@@ -102,6 +102,7 @@ def review_inputs(payload: dict, shot: dict) -> dict:
 
 Score = Annotated[int, Field(strict=True, ge=0, le=100)]
 PASS_SCORE = 90
+_REVIEW_TIMEOUT_SECONDS = 60
 
 
 class Scores(BaseModel, extra="forbid"):
@@ -205,7 +206,8 @@ async def _judge(user, gateway: bool, data: dict, pictures: list) -> Report:
     content = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     for label, image in pictures:
         content.extend(_image(label, image))
-    async with asyncio.timeout(60):
+
+    async def request_review():
         if gateway:
             # A private gateway conversation must never fall through to the normal endpoint.
             settings = await run_blocking("quality_gateway", studio_gateway.available_settings, user)
@@ -227,6 +229,10 @@ async def _judge(user, gateway: bool, data: dict, pictures: list) -> Report:
                 raise ValueError("review offline")
             raw = await inspiration_deepseek.complete(config.api_key, PROMPT, content, origin=config.base_url,
                                                       model=config.model, action="导演验收", max_tokens=1100)
+        return raw
+
+    # Bound both provider paths, including configuration and client cleanup, on Python 3.10+.
+    raw = await asyncio.wait_for(request_review(), timeout=_REVIEW_TIMEOUT_SECONDS)
     return Report.model_validate_json(raw)
 
 

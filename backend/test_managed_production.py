@@ -67,9 +67,11 @@ class ManagedProductionTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
 
     async def settle(self, aid):
         await studio_actions.dispatch_plan(aid)
-        async with asyncio.timeout(8):
+
+        async def wait_until_idle():
             while any(key[0] == aid for key in studio_actions._review_tasks) or studio_actions.plan_is_busy(aid):
                 await asyncio.sleep(.01)
+        await asyncio.wait_for(wait_until_idle(), timeout=8)
         return self.action(aid)["payload"]
 
     async def test_local_agent_handoff_uses_user_intent_idempotency_and_same_pipeline(self):
@@ -320,6 +322,47 @@ class VisualEvidenceTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await studio_quality._judge(SimpleNamespace(), True, {}, [("片段", b"data")])
             normal.assert_not_called()
+
+    async def test_normal_review_returns_validated_report(self):
+        ratings = {k: 98 for k in studio_quality.Scores.model_fields}
+        raw = studio_quality.Report(status="passed", reason="画面合格", category="none",
+                                    scores=studio_quality.Scores(**ratings), shot=1, second=0).model_dump_json()
+        config = SimpleNamespace(enabled=True, api_key="synthetic", base_url="https://example.invalid", model="fake")
+        with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True), \
+                patch.object(studio_quality, "effective_studio_agent_config", return_value=config), \
+                patch.object(studio_quality.inspiration_deepseek, "complete", AsyncMock(return_value=raw)) as complete:
+            result = await studio_quality._judge(SimpleNamespace(), False, {}, [("片段", b"data")])
+        self.assertEqual(result.status, "passed")
+        self.assertEqual(result.scores.total(), 98)
+        complete.assert_awaited_once()
+
+    async def test_gateway_review_timeout_cancels_request_without_fallback(self):
+        settings = SimpleNamespace(apiKey="synthetic", protocol="responses", model="fake")
+        cancelled = asyncio.Event()
+
+        async def delayed_response(**kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        client = SimpleNamespace(responses=SimpleNamespace(create=AsyncMock(side_effect=delayed_response)))
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+        self.assertEqual(studio_quality._REVIEW_TIMEOUT_SECONDS, 60)
+
+        with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True), \
+                patch.object(studio_quality.studio_gateway, "available_settings", return_value=settings), \
+                patch.object(studio_quality.studio_gateway, "client_for", return_value=context) as factory, \
+                patch.object(studio_quality.inspiration_deepseek, "complete", AsyncMock()) as normal, \
+                patch.object(studio_quality, "_REVIEW_TIMEOUT_SECONDS", .25):
+            with self.assertRaises(asyncio.TimeoutError):
+                await studio_quality._judge(SimpleNamespace(), True, {}, [("片段", b"data")])
+        factory.assert_called_once_with("synthetic", timeout=55, max_retries=0)
+        client.responses.create.assert_awaited_once()
+        self.assertTrue(cancelled.is_set())
+        context.__aexit__.assert_awaited_once()
+        normal.assert_not_called()
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     async def test_real_frames_recheck_the_timestamp_before_rejection(self):
