@@ -991,7 +991,7 @@
   background: var(--dt-selected);
 }
 
-.workspace-shell.dt-workspace .single-reference-trigger :is(.single-dropdown-trigger-icon, span, strong) {
+.workspace-shell.dt-workspace .single-reference-group .single-reference-trigger :is(.single-dropdown-trigger-icon, span, strong) {
   color: var(--studio-text);
 }
 
@@ -1319,6 +1319,7 @@
 }
 
 .dt-workspace .dt-composer-foot :is(.single-toolbar-control:is(:hover, .is-open), .folder-picker-trigger:hover:not(:disabled), .folder-picker.is-open .folder-picker-trigger, .single-composer-clear:hover:not(:disabled)) {
+  box-shadow: none;
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
@@ -1334,7 +1335,7 @@
   font-weight: 400;
 }
 
-.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger-icon, .folder-picker-trigger > svg) {
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger-icon, .folder-picker-trigger > svg:first-child) {
   color: inherit;
 }
 
@@ -1354,7 +1355,7 @@
   flex: none;
 }
 
-.dt-composer-foot .single-dropdown-control.is-model {
+.dt-workspace .dt-composer-foot .single-dropdown-control.is-model {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 15.5rem;

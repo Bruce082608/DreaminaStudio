@@ -36,6 +36,10 @@
   font-weight: 500;
 }
 
+:root.is-native-desktop .workspace-shell .single-dropdown-check {
+  color: var(--studio-ink);
+}
+
 /* Icons that carry the brand colour on the website. */
 :root.is-native-desktop .profile-shell .profile-aside svg,
 :root.is-native-desktop .notification-panel :is(.tone-brand, .tone-warm, .tone-success) .notification-icon {
