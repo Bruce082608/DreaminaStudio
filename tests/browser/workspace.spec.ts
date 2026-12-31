@@ -1239,10 +1239,10 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
   await dragBy(80);
   const widened = (await navigation.boundingBox())!.width;
   expect(widened).toBeGreaterThan(initialWidth + 55);
-  expect(widened).toBeLessThanOrEqual(340);
+  expect(widened).toBeLessThanOrEqual(420);
 
   await dragBy(300);
-  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(340);
+  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(420);
 
   await dragBy(-400);
   expect((await navigation.boundingBox())!.width).toBeGreaterThanOrEqual(176);

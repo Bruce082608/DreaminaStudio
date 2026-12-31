@@ -10,7 +10,7 @@ on:
       - ".github/workflows/desktop-screenshots.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   screenshots:
@@ -30,21 +30,9 @@ jobs:
         run: npx playwright test desktop-typography desktop-screenshots
         env:
           DESKTOP_SCREENSHOTS: screenshots/after
-      - name: Keep the pictures on a side branch
+      - uses: actions/upload-artifact@v4
         if: always()
-        run: |
-          mv screenshots "$RUNNER_TEMP/shots"
-          git reset -q --hard
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch --depth=1 origin desktop-ui-screenshots; then
-            git checkout -q -B desktop-ui-screenshots FETCH_HEAD
-            git rm -rq --ignore-unmatch .
-          else
-            git checkout -q --orphan desktop-ui-screenshots
-            git rm -rqf .
-          fi
-          cp -r "$RUNNER_TEMP/shots" screenshots
-          git add -f screenshots
-          git commit -qm "Desktop pictures of $GITHUB_SHA"
-          git push origin desktop-ui-screenshots
+        with:
+          name: desktop-screenshots
+          path: screenshots
+          retention-days: 7

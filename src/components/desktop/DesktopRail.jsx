@@ -38,7 +38,7 @@ export default function DesktopRail({
   collapsed,
   railWidth = null,
   railMinWidth = 176,
-  railMaxWidth = 340,
+  railMaxWidth = 420,
   onResize,
   onResizeEnd,
   onResetWidth,

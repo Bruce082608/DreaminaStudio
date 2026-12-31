@@ -13,7 +13,7 @@ import '../styles/desktop-studio.css';
 const SIDEBAR_STORAGE_KEY = 'dreamina_desktop_sidebar_collapsed';
 const RAIL_WIDTH_STORAGE_KEY = 'dreamina_desktop_rail_width';
 const RAIL_MIN_WIDTH = 176;
-const RAIL_MAX_WIDTH = 340;
+const RAIL_MAX_WIDTH = 420;
 const MIN_CANVAS_WIDTH = 460;
 const VIEW_TITLES = {
   create: '创作',
