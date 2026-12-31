@@ -14,16 +14,19 @@ const wait = (ms: number) => new Promise((done) => { setTimeout(done, ms); });
 const failures: string[] = [];
 
 async function connect() {
-  for (let i = 0; i < 60; i += 1) {
+  let seen = '';
+  for (let i = 0; i < 45; i += 1) {
     try {
       const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
       const page = browser.contexts()[0]?.pages().find((item) => item.url().startsWith('http://127.0.0.1'));
       if (page) return { browser, page };
+      seen = `pages: ${browser.contexts().map((context) => context.pages().map((item) => item.url()).join(' ')).join(' | ')}`;
       await browser.close();
-    } catch { /* still starting */ }
+    } catch (error) { seen = String(error).split('\n')[0]; }
     await wait(1000);
   }
-  throw new Error('the client opened no page');
+  console.log(execFileSync('powershell', ['-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object CommandLine; Get-NetTCPConnection -State Listen | Format-Table LocalAddress,LocalPort,OwningProcess"], { encoding: 'utf8' }));
+  throw new Error(`the client opened no page, last: ${seen}`);
 }
 
 async function tour(theme: string, app: ChildProcess, page: Page) {

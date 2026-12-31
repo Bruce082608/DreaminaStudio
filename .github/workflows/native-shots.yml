@@ -30,6 +30,12 @@ jobs:
         shell: powershell
         run: |
           tzutil /s "Singapore Standard Time"
+          $exe = (Get-ChildItem desktop\dist\*.exe | Select-Object -First 1).Name
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $key = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name $exe -Value '--remote-debugging-port=9222' -Force | Out-Null
+          }
           Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue | Select-Object pv | Format-List
       - name: Start it and take pictures
         shell: bash
