@@ -1,0 +1,145 @@
+/* Desktop client design tokens (Windows WebView2 / macOS WKWebView).
+   The client uses its own neutral palette: a white canvas beside a near-white
+   sidebar, hairlines instead of cards, black primary buttons, blue for links
+   and selection, and one warm accent for work in progress.
+   Everything is scoped to .is-native-desktop, so the website and the Android
+   app keep the shared tokens in theme.css. The dark block has to repeat every
+   colour the light block sets. */
+
+@import './fonts.css';
+
+:root.is-native-desktop {
+  /* Neutral scale. Text on a light surface is n500 or darker (>= 4.5:1). */
+  --studio-n0: #ffffff;
+  --studio-n50: #fcfcfc;
+  --studio-n100: #f7f7f7;
+  --studio-n150: #f2f2f2;
+  --studio-n200: #e8e8e8;
+  --studio-n300: #d9d9d9;
+  --studio-n400: #a6a6a6;
+  --studio-n500: #6b6b6b;
+  --studio-n600: #5c5c5c;
+  --studio-n700: #3d3d3d;
+  --studio-n800: #262626;
+  --studio-n900: #171717;
+  --studio-n950: #0a0a0a;
+
+  /* Window */
+  --dt-canvas: #ffffff;
+  --dt-chrome: #fafafa;
+  --dt-chrome-hover: rgb(0 0 0 / 4.5%);
+  --dt-chrome-press: rgb(0 0 0 / 8%);
+  --dt-selected: rgb(0 0 0 / 7%);
+  --dt-segment: rgb(0 0 0 / 5%);
+  --dt-segment-on: #ffffff;
+  --dt-hairline: #e8e8e8;
+  --dt-composer: #ffffff;
+  --dt-composer-line: #dedede;
+  --dt-composer-line-focus: #bdbdbd;
+  --dt-composer-shadow: 0 1px 2px rgb(0 0 0 / 3%), 0 4px 16px rgb(0 0 0 / 4%);
+  --dt-bubble: #f2f2f2;
+  /* Work in progress: running tasks, typing dots, connecting. */
+  --dt-working: #d4764e;
+
+  /* Roles */
+  --studio-bg: var(--dt-canvas);
+  --studio-on-ink: #ffffff;
+  --studio-on-brand: #ffffff;
+  --studio-header: rgb(255 255 255 / 94%);
+  --studio-monitor: #171717;
+
+  --studio-brand: #2f6fd0;
+  --studio-brand-ink: #2458a8;
+  --studio-brand-soft: #eef4fc;
+  --studio-brand-line: #c7daf5;
+
+  --studio-warm: #96631a;
+  --studio-warm-ink: #70460d;
+  --studio-warm-soft: #fdf7ec;
+  --studio-warm-line: #ead6ad;
+  --studio-danger: #c0392b;
+  --studio-danger-ink: #9c2e22;
+  --studio-danger-soft: #fdf3f2;
+  --studio-danger-line: #f0cdc8;
+  --studio-success: #2f7a45;
+  --studio-success-soft: #eff8f1;
+
+  --studio-shadow-soft: 0 1px 1px rgb(0 0 0 / 3%);
+  --studio-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px rgb(0 0 0 / 5%);
+  --studio-shadow-pop: 0 1px 3px rgb(0 0 0 / 6%), 0 10px 32px rgb(0 0 0 / 12%);
+  --studio-ring: 0 0 0 3px rgb(47 111 208 / 16%);
+
+  /* Shape */
+  --studio-radius-sm: 0.375rem;
+  --studio-radius-control: 0.5rem;
+  --studio-radius-card: 0.75rem;
+
+  --dt-font: "Inter Variable", Inter, "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+}
+
+:root.is-native-desktop[data-theme='dark'] {
+  --studio-n0: #262626;
+  --studio-n50: #212121;
+  --studio-n100: #2e2e2e;
+  --studio-n150: #2b2b2b;
+  --studio-n200: #353535;
+  --studio-n300: #474747;
+  --studio-n400: #7d7d7d;
+  --studio-n500: #9c9c9c;
+  --studio-n600: #b3b3b3;
+  --studio-n700: #cfcfcf;
+  --studio-n800: #e2e2e2;
+  --studio-n900: #f0f0f0;
+  --studio-n950: #ffffff;
+
+  --dt-canvas: #1a1a1a;
+  --dt-chrome: #212121;
+  --dt-chrome-hover: rgb(255 255 255 / 6%);
+  --dt-chrome-press: rgb(255 255 255 / 10%);
+  --dt-selected: rgb(255 255 255 / 11%);
+  --dt-segment: rgb(255 255 255 / 6%);
+  --dt-segment-on: #3a3a3a;
+  --dt-hairline: #303030;
+  --dt-composer: #2b2b2b;
+  --dt-composer-line: #3b3b3b;
+  --dt-composer-line-focus: #5a5a5a;
+  --dt-composer-shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 6px 20px rgb(0 0 0 / 18%);
+  --dt-bubble: #2e2e2e;
+  --dt-working: #e08a63;
+
+  --studio-bg: var(--dt-canvas);
+  --studio-ink-hover: var(--studio-n800);
+  --studio-on-ink: #1a1a1a;
+  --studio-on-brand: #0f1a2a;
+  --studio-header: rgb(26 26 26 / 94%);
+  --studio-monitor: #101010;
+
+  --studio-brand: #7db0f5;
+  --studio-brand-ink: #a3c8f9;
+  --studio-brand-soft: #1f2c3f;
+  --studio-brand-line: #36517a;
+
+  --studio-warm: #e6b566;
+  --studio-warm-ink: #f5d59b;
+  --studio-warm-soft: #33291a;
+  --studio-warm-line: #5e4a2a;
+  --studio-danger: #f28b7d;
+  --studio-danger-ink: #f7aba0;
+  --studio-danger-soft: #3a2321;
+  --studio-danger-line: #6a3d38;
+  --studio-success: #7fce94;
+  --studio-success-soft: #1f3125;
+
+  --studio-shadow-soft: 0 1px 1px rgb(0 0 0 / 14%);
+  --studio-shadow: 0 1px 2px rgb(0 0 0 / 18%), 0 8px 24px rgb(0 0 0 / 20%);
+  --studio-shadow-pop: 0 0 0 1px rgb(255 255 255 / 3%), 0 12px 36px rgb(0 0 0 / 42%);
+  --studio-ring: 0 0 0 3px rgb(125 176 245 / 24%);
+}
+
+/* One interface font for the whole client, including pages and dialogs that
+   set their own on the website. */
+:root.is-native-desktop body,
+:root.is-native-desktop :is(.dt-shell, .workspace-shell, .studio-layer, .admin-shell) {
+  font-family: var(--dt-font);
+}

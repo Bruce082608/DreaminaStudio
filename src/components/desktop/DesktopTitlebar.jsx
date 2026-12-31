@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { ChevronLeft, PanelLeft } from 'lucide-react';
 import useSlidingIndicator from '../../hooks/useSlidingIndicator';
 import {
   desktopWindowClose,
@@ -58,7 +58,7 @@ function WindowResizeEdges({ maximized }) {
   );
 }
 
-/** Top-left segmented pill switching between Creation and AI Director modes. */
+/** Icon switch between Creation and AI Director modes, at the top of the sidebar. */
 function DesktopModeSwitch({
   activeMode,
   subview = false,
@@ -92,18 +92,19 @@ function DesktopModeSwitch({
         type="button"
         role="radio"
         className="dt-mode-switch-btn"
+        aria-label="创作"
         aria-checked={activeMode === 'create'}
         data-indicator-active={activeMode === 'create' ? 'true' : undefined}
         title="创作模式"
         onClick={onSelectCreate}
       >
-        <StudioCreateIcon size={15} />
-        <span>创作</span>
+        <StudioCreateIcon size={16} />
       </button>
       <button
         type="button"
         role="radio"
         className="dt-mode-switch-btn"
+        aria-label="导演"
         aria-checked={activeMode === 'agent'}
         data-indicator-active={activeMode === 'agent' ? 'true' : undefined}
         title="导演模式 (Ctrl+J)"
@@ -111,16 +112,16 @@ function DesktopModeSwitch({
         onFocus={onPreloadAgent}
         onPointerEnter={onPreloadAgent}
       >
-        <StudioDirectorIcon size={15} />
-        <span>导演</span>
+        <StudioDirectorIcon size={16} />
       </button>
     </div>
   );
 }
 
 /**
- * Frameless window chrome for the Windows client: brand and location on the
- * left, account tools on the right and the system caption buttons at the edge.
+ * Frameless window chrome for the desktop client. The left part continues the
+ * sidebar upwards (brand, sidebar toggle, 返回 and the mode switch); the rest
+ * names the open page, with account tools and the caption buttons at the edge.
  * Empty space drags the window; a double-click maximizes or restores it.
  */
 export default function DesktopTitlebar({
@@ -181,11 +182,11 @@ export default function DesktopTitlebar({
   return (
     <>
       <header
-        className={`dt-titlebar${maximized ? ' is-maximized' : ''}${macDesktop ? ' is-macos' : ''}`}
+        className={`dt-titlebar${maximized ? ' is-maximized' : ''}${macDesktop ? ' is-macos' : ''}${onToggleSidebar ? ' has-rail' : ''}${onToggleSidebar && !sidebarOpen ? ' is-rail-collapsed' : ''}`}
         onMouseDown={handleBarMouseDown}
         onDoubleClick={handleBarDoubleClick}
       >
-        <div className="dt-titlebar-left">
+        <div className="dt-titlebar-side">
           <span className="dt-titlebar-brand">
             <img src="/dreamina-logo-192.png" alt="" width="18" height="18" draggable="false" />
             <strong>梦之镜</strong>
@@ -201,30 +202,34 @@ export default function DesktopTitlebar({
               aria-expanded={sidebarOpen}
               onClick={onToggleSidebar}
             >
-              <span key={sidebarOpen ? 'open' : 'closed'} className="dt-titlebar-icon-glyph" aria-hidden="true">
-                {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
-              </span>
+              <PanelLeft size={16} aria-hidden="true" />
+            </button>
+          ) : null}
+
+          {onBackToWorkspace ? (
+            <button
+              type="button"
+              className="dt-titlebar-back"
+              title={backLabel}
+              aria-label={backLabel}
+              onClick={onBackToWorkspace}
+            >
+              <ChevronLeft size={16} aria-hidden="true" />
+              {/* Beside the sidebar the arrow stands alone; pages without one have room for words. */}
+              {!onToggleSidebar ? <span>{backLabel}</span> : null}
             </button>
           ) : null}
 
           {modeSwitch ? <DesktopModeSwitch {...modeSwitch} /> : null}
+        </div>
 
-          {onBackToWorkspace ? (
-            <button type="button" className="dt-titlebar-back" onClick={onBackToWorkspace}>
-              <ArrowLeft size={14} />
-              <span>{backLabel}</span>
-            </button>
-          ) : null}
-
+        <div className="dt-titlebar-main">
           {crumb ? (
-            <span className="dt-titlebar-crumb">
-              <span className="dt-titlebar-sep" aria-hidden="true">/</span>
+            <span className="dt-titlebar-crumb" title={crumb}>
               <span key={crumb} className="dt-titlebar-crumb-text">{crumb}</span>
             </span>
           ) : null}
         </div>
-
-        <div className="dt-titlebar-center" />
 
         <div className="dt-titlebar-right">
           {auth?.user ? <NotificationCenter auth={auth} onNotification={onNotification} /> : null}

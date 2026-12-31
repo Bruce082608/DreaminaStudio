@@ -255,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.appearance = appearance
         window.backgroundColor = dark
-            ? NSColor(srgbRed: 20.0 / 255.0, green: 20.0 / 255.0, blue: 23.0 / 255.0, alpha: 1.0)
+            ? NSColor(srgbRed: 26.0 / 255.0, green: 26.0 / 255.0, blue: 26.0 / 255.0, alpha: 1.0)
             : NSColor.white
         if #available(macOS 12.0, *) {
             webView.underPageBackgroundColor = window.backgroundColor

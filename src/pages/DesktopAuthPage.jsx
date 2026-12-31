@@ -1,9 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowRight,
-  Bot,
-  Clapperboard,
-  Cloud,
   Eye,
   EyeOff,
   Loader2,
@@ -20,9 +16,6 @@ import { getServerConfig } from '../utils/nativeBridge';
 import DesktopSettings from '../components/desktop/DesktopSettings';
 import DesktopTitlebar from '../components/desktop/DesktopTitlebar';
 import ServerConfigSheet from '../components/ServerConfigSheet';
-import { motionReduced } from '../utils/motionPreference';
-import wallpaperVideo from '../assets/auth-wallpaper.mp4';
-import wallpaperPoster from '../assets/auth-wallpaper-poster.webp';
 import '../styles/desktop-studio.css';
 
 const AUTH_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -49,13 +42,6 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
   const [serverRevision, setServerRevision] = useState(0);
   const [serverUrlLabel, setServerUrlLabel] = useState('dreamer3.com');
   const [serviceState, setServiceState] = useState('pending');
-  // The moving wallpaper waits a moment so the form is ready first.
-  const [wallpaperEnabled, setWallpaperEnabled] = useState(false);
-  useEffect(() => {
-    if (motionReduced()) return undefined;
-    const timer = window.setTimeout(() => setWallpaperEnabled(true), 900);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const registrationEnabled = siteControl?.registrationEnabled !== false;
   const registrationMessage = siteControl?.registrationMessage || REGISTRATION_CLOSED_MESSAGE;
@@ -220,30 +206,10 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
       />
 
       <main className="dt-auth-stage">
-        <section className="dt-auth-art" aria-hidden="true">
-          {wallpaperEnabled ? (
-            <video autoPlay muted loop playsInline preload="none" poster={wallpaperPoster} tabIndex={-1}>
-              <source src={wallpaperVideo} type="video/mp4" />
-            </video>
-          ) : null}
-          <div className="dt-auth-art-brand">
-            <img src="/dreamina-logo-192.png" alt="" width="30" height="30" draggable="false" />
-            <span>梦之镜</span>
-          </div>
-          <div className="dt-auth-art-copy">
-            <h2>一句话描述，<br />生成你的下一个镜头</h2>
-            <p>视频、图片与 AI 导演分镜都在这里完成，作品和积分与网页端、手机端实时同步。</p>
-            <ul className="dt-auth-art-points">
-              <li style={{ '--i': 0 }}><Clapperboard size={13} />文生视频 · 图生视频</li>
-              <li style={{ '--i': 1 }}><Bot size={13} />AI 导演分镜</li>
-              <li style={{ '--i': 2 }}><Cloud size={13} />多端云同步</li>
-            </ul>
-          </div>
-        </section>
-
         <section className="dt-auth-panel">
           <div className="dt-auth-card">
             <header className="dt-auth-head">
+              <img src="/dreamina-logo-192.png" alt="" width="40" height="40" draggable="false" />
               <h1>{isRegister ? '创建创作账号' : '欢迎回来'}</h1>
               <p>{isRegister ? '注册后即可在桌面端开始创作' : '登录梦之镜继续创作'}</p>
             </header>
@@ -380,7 +346,6 @@ export default function DesktopAuthPage({ mode = 'login', onAuthSuccess, onSwitc
               <button type="submit" className="dt-auth-submit" disabled={isSubmitting}>
                 {isSubmitting ? <Loader2 size={16} className="dt-spin" /> : null}
                 <span>{isSubmitting ? '正在处理…' : isRegister ? '注册并进入工作台' : '登录'}</span>
-                {!isSubmitting ? <ArrowRight size={15} /> : null}
               </button>
             </form>
 
