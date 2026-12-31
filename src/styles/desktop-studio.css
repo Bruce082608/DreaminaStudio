@@ -326,7 +326,7 @@
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
-  color: var(--studio-muted);
+  color: var(--studio-text);
 }
 
 :root.is-native-desktop .dt-titlebar .theme-toggle:hover,
@@ -342,9 +342,16 @@
 }
 
 :root.is-native-desktop .dt-titlebar .theme-toggle svg,
-:root.is-native-desktop .dt-titlebar .notification-bell svg {
-  width: 16px;
-  height: 16px;
+:root.is-native-desktop .dt-titlebar .notification-bell svg,
+.dt-titlebar.has-rail :is(.dt-titlebar-icon, .dt-titlebar-back) svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.5;
+}
+
+.dt-settings-trigger svg {
+  width: 18px;
+  height: 18px;
 }
 
 /* ---------- settings ---------- */
@@ -912,6 +919,7 @@
 
 .workspace-shell.dt-workspace .single-composer {
   position: relative;
+  padding-bottom: 0;
   border: 1px solid var(--dt-composer-line);
   border-radius: 0.875rem;
   background: var(--dt-composer);
