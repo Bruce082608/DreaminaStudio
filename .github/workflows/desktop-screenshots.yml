@@ -1,0 +1,50 @@
+name: Desktop screenshots
+
+# Pictures of the desktop client before (base branch) and after (this branch), kept as a build artifact.
+# Uses made-up data only; nothing is built for release or published.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/browser/desktop-screenshots.spec.ts"
+      - ".github/workflows/desktop-screenshots.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install browser and Chinese fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          npx playwright install --with-deps chromium
+      - name: After
+        run: npx playwright test desktop-screenshots
+        env:
+          DESKTOP_SCREENSHOTS: screenshots/after
+      - name: Before
+        if: always()
+        continue-on-error: true
+        run: |
+          git fetch --depth=1 origin "$BASE_SHA"
+          rm -rf src
+          git checkout "$BASE_SHA" -- src
+          npx playwright test desktop-screenshots
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DESKTOP_SCREENSHOTS: screenshots/before
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-screenshots
+          path: screenshots
+          retention-days: 7
