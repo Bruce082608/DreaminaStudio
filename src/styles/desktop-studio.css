@@ -1233,6 +1233,17 @@
   box-shadow: none;
 }
 
+/* The website fills the whole button in these states, and on hover. */
+.workspace-shell.dt-workspace .single-composer .single-submit-button:is(:hover, :disabled, .is-blocked, .is-warning, .is-submitted) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.workspace-shell.dt-workspace .single-composer[data-toolbar-density] .single-submit-button {
+  gap: 0.6rem;
+  padding: 0;
+}
+
 .workspace-shell.dt-workspace .single-submit-button strong {
   position: absolute;
   width: 1px;
@@ -1554,6 +1565,10 @@
     color-mix(in srgb, var(--dt-canvas) 62%, transparent) 64%,
     var(--dt-canvas) 100%
   );
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-chat:has(> .dt-agent-starters) .agent-composer.is-desktop-composer::before {
+  display: none;
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer.is-desktop-composer:focus-within {
