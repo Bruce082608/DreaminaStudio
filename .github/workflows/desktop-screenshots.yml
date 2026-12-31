@@ -1,20 +1,23 @@
 name: Desktop screenshots
 
-# Pictures of the desktop client before (base branch) and after (this branch), kept as a build artifact.
+# Pictures and measurements of the desktop client on Windows, with the fonts and the display scale its users have.
 # Uses made-up data only; nothing is built for release or published.
 on:
   pull_request:
     paths:
       - "src/**"
-      - "tests/browser/desktop-screenshots.spec.ts"
+      - "tests/browser/desktop-*.ts"
       - ".github/workflows/desktop-screenshots.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   screenshots:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,29 +25,36 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install browser and Chinese fonts
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          npx playwright install --with-deps chromium
-      - name: After
-        run: npx playwright test desktop-screenshots
+      - run: npx playwright install chromium
+      - name: Measure and take pictures
+        run: npx playwright test desktop-typography desktop-font-probe desktop-screenshots
         env:
           DESKTOP_SCREENSHOTS: screenshots/after
-      - name: Before
+      - name: Measure the previous version
         if: always()
         continue-on-error: true
         run: |
-          git fetch --depth=1 origin "$BASE_SHA"
+          git fetch --depth=1 origin 0f274fa3ec8abbdfcf1f39600c49b4a2396b4bcf
           rm -rf src
-          git checkout "$BASE_SHA" -- src
-          npx playwright test desktop-screenshots
+          git checkout 0f274fa3ec8abbdfcf1f39600c49b4a2396b4bcf -- src
+          npx playwright test desktop-typography
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DESKTOP_SCREENSHOTS: screenshots/before
-      - uses: actions/upload-artifact@v4
+      - name: Keep the pictures on a side branch
         if: always()
-        with:
-          name: desktop-screenshots
-          path: screenshots
-          retention-days: 7
+        run: |
+          mv screenshots "$RUNNER_TEMP/shots"
+          git reset -q --hard
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin desktop-ui-screenshots; then
+            git checkout -q -B desktop-ui-screenshots FETCH_HEAD
+            git rm -rq --ignore-unmatch .
+          else
+            git checkout -q --orphan desktop-ui-screenshots
+            git rm -rqf .
+          fi
+          cp -r "$RUNNER_TEMP/shots" screenshots
+          git add -f screenshots
+          git commit -qm "Desktop pictures of $GITHUB_SHA"
+          git push origin desktop-ui-screenshots

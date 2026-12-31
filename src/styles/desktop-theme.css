@@ -8,13 +8,13 @@
 
 @import './fonts.css';
 
-/* Noto Serif SC Bold (SIL Open Font License, see assets/noto-serif-sc/OFL.txt) for
+/* Noto Serif SC Black (SIL Open Font License, see assets/noto-serif-sc/OFL.txt) for
    the greeting, cut down to 3,800 common characters. Rarer ones fall back to the system. */
 @font-face {
   font-family: 'Dreamina Serif';
-  font-weight: 700;
+  font-weight: 900;
   font-display: block;
-  src: url('../assets/noto-serif-sc/common-bold.woff2') format('woff2');
+  src: url('../assets/noto-serif-sc/common-black.woff2') format('woff2');
 }
 
 :root.is-native-desktop {
@@ -26,11 +26,11 @@
   --studio-n200: #e8e8e8;
   --studio-n300: #d9d9d9;
   --studio-n400: #a6a6a6;
-  --studio-n500: #6b6b6b;
+  --studio-n500: #666666;
   --studio-n600: #5c5c5c;
   --studio-n700: #3d3d3d;
   --studio-n800: #262626;
-  --studio-n900: #171717;
+  --studio-n900: #191919;
   --studio-n950: #0a0a0a;
 
   /* Window */
@@ -38,14 +38,16 @@
   --dt-chrome: #fafafa;
   --dt-chrome-hover: rgb(0 0 0 / 4.5%);
   --dt-chrome-press: rgb(0 0 0 / 8%);
-  --dt-selected: rgb(0 0 0 / 7%);
-  --dt-segment: rgb(0 0 0 / 5%);
+  --dt-selected: rgb(0 0 0 / 10%);
+  --dt-segment: rgb(0 0 0 / 9.5%);
   --dt-segment-on: #ffffff;
-  --dt-hairline: #e8e8e8;
+  --dt-hairline: #e5e5e5;
+  --dt-hairline-strong: #dcdcdc;
   --dt-composer: #ffffff;
-  --dt-composer-line: #dedede;
+  --dt-composer-line: #dddddd;
+  --dt-placeholder: #767676;
   --dt-composer-line-focus: #bdbdbd;
-  --dt-composer-shadow: 0 1px 2px rgb(0 0 0 / 3%), 0 4px 16px rgb(0 0 0 / 4%);
+  --dt-composer-shadow: 0 4px 20px rgb(0 0 0 / 3.5%);
   --dt-bubble: #f2f2f2;
   /* Work in progress: running tasks, typing dots, connecting. */
   --dt-working: #d4764e;
@@ -86,8 +88,17 @@
   --studio-radius-card: 0.75rem;
 
   --dt-serif: 'Dreamina Serif', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong, serif;
-  --dt-font: "Inter Variable", Inter, "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
-    "Microsoft YaHei UI", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  /* The system's own Chinese interface font for Chinese and Latin alike, so both share
+     one stroke and one baseline: YaHei UI on Windows, San Francisco with PingFang on macOS. */
+  --dt-font: -apple-system, "Microsoft YaHei UI", "Microsoft YaHei", "Inter Variable", system-ui, "PingFang SC", "Noto Sans SC", sans-serif;
+
+  /* Type. 14px for everything one reads or presses, 12px for group labels and notes,
+     15px in the message box, 32px for the greeting; no letter spacing anywhere. */
+  --studio-text-xs: 0.75rem;
+  --studio-text-sm: 0.875rem;
+  --studio-text-md: 0.875rem;
+  --dt-text-input: 0.9375rem;
+  --dt-text-greeting: 2rem;
 }
 
 :root.is-native-desktop[data-theme='dark'] {
@@ -98,25 +109,27 @@
   --studio-n200: #353535;
   --studio-n300: #474747;
   --studio-n400: #7d7d7d;
-  --studio-n500: #9c9c9c;
+  --studio-n500: #9e9e9e;
   --studio-n600: #b3b3b3;
   --studio-n700: #cfcfcf;
   --studio-n800: #e2e2e2;
-  --studio-n900: #f0f0f0;
+  --studio-n900: #efefef;
   --studio-n950: #ffffff;
 
-  --dt-canvas: #1a1a1a;
-  --dt-chrome: #212121;
+  --dt-canvas: #191919;
+  --dt-chrome: #1f1f1f;
   --dt-chrome-hover: rgb(255 255 255 / 6%);
   --dt-chrome-press: rgb(255 255 255 / 10%);
-  --dt-selected: rgb(255 255 255 / 11%);
-  --dt-segment: rgb(255 255 255 / 6%);
-  --dt-segment-on: #3a3a3a;
+  --dt-selected: rgb(255 255 255 / 14.7%);
+  --dt-segment: #2a2a2a;
+  --dt-segment-on: #555555;
   --dt-hairline: #303030;
-  --dt-composer: #2b2b2b;
-  --dt-composer-line: #3b3b3b;
+  --dt-hairline-strong: #3a3a3a;
+  --dt-composer: #303030;
+  --dt-composer-line: #404040;
+  --dt-placeholder: #8e8e8e;
   --dt-composer-line-focus: #5a5a5a;
-  --dt-composer-shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 6px 20px rgb(0 0 0 / 18%);
+  --dt-composer-shadow: 0 4px 20px rgb(0 0 0 / 4%);
   --dt-bubble: #2e2e2e;
   --dt-working: #e08a63;
 
@@ -154,4 +167,9 @@
 :root.is-native-desktop body,
 :root.is-native-desktop :is(.dt-shell, .workspace-shell, .studio-layer, .admin-shell) {
   font-family: var(--dt-font);
+}
+
+/* Characters sit at their natural distance, as in the system's own windows. */
+:root.is-native-desktop body * {
+  letter-spacing: normal;
 }

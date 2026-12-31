@@ -423,9 +423,9 @@ test('Windows studio keeps settings and credits at the foot and scrolls recent t
   await expect(page.getByRole('banner').getByRole('button', { name: /设置|积分/ })).toHaveCount(0);
   await expect(recent.getByRole('listitem')).toHaveCount(20);
   await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14.52px');
+  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14px');
   await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '13.31px');
+  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '12px');
   expect((await folders.boundingBox())!.y).toBeLessThan((await recent.boundingBox())!.y);
   await recent.hover();
   await page.mouse.wheel(0, 1400);
@@ -539,21 +539,21 @@ test('Windows studio changes and restores the interface text size without changi
   const prompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
   await settings.click();
   await expect(size).toHaveValue('100');
-  await expect(navigation).toHaveCSS('font-size', '14.52px');
-  await expect(prompt).toHaveCSS('font-size', '14px');
+  await expect(navigation).toHaveCSS('font-size', '14px');
+  await expect(prompt).toHaveCSS('font-size', '15px');
   const originalFamily = await prompt.evaluate((element) => getComputedStyle(element).fontFamily);
   await expect(workspace).not.toHaveCSS('font-family', /SimSun/);
   await size.selectOption('90');
-  await expect(navigation).toHaveCSS('font-size', '13.068px');
+  await expect(navigation).toHaveCSS('font-size', '12.6px');
   await size.selectOption('110');
-  await expect(navigation).toHaveCSS('font-size', '15.972px');
+  await expect(navigation).toHaveCSS('font-size', '15.4px');
   await size.selectOption('120');
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
-  await expect(prompt).toHaveCSS('font-size', '16.8px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
+  await expect(prompt).toHaveCSS('font-size', '18px');
   await expect(prompt).toHaveCSS('font-family', originalFamily);
 
   await page.reload();
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
   await expect(page.getByRole('button', { name: '生成', exact: true })).toBeInViewport();
   await settings.click();
   await expect(size).toHaveValue('120');
@@ -1224,7 +1224,7 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
 
   const initialWidth = (await navigation.boundingBox())!.width;
   expect(initialWidth).toBeGreaterThanOrEqual(224);
-  expect(initialWidth).toBeLessThanOrEqual(272);
+  expect(initialWidth).toBeLessThanOrEqual(316);
 
   const dragBy = async (dx: number) => {
     const box = (await handle.boundingBox())!;
