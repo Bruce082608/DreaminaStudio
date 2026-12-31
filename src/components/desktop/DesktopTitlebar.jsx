@@ -186,9 +186,9 @@ export default function DesktopTitlebar({
         onDoubleClick={handleBarDoubleClick}
       >
         <div className="dt-titlebar-side">
-          <span className="dt-titlebar-brand">
-            <img src="/dreamina-logo-192.png" alt="" width="18" height="18" draggable="false" />
-            <strong>梦之镜</strong>
+          <span className="dt-titlebar-brand" title="梦之镜">
+            <img src="/dreamina-logo-192.png" alt={onToggleSidebar ? '梦之镜' : ''} width="18" height="18" draggable="false" />
+            {!onToggleSidebar ? <strong>梦之镜</strong> : null}
           </span>
 
           {onToggleSidebar ? (

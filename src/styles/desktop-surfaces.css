@@ -7,13 +7,54 @@
 
 /* ---------- icons ---------- */
 
-/* The shared two-tone icons keep their shapes and take the client's greys. */
-:root.is-native-desktop .studio-icon {
-  filter: grayscale(1) contrast(0.9);
+/* The client draws its icons as lines (AdaptiveIcon.jsx). Marks of AI services
+   keep their shape and drop their colour; menus of models name them in words. */
+:root.is-native-desktop .local-agent-brand-icon {
+  filter: grayscale(1) contrast(1.4) brightness(0.45);
 }
 
-:root.is-native-desktop[data-theme='dark'] .studio-icon {
-  filter: grayscale(1) brightness(1.7);
+:root.is-native-desktop[data-theme='dark'] .local-agent-brand-icon {
+  filter: grayscale(1) brightness(2);
+}
+
+:root.is-native-desktop .workspace-shell :is(.single-dropdown-option-visual.has-logo, .single-dropdown-option-visual.group),
+:root.is-native-desktop .workspace-shell .single-dropdown-group-back img {
+  display: none;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option:has(> .has-logo) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-group:has(> .group) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-series button[aria-pressed="true"] {
+  background: var(--dt-selected);
+  color: var(--studio-ink);
+  font-weight: 500;
+}
+
+/* Icons that carry the brand colour on the website. */
+:root.is-native-desktop .profile-shell .profile-aside svg,
+:root.is-native-desktop .notification-panel :is(.tone-brand, .tone-warm, .tone-success) .notification-icon {
+  color: var(--studio-muted);
+}
+
+:root.is-native-desktop .notification-panel .notification-icon {
+  background: var(--dt-segment);
+}
+
+:root.is-native-desktop .credits-shell .credits-kicker,
+:root.is-native-desktop .workspace-shell .history-output-tag {
+  background: var(--dt-segment);
+  color: var(--studio-muted);
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-mark,
+:root.is-native-desktop .asset-library-panel .asset-photo-stack {
+  display: none;
 }
 
 /* ---------- menus ---------- */

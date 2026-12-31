@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Check, ChevronDown, Clapperboard, Folder, History, Image, Images, Inbox, Lightbulb, Loader2, MessageSquare,
-  MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
+  Check, ChevronDown, Folder, History, Images, Inbox, Lightbulb, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
 } from 'lucide-react';
 import { getTaskTypeOption } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
@@ -150,6 +149,7 @@ export default function DesktopRail({
   const directorMode = primaryMode === 'agent';
   const { conversations = [], loading: historyLoading = true, error: historyError, activeId: activeConversationId, pendingIds } = agentHistory || {};
   const newSessionLabel = directorMode ? '新建会话' : '新建创作';
+  const onNewPage = view === 'create' ? !activeRunId : view === 'agent' && !conversations.some(({ id }) => id === activeConversationId);
   const foldersCollapsed = Boolean(sectionCollapsed.folders);
   const recentCollapsed = Boolean(sectionCollapsed.recent);
   const conversationsCollapsed = Boolean(sectionCollapsed.conversations);
@@ -249,7 +249,7 @@ export default function DesktopRail({
     setEditingValue('');
   }
 
-  function renderManagedRow({ item, current, icon, detail, status, placeholder, onOpen }) {
+  function renderManagedRow({ item, current, detail, status, placeholder, onOpen }) {
     const isMenuOpen = openMenu?.key === item.key;
     return (
       <li
@@ -303,7 +303,6 @@ export default function DesktopRail({
               title={detail ? `${item.title}\n${detail}` : item.title}
               onClick={onOpen}
             >
-              {icon}
               {/* One line per task: finished ones need no status, so it stays for screen readers only. */}
               {detail ? (
                 <span>
@@ -401,7 +400,7 @@ export default function DesktopRail({
       <div className="dt-rail-head">
         <button
           type="button"
-          className="dt-rail-item dt-rail-add"
+          className={`dt-rail-item dt-rail-add${onNewPage ? ' is-current' : ''}`}
           title={`${newSessionLabel} (Ctrl+N)`}
           aria-label={newSessionLabel}
           data-shortcut="Ctrl N"
@@ -516,7 +515,6 @@ export default function DesktopRail({
                 {conversations.map((conversation) => renderManagedRow({
                   item: conversationItem(conversation),
                   current: conversation.id === activeConversationId,
-                  icon: <MessageSquare size={16} aria-hidden="true" />,
                   onOpen: () => onOpenConversation(conversation.id),
                 }))}
               </ul>
@@ -563,11 +561,9 @@ export default function DesktopRail({
                   </li>
                 ) : projects.map((project) => {
                   const type = railProjectType(project);
-                  const Icon = project.mediaType === 'image' ? Image : Clapperboard;
                   return renderManagedRow({
                     item: projectItem(project, type),
                     current: view === 'create' && activeRunId === project.id,
-                    icon: <Icon size={16} aria-hidden="true" />,
                     detail: `${type.label} · ${runStatusLabels[project.status] || project.status}`,
                     status: project.status,
                     placeholder: project.idea?.trim() || type.label,

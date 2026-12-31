@@ -33,7 +33,6 @@ import {
   Search,
   Square,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import {
   DirectorFramesVideoIcon,
@@ -1502,33 +1501,8 @@ function ChatPane({
         {pageError ? <p role="alert" className="agent-error">{pageError} <button type="button" onClick={() => changeMessagePage(false)}>读取最新消息</button></p> : null}
         {messages.length === 0 ? (
           workspaceMode ? (
-            <div className="agent-welcome is-desktop-claude">
-              <div className="dt-agent-empty-stack">
-                <div className="dt-agent-empty-card has-mascot">
-                  <span className="dt-agent-mascot" aria-hidden="true">
-                    <StudioDirectorIcon size={24} />
-                  </span>
-                  {DIRECTOR_STARTERS.map((starter) => (
-                    <button key={starter.title} type="button" className="dt-agent-empty-row" onClick={() => fillStarter(starter)}>
-                      <starter.icon size={15} aria-hidden="true" />
-                      <span>{starter.title}</span>
-                      <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
-                    </button>
-                  ))}
-                </div>
-                <div className="dt-agent-empty-card">
-                  <button type="button" className="dt-agent-empty-row" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>
-                    <Zap size={15} aria-hidden="true" />
-                    <span>查积分</span>
-                    <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
-                  </button>
-                  <button type="button" className="dt-agent-empty-row" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>
-                    <History size={15} aria-hidden="true" />
-                    <span>查任务进度</span>
-                    <ArrowRight size={14} className="dt-agent-empty-arrow" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
+            <div className="agent-welcome is-desktop">
+              <h2>今天想拍点什么？</h2>
             </div>
           ) : (
             <DirectorWelcome onFill={fillStarter} />
@@ -1661,6 +1635,15 @@ function ChatPane({
           </>
         )}
       </form>
+      {workspaceMode && messages.length === 0 && !pinnedPlan ? (
+        <div className="dt-agent-starters">
+          {DIRECTOR_STARTERS.map((starter) => (
+            <button key={starter.title} type="button" onClick={() => fillStarter(starter)}>{starter.title}</button>
+          ))}
+          <button type="button" onClick={() => fillStarter({ text: '我还有多少积分？最近都花在哪了？' })}>查积分</button>
+          <button type="button" onClick={() => fillStarter({ text: '我最近的生成任务进度怎么样？' })}>查任务进度</button>
+        </div>
+      ) : null}
     </>
   );
 }

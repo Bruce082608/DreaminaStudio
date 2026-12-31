@@ -16,7 +16,8 @@
 
 :root.is-native-desktop {
   --dt-titlebar-h: 40px;
-  --dt-rail-expanded-w: 14rem;
+  /* 14rem in a small window, up to 17rem in a large one. */
+  --dt-rail-expanded-w: clamp(14rem, 21vw, 17rem);
   --dt-rail-w: var(--dt-rail-expanded-w);
   /* Docked panels, drawers and menus measure from the bottom of the header. */
   --studio-header-height: var(--dt-titlebar-h);
@@ -99,7 +100,6 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: stretch;
   height: var(--dt-titlebar-h);
-  border-bottom: 1px solid var(--dt-hairline);
   background: var(--dt-canvas);
   color: var(--studio-text);
   font-size: var(--studio-text-sm);
@@ -124,13 +124,12 @@
 }
 
 .dt-titlebar-side {
-  gap: 2px;
+  gap: 4px;
   padding: 0 8px 0 12px;
 }
 
 /* Over the sidebar the strip takes its width and colour, so both read as one column. */
 .dt-titlebar.has-rail:not(.is-rail-collapsed) .dt-titlebar-side {
-  container: dt-side / inline-size;
   width: var(--dt-rail-w);
   border-right: 1px solid var(--dt-hairline);
   background: var(--dt-chrome);
@@ -146,7 +145,7 @@
 }
 
 .dt-titlebar.is-macos.has-rail:not(.is-rail-collapsed) .dt-titlebar-side {
-  min-width: 212px;
+  min-width: 216px;
 }
 
 .dt-titlebar-main {
@@ -184,18 +183,12 @@
   font-weight: 600;
 }
 
-@container dt-side (max-width: 12.2rem) {
-  .dt-titlebar-brand strong {
-    display: none;
-  }
-}
-
 .dt-titlebar-crumb {
   display: block;
   min-width: 0;
   overflow: hidden;
-  color: var(--studio-text);
-  font-weight: 500;
+  color: var(--studio-faint);
+  font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -249,9 +242,9 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 26px;
+  height: 28px;
   margin-left: auto;
-  padding: 2px;
+  padding: 1px;
   border-radius: 8px;
   background: var(--dt-segment);
 }
@@ -269,7 +262,7 @@
   width: var(--indicator-w, 0px);
   height: var(--indicator-h, 0px);
   translate: var(--indicator-x, 0px) var(--indicator-y, 0px);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--dt-segment-on);
   box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 5%);
   pointer-events: none;
@@ -293,11 +286,11 @@
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 22px;
+  width: 34px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--studio-faint);
   line-height: 1;
@@ -306,8 +299,8 @@
 }
 
 .dt-mode-switch-btn svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   stroke-width: 1.75;
 }
 
@@ -618,10 +611,10 @@
 /* ---------- workspace: title bar, rail and the canvas ---------- */
 
 .workspace-shell.dt-workspace {
-  --dt-composer-width: min(46rem, calc(100% - clamp(2rem, 6%, 4rem)));
+  --dt-composer-width: min(42rem, calc(100% - clamp(2rem, 6%, 4rem)));
   --dt-page-width: min(56rem, calc(100% - clamp(2rem, 6%, 4rem)));
   --dt-dock-bottom: clamp(0.5rem, 1.25vh, 0.875rem);
-  --dt-input-min-height: clamp(3.4rem, 7vh, 4.25rem);
+  --dt-input-min-height: clamp(2.75rem, 6.5vh, 3.4rem);
   display: grid;
   grid-template-columns: var(--dt-rail-w) minmax(0, 1fr);
   grid-template-rows: var(--dt-titlebar-h) auto auto minmax(0, 1fr);
@@ -822,7 +815,7 @@
 }
 
 .workspace-shell.dt-workspace .dt-studio-view.is-idle > :is(.single-clip-stage, .single-clip-stage.is-compact) {
-  padding-bottom: clamp(3rem, calc(50vh - 11rem), 18rem);
+  padding-bottom: clamp(3rem, calc(50vh - 9.5rem), 20rem);
 }
 
 .workspace-shell.dt-workspace .dt-studio-view.is-active > :is(.single-clip-stage, .single-clip-stage.is-compact) {
@@ -834,61 +827,63 @@
   margin: 0.55rem 0 0;
 }
 
-.workspace-shell.dt-workspace .task-switch {
-  justify-content: flex-start;
-  gap: 0.35rem;
-  margin-bottom: 0.45rem;
+/* The task type menu: 视频 / 图片 on top, their task types as rows below. */
+.workspace-shell.dt-workspace .dt-task-type-menu {
+  width: 13rem;
+  max-height: min(22rem, var(--dropdown-available-height, 60vh));
+  padding: 5px;
 }
 
-/* Reserve the cat's click target only while docked on the composer. */
-@media (min-width: 721px) {
-  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
-    padding-inline-end: calc(60px + 1.45rem);
-  }
+.workspace-shell.dt-workspace .dt-task-type-menu[data-placement='above'] {
+  top: auto;
+  bottom: calc(100% + 0.5rem);
 }
-@media (max-width: 720px) {
-  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
-    margin-bottom: 48px;
-  }
-  .workspace-shell.dt-workspace .task-switch + .single-composer:has(> .workspace-pet:not(.is-floating)) {
-    margin-top: 0;
-  }
+
+.workspace-shell.dt-workspace .task-switch {
+  display: grid;
+  gap: 5px;
+  min-height: 0;
+  margin: 0;
 }
 
 .workspace-shell.dt-workspace .task-kind-toggle {
-  padding: 2px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 1px;
   border-radius: 8px;
   background: var(--dt-segment);
 }
 
-.workspace-shell.dt-workspace .task-kind-toggle button,
-.workspace-shell.dt-workspace .single-task-tab {
-  height: 1.625rem;
-  padding: 0 0.62rem;
-  border-radius: 6px;
-  font-size: var(--studio-text-xs);
-}
-
-.workspace-shell.dt-workspace .single-task-tabs {
-  justify-content: flex-start;
-}
-
-@media (max-width: 860px) {
-  .workspace-shell.dt-workspace .task-kind-toggle button,
-  .workspace-shell.dt-workspace .single-task-tab {
-    padding-inline: 0.31rem;
-  }
-}
-
-.workspace-shell.dt-workspace .task-kind-toggle button.active,
-.workspace-shell.dt-workspace .single-task-tab.active {
-  font-weight: 500;
+.workspace-shell.dt-workspace .task-kind-toggle button {
+  justify-content: center;
+  height: 1.75rem;
+  padding: 0 0.6rem;
+  border-radius: 7px;
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
 }
 
 .workspace-shell.dt-workspace .task-kind-toggle[data-indicator]::before {
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--dt-segment-on);
   box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.workspace-shell.dt-workspace .single-task-tabs {
+  display: grid;
+  gap: 0;
+  overflow-y: auto;
+}
+
+.workspace-shell.dt-workspace .single-task-tab {
+  justify-content: space-between;
+  height: 2rem;
+  padding: 0 0.55rem;
+  border: 0;
+  border-radius: 7px;
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
 }
 
 .workspace-shell.dt-workspace .single-task-tab:hover:not(:disabled) {
@@ -897,8 +892,8 @@
 
 .workspace-shell.dt-workspace .single-task-tabs[data-indicator]::before,
 .workspace-shell.dt-workspace .single-task-tab.active {
-  border-color: transparent;
-  border-radius: 6px;
+  border: 0;
+  border-radius: 7px;
   background: var(--dt-selected);
   color: var(--studio-ink);
   box-shadow: none;
@@ -911,7 +906,7 @@
 .workspace-shell.dt-workspace .single-composer {
   position: relative;
   border: 1px solid var(--dt-composer-line);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--dt-composer);
   box-shadow: var(--dt-composer-shadow);
   transition: border-color var(--studio-fast) ease;
@@ -993,12 +988,11 @@
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.has-items {
-  background: var(--studio-brand-soft);
-  color: var(--studio-brand-ink);
+  background: var(--dt-selected);
 }
 
-.workspace-shell.dt-workspace .single-reference-trigger.has-items .single-dropdown-trigger-icon {
-  color: var(--studio-brand);
+.workspace-shell.dt-workspace .single-reference-trigger :is(.single-dropdown-trigger-icon, span, strong) {
+  color: var(--studio-text);
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.has-error {
@@ -1007,7 +1001,7 @@
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.is-open {
-  box-shadow: inset 0 0 0 1px var(--studio-brand-line);
+  box-shadow: inset 0 0 0 1px var(--studio-line-hover);
 }
 
 .workspace-shell.dt-workspace .dt-ref-popover {
@@ -1229,41 +1223,64 @@
   background: var(--dt-chrome-hover);
 }
 
+/* The cost reads as quiet text; the action itself is one small square button. */
 .workspace-shell.dt-workspace .single-submit-button {
-  min-height: 1.875rem;
-  gap: 0.4rem;
-  padding: 0 0.25rem 0 0.7rem;
+  gap: 0.6rem;
+  min-height: 2rem;
+  padding: 0;
   border-radius: 9px;
+  background: transparent;
   box-shadow: none;
 }
 
 .workspace-shell.dt-workspace .single-submit-button strong {
-  font-size: var(--studio-text-sm);
-  font-weight: 500;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.workspace-shell.dt-workspace .single-submit-cost {
+  color: var(--studio-faint);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .single-submit-button.is-warning .single-submit-cost {
+  color: var(--studio-warm);
 }
 
 .workspace-shell.dt-workspace .single-submit-icon {
-  flex: 0 0 1.5rem;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 6px;
+  flex: 0 0 2rem;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 9px;
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+}
+
+.workspace-shell.dt-workspace .single-submit-button:hover:not(:disabled, .is-blocked) .single-submit-icon {
+  background: var(--studio-accent-strong);
+}
+
+.workspace-shell.dt-workspace .single-submit-button:is(:disabled, .is-blocked):not(.is-submitted) .single-submit-icon {
+  background: var(--dt-selected);
+  color: var(--studio-faint);
 }
 
 .workspace-shell.dt-workspace .single-submit-icon > svg {
-  flex: 0 0 0.95rem;
-  width: 0.95rem;
-  height: 0.95rem;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
 }
 
+/* One row of quiet controls under the box: what to make and where on the left, with what on the right. */
 .dt-composer-foot {
   container: desktop-foot / inline-size;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem;
-  padding: 0.42rem 0.2rem 0;
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
+  gap: 0.15rem;
+  padding: 0.4rem 0.35rem 0;
 }
 
 .dt-composer-foot .folder-picker {
@@ -1271,48 +1288,59 @@
   min-width: 0;
 }
 
-.dt-composer-foot .folder-picker-trigger {
-  height: 1.75rem;
-  padding: 0 0.45rem;
-  border-radius: 7px;
-  color: var(--studio-muted);
-  font-size: var(--studio-text-xs);
-}
-
-.dt-composer-foot .folder-picker-trigger:hover:not(:disabled),
-.dt-composer-foot .folder-picker.is-open .folder-picker-trigger {
-  background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
-}
-
 .dt-composer-foot-right {
   display: flex;
-  align-items: center;
-  gap: 0.2rem;
-  margin-left: auto;
-  min-width: 0;
   flex: 0 1 auto;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 0;
+  margin-left: auto;
 }
 
-.dt-composer-foot .single-toolbar-control {
-  height: 1.75rem;
+.dt-workspace .dt-composer-foot :is(.single-toolbar-control, .folder-picker-trigger, .single-composer-clear) {
+  height: 1.875rem;
   border: 0;
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
-  color: var(--studio-muted);
+  color: var(--studio-text);
+  font-size: var(--studio-text-md);
 }
 
-.dt-composer-foot .single-toolbar-control:hover,
-.dt-composer-foot .single-toolbar-control.is-open {
+.dt-workspace .dt-composer-foot :is(.single-toolbar-control:is(:hover, .is-open), .folder-picker-trigger:hover:not(:disabled), .folder-picker.is-open .folder-picker-trigger, .single-composer-clear:hover:not(:disabled)) {
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
-.dt-composer-foot .single-dropdown-trigger {
-  padding: 0 0.45rem;
-  gap: 0.35rem;
-  font-size: var(--studio-text-xs);
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger, .folder-picker-trigger) {
+  gap: 0.4rem;
+  padding: 0 0.5rem;
+}
+
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger, .folder-picker-trigger) > strong {
+  color: inherit;
+  font-size: var(--studio-text-md);
+  font-weight: 400;
+}
+
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger-icon, .folder-picker-trigger > svg) {
+  color: inherit;
+}
+
+.dt-workspace .dt-composer-foot :is(.single-dropdown-chevron, .folder-picker-chevron) {
+  color: var(--studio-faint);
+}
+
+/* The words 输出到 and the model's mark stay in the accessible name and the menu. */
+.dt-workspace .dt-composer-foot .folder-picker-trigger > span,
+.dt-workspace .dt-composer-foot .is-model .single-dropdown-trigger > span,
+.dt-workspace .dt-composer-foot .single-params-control .composer-studio-icon {
+  display: none;
+}
+
+.dt-composer-foot .dt-task-type {
+  position: relative;
+  flex: none;
 }
 
 .dt-composer-foot .single-dropdown-control.is-model {
@@ -1321,63 +1349,50 @@
   max-width: 15.5rem;
 }
 
-.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger > span:not(.single-dropdown-trigger-logo) {
-  display: none;
-}
-
-.dt-composer-foot .single-dropdown-trigger-logo {
-  width: 1.05rem;
-  height: 1.05rem;
-  padding: 1.5px;
-  border-radius: 5px;
-}
-
-.dt-composer-foot .single-params-control .composer-studio-icon {
-  width: 1rem;
-  height: 1rem;
-}
-
-/* Apply the new width in the resize frame, before React's ResizeObserver. */
-@container desktop-foot (max-width: 34rem) {
-  .dt-composer-foot .single-params-control {
-    flex: none;
-    width: 1.9rem;
-  }
-
-  .dt-composer-foot .single-params-control .single-dropdown-trigger {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .dt-composer-foot .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
-    display: none;
-  }
-}
-
-.dt-composer-foot .single-composer-clear {
-  display: inline-flex;
-  align-items: center;
+.dt-workspace .dt-composer-foot .single-composer-clear {
+  display: grid;
   flex: none;
-  gap: 0.28rem;
-  height: 1.7rem;
-  padding: 0 0.45rem;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
-  cursor: pointer;
-  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
+  place-items: center;
+  width: 1.875rem;
+  padding: 0;
+  color: var(--studio-muted);
 }
 
-.dt-composer-foot .single-composer-clear:hover:not(:disabled) {
-  background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
+.dt-workspace .dt-composer-foot .single-composer-clear > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .dt-composer-foot .single-composer-clear:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* In a narrow window the parameters fold into their icon. Applied in the
+   resize frame, before React's ResizeObserver. */
+@container desktop-foot (max-width: 34rem) {
+  .dt-workspace .dt-composer-foot .single-params-control {
+    flex: none;
+    width: 1.875rem;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .single-dropdown-trigger {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .composer-studio-icon {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
+    display: none;
+  }
 }
 
 .workspace-shell.dt-workspace .prompt-resize-handle {
@@ -1387,8 +1402,9 @@
   padding-top: 0;
 }
 
+/* The drag bar only shows while the pointer is on the top edge. */
 .workspace-shell.dt-workspace .prompt-resize-handle:not(:hover, :focus-visible, .is-dragging) > span {
-  background: var(--studio-n300);
+  background: transparent;
 }
 
 .workspace-shell.dt-workspace .single-toolbar-control.is-open .single-dropdown-chevron {
@@ -1458,90 +1474,53 @@
   padding-bottom: 2.25rem;
 }
 
-.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop-claude {
+/* A new conversation opens like the creation page: a greeting, the box, then a few suggestions. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop {
+  display: grid;
   flex: 1;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem 0;
-  text-align: left;
+  align-content: end;
+  justify-items: center;
+  padding: 0 0 1.75rem;
+  text-align: center;
 }
 
-.dt-agent-empty-stack {
-  display: grid;
-  gap: 0.75rem;
-  width: min(24rem, 100%);
+.workspace-shell.dt-workspace .studio-agent-panel .agent-chat:has(> .dt-agent-starters) > .agent-message-list {
+  flex: 1 1 0;
+  padding-block: 0;
 }
 
-.dt-agent-empty-card {
-  position: relative;
-  display: grid;
-  border: 1px solid var(--studio-line);
-  border-radius: 12px;
-  background: var(--studio-surface);
-  animation: studio-rise-in 280ms var(--studio-ease-out) backwards;
-}
-
-.dt-agent-empty-card:nth-child(2) {
-  animation-delay: 50ms;
-}
-
-.dt-agent-mascot {
-  display: none;
-}
-
-.dt-workspace .dt-agent-empty-row {
+.dt-agent-starters {
   display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  width: 100%;
-  padding: 0.6rem 0.8rem;
-  border: 0;
+  flex: 0.8 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: center;
+  gap: 0.4rem;
+  width: var(--dt-composer-width);
+  margin-inline: auto;
+  padding-top: 0.75rem;
+}
+
+.dt-workspace .dt-agent-starters button {
+  height: 1.875rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
   background: transparent;
-  color: var(--studio-ink);
-  font-size: var(--studio-text-sm);
-  font-weight: 400;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--studio-fast) ease;
-}
-
-.dt-agent-empty-row + .dt-agent-empty-row {
-  border-top: 1px solid var(--dt-hairline);
-}
-
-.dt-agent-empty-card > .dt-agent-empty-row:first-of-type {
-  border-radius: 11px 11px 0 0;
-}
-
-.dt-agent-empty-card > .dt-agent-empty-row:last-of-type {
-  border-radius: 0 0 11px 11px;
-}
-
-.dt-agent-empty-row svg:first-child {
-  flex: none;
   color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  cursor: pointer;
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.dt-agent-empty-row span {
-  flex: 1;
-  min-width: 0;
-}
-
-.dt-agent-empty-arrow {
-  flex: none;
-  color: var(--studio-faint);
-  opacity: 0;
-  translate: -3px 0;
-  transition: opacity var(--studio-fast) ease, translate var(--studio-fast) var(--studio-ease-out);
-}
-
-.dt-workspace .dt-agent-empty-row:hover {
+.dt-workspace .dt-agent-starters button:hover {
   background: var(--dt-chrome-hover);
+  color: var(--studio-ink);
 }
 
-.dt-workspace .dt-agent-empty-row:hover .dt-agent-empty-arrow {
-  opacity: 1;
-  translate: 0 0;
+/* The title bar already names the conversation. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-panel-header:not(:has([aria-label='返回对话'])) .agent-panel-title {
+  visibility: hidden;
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel :is(.agent-conversation-retries, .agent-composer, .agent-pinned-plan) {
@@ -1584,9 +1563,9 @@
 
 .dt-agent-card {
   position: relative;
-  padding: 0.45rem 0.5rem;
+  padding: 0.7rem 0.55rem 0.5rem;
   border: 1px solid var(--dt-composer-line);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--dt-composer);
   box-shadow: var(--dt-composer-shadow);
   transition: border-color var(--studio-fast) ease;
@@ -1602,19 +1581,21 @@
 }
 
 .dt-agent-input-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.45rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.45rem;
 }
 
 .workspace-shell.dt-workspace .dt-agent-input-row .agent-attach-button {
-  flex: none;
-  width: 2rem;
-  height: 2rem;
+  grid-row: 2;
+  grid-column: 1;
+  width: 1.875rem;
+  height: 1.875rem;
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--studio-muted);
+  color: var(--studio-text);
 }
 
 .workspace-shell.dt-workspace .dt-agent-input-row .agent-attach-button:hover:not(:disabled) {
@@ -1623,16 +1604,19 @@
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer.is-desktop-composer textarea {
-  flex: 1;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  width: 100%;
   min-width: 0;
-  min-height: 2rem;
+  min-height: 2.5rem;
   max-height: 11rem;
-  padding: 0.25rem 0.15rem;
+  padding: 0 0.4rem;
   field-sizing: content;
 }
 
 .workspace-shell.dt-workspace .dt-agent-input-row .agent-send {
-  flex: none;
+  grid-row: 2;
+  grid-column: 3;
   width: 1.875rem;
   height: 1.875rem;
   border-radius: 9px;
@@ -1664,11 +1648,27 @@
 
 .workspace-shell.dt-workspace .dt-agent-subbar .agent-composer-tools .single-dropdown-trigger {
   padding: 0 0.45rem;
-  font-size: var(--studio-text-xs);
+  font-size: var(--studio-text-sm);
+}
+
+.workspace-shell.dt-workspace .dt-agent-subbar .single-dropdown-trigger > strong {
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .dt-agent-subbar .single-dropdown-trigger-icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--studio-text);
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer-resize::after {
-  opacity: 0.45;
+  opacity: 0;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-composer-resize:is(:hover, :focus-visible)::after {
+  opacity: 1;
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan {
@@ -1701,29 +1701,16 @@
   text-align: center;
 }
 
-.dt-welcome-heading {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.65rem;
-  animation: studio-rise-in 300ms var(--studio-ease-out) backwards;
-}
-
-.dt-welcome-mark {
-  display: block;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-}
-
-.dt-welcome h1 {
+.dt-welcome h1,
+.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop h2 {
   margin: 0;
   color: var(--studio-ink);
-  font-size: clamp(1.45rem, 2.2vw, 1.75rem);
-  font-weight: 500;
-  letter-spacing: -0.015em;
-  line-height: 1.25;
+  font-family: var(--dt-serif);
+  font-size: clamp(1.6rem, 2.5vw, 2rem);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  animation: studio-rise-in 300ms var(--studio-ease-out) backwards;
 }
 
 .dt-timeline {
@@ -2024,10 +2011,10 @@
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 1px;
+  gap: 2px;
   min-height: 0;
   overflow: hidden;
-  padding: 0.5rem 0.5rem 0.4rem;
+  padding: 0.35rem 0.5rem 0.4rem;
   border-right: 1px solid var(--dt-hairline);
   background: var(--dt-chrome);
   font-size: 0.9075rem;
@@ -2074,7 +2061,7 @@
 .dt-rail-content {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 1.5rem;
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
@@ -2133,7 +2120,7 @@
 .dt-rail-group,
 .dt-rail-section ul {
   display: grid;
-  gap: 1px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2144,11 +2131,11 @@
 }
 
 .dt-rail-section h2 {
-  margin: 0 0 0.1rem;
+  margin: 0 0 0.2rem;
   padding: 0;
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .dt-rail-section-head {
@@ -2199,7 +2186,7 @@
   justify-content: flex-start;
   gap: 0.2rem;
   width: 100%;
-  padding: 0.22rem 0.5rem;
+  padding: 0.22rem 0.6rem;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2307,11 +2294,11 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.65rem;
   width: 100%;
   min-width: 0;
-  min-height: 30px;
-  padding: 0.2rem 0.5rem;
+  min-height: 32px;
+  padding: 0.2rem 0.6rem;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -2326,7 +2313,7 @@
 .dt-rail-item > svg {
   stroke-width: 1.75;
   flex: none;
-  color: var(--studio-muted);
+  color: inherit;
 }
 
 .dt-rail-item > span,
@@ -2359,17 +2346,13 @@
   cursor: default;
 }
 
-.dt-workspace .dt-rail-item:is([aria-current], [aria-pressed='true']) {
+.dt-workspace .dt-rail-item:is([aria-current], [aria-pressed='true'], .is-current) {
   background: var(--dt-selected);
   color: var(--studio-ink);
 }
 
 .dt-rail-nav[data-indicator] .dt-rail-item:is([aria-current], [aria-pressed='true']) {
   background: transparent;
-}
-
-.dt-rail-item:not(.dt-rail-conversation):is([aria-current], [aria-pressed='true']) > svg {
-  color: var(--studio-ink);
 }
 
 .dt-rail-project > span {
@@ -2604,8 +2587,7 @@
   display: flex;
   flex: 1;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
+    gap: 0.5rem;
   min-width: 0;
   padding: 0.28rem 0.4rem;
   border: 0;
@@ -2624,6 +2606,11 @@
 }
 
 .dt-rail-name,
+.dt-rail:not(.is-collapsed) .dt-rail-balance::before {
+  content: '·';
+  margin-right: 0.4rem;
+}
+
 .dt-rail-balance {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2633,7 +2620,7 @@
 .dt-rail-name {
   flex: 0 1 auto;
   min-width: 0;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .dt-rail-balance {

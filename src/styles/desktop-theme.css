@@ -8,6 +8,15 @@
 
 @import './fonts.css';
 
+/* Noto Serif SC Bold (SIL Open Font License, see assets/noto-serif-sc/OFL.txt) for
+   the greeting, cut down to 3,800 common characters. Rarer ones fall back to the system. */
+@font-face {
+  font-family: 'Dreamina Serif';
+  font-weight: 700;
+  font-display: block;
+  src: url('../assets/noto-serif-sc/common-bold.woff2') format('woff2');
+}
+
 :root.is-native-desktop {
   /* Neutral scale. Text on a light surface is n500 or darker (>= 4.5:1). */
   --studio-n0: #ffffff;
@@ -74,6 +83,7 @@
   --studio-radius-control: 0.5rem;
   --studio-radius-card: 0.75rem;
 
+  --dt-serif: 'Dreamina Serif', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong, serif;
   --dt-font: "Inter Variable", Inter, "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
     "Microsoft YaHei UI", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
 }

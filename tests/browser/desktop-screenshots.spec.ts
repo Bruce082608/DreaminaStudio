@@ -99,6 +99,13 @@ for (const theme of ['light', 'dark']) {
       await expect(page.locator('.dt-welcome')).toBeVisible();
       await expect(nav(page).getByText('雪山脚下的木屋')).toBeVisible();
       await shot(page, '02-create');
+      const taskType = page.getByRole('button', { name: /^任务类型：/ });
+      if (await taskType.count()) {
+        await taskType.click();
+        await shot(page, '02b-task-types');
+        await page.getByRole('tab', { name: '全能参考' }).click();
+        await shot(page, '02c-references');
+      }
       await page.locator('.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger').click();
       await shot(page, '03-model-menu');
       await page.keyboard.press('Escape');

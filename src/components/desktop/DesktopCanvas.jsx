@@ -322,10 +322,7 @@ export default function DesktopCanvas({
             </div>
           ) : (
             <section className="dt-welcome" aria-labelledby="dt-canvas-title">
-              <div className="dt-welcome-heading">
-                <img className="dt-welcome-mark" src="/dreamina-logo-192.png" alt="" width="30" height="30" draggable="false" />
-                <h1 id="dt-canvas-title">{greeting}，{displayName}</h1>
-              </div>
+              <h1 id="dt-canvas-title">{greeting}，{displayName}</h1>
             </section>
           )}
         </div>

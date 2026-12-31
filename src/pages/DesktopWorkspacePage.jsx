@@ -23,8 +23,12 @@ const VIEW_TITLES = {
   inspiration: '找灵感',
 };
 
-/** The title bar names the open task while one is on the stage, and the view otherwise. */
-function chromeTitle({ view, activeRunId, projects = [], customTitles }) {
+/** The title bar names the open task or conversation, and the view otherwise. */
+function chromeTitle({ view, activeRunId, projects = [], customTitles, agentHistory }) {
+  if (view === 'agent') {
+    const { conversations = [], activeId } = agentHistory || {};
+    return conversations.find(({ id }) => id === activeId)?.title || VIEW_TITLES.agent;
+  }
   if (view === 'create' && activeRunId) {
     const run = projects.find(({ id }) => id === activeRunId);
     if (run) {

@@ -1,10 +1,32 @@
 import { useId } from 'react';
+import {
+  Box,
+  CircleOff,
+  Clapperboard,
+  Eye,
+  FilePenLine,
+  Folder,
+  GalleryHorizontal,
+  Globe,
+  GlobeLock,
+  Hand,
+  Laptop,
+  ListChecks,
+  PenLine,
+  ShieldCheck,
+  ShieldOff,
+  SignalHigh,
+  SignalLow,
+  SignalMedium,
+  Zap,
+} from 'lucide-react';
+import AdaptiveIcon from './desktop/AdaptiveIcon';
 
 /**
  * Full-color high-precision studio SVG icons & official AI brand marks for
  * Local Agent ("我的 Agent"). Mirrors the duotone-gradient language of
- * `StudioIcons.jsx` so zero monochrome black-and-white icons appear anywhere
- * in light or dark mode.
+ * `StudioIcons.jsx`. The desktop client shows plain outlines instead
+ * (AdaptiveIcon).
  */
 
 const baseSvgProps = (size, className) => ({
@@ -116,7 +138,7 @@ export function GeminiBrandIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Generic model fallback for custom/unknown providers: cyan-indigo silicon die. */
-export function ModelChipIcon({ size = 16, className = '', ...props }) {
+function ModelChipIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const grad = `la-chip-${uid}`;
   return (
@@ -154,7 +176,7 @@ export function ModelChipIcon({ size = 16, className = '', ...props }) {
 // ---------------------------------------------------------------------------
 
 /** Manual / ask before risky actions: emerald-teal security shield with check gate. */
-export function ModeManualIcon({ size = 16, className = '', ...props }) {
+function ModeManualIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const shieldId = `la-manual-${uid}`;
   return (
@@ -186,7 +208,7 @@ export function ModeManualIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Plan mode: sapphire-indigo architectural blueprint with amber-gold drafting star. */
-export function ModePlanIcon({ size = 16, className = '', ...props }) {
+function ModePlanIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const sheetId = `la-plan-${uid}`;
   const starId = `la-plan-star-${uid}`;
@@ -223,7 +245,7 @@ export function ModePlanIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Full Access: flame-amber & vermilion execution brackets with glowing golden bolt. */
-export function ModeFullAccessIcon({ size = 16, className = '', ...props }) {
+function ModeFullAccessIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const frameId = `la-full-frame-${uid}`;
   const boltId = `la-full-bolt-${uid}`;
@@ -262,7 +284,7 @@ export function ModeFullAccessIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Auto-edit / workspace-write: violet-indigo sculpted nib over warm baseline. */
-export function ModeAutoEditIcon({ size = 16, className = '', ...props }) {
+function ModeAutoEditIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const nibId = `la-edit-${uid}`;
   return (
@@ -288,7 +310,7 @@ export function ModeAutoEditIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Read-only safety mode: sky-blue shield with cyan calibrated lens. */
-export function ModeReadOnlyIcon({ size = 16, className = '', ...props }) {
+function ModeReadOnlyIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const shieldId = `la-ro-${uid}`;
   return (
@@ -323,7 +345,7 @@ export function ModeReadOnlyIcon({ size = 16, className = '', ...props }) {
 // ---------------------------------------------------------------------------
 
 /** Off / disabled reasoning (Tier 0): calm cool-blue dashed calibration ring. */
-export function ThoughtOffIcon({ size = 16, className = '', ...props }) {
+function ThoughtOffIconTwoTone({ size = 16, className = '', ...props }) {
   return (
     <svg {...baseSvgProps(size, `is-thought-off ${className}`)} {...props}>
       <circle
@@ -343,7 +365,7 @@ export function ThoughtOffIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Low / fast reasoning (Tier 1): fresh cyan-mint 2-node pulse constellation. */
-export function ThoughtLowIcon({ size = 16, className = '', ...props }) {
+function ThoughtLowIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const grad = `la-tlow-${uid}`;
   return (
@@ -371,7 +393,7 @@ export function ThoughtLowIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Medium / standard reasoning (Tier 2): sapphire-indigo 4-node cardinal constellation. */
-export function ThoughtMediumIcon({ size = 16, className = '', ...props }) {
+function ThoughtMediumIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const grad = `la-tmed-${uid}`;
   return (
@@ -401,7 +423,7 @@ export function ThoughtMediumIcon({ size = 16, className = '', ...props }) {
 }
 
 /** High / deep reasoning (Tier 3): royal amethyst-magenta 6-node neural mandala with gold core. */
-export function ThoughtHighIcon({ size = 16, className = '', ...props }) {
+function ThoughtHighIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const grad = `la-thigh-${uid}`;
   return (
@@ -442,7 +464,7 @@ export function ThoughtHighIcon({ size = 16, className = '', ...props }) {
 // ---------------------------------------------------------------------------
 
 /** Site tools off: soft cool-blue globe with crisp coral-rose slash. */
-export function SiteAccessOffIcon({ size = 16, className = '', ...props }) {
+function SiteAccessOffIconTwoTone({ size = 16, className = '', ...props }) {
   return (
     <svg {...baseSvgProps(size, `is-site-off ${className}`)} {...props}>
       <circle cx="12" cy="12" r="8.2" fill="#94A3B8" fillOpacity="0.16" stroke="#64748B" strokeOpacity="0.72" strokeWidth="1.55" />
@@ -453,7 +475,7 @@ export function SiteAccessOffIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Site tools read-only: sky-blue browser portal with cyan observation lens. */
-export function SiteAccessReadIcon({ size = 16, className = '', ...props }) {
+function SiteAccessReadIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const frameId = `la-sread-${uid}`;
   return (
@@ -492,7 +514,7 @@ export function SiteAccessReadIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Site tools read+write: vibrant amber-coral portal with glowing golden edit spark. */
-export function SiteAccessWriteIcon({ size = 16, className = '', ...props }) {
+function SiteAccessWriteIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const frameId = `la-swrite-${uid}`;
   const starId = `la-swrite-star-${uid}`;
@@ -534,7 +556,7 @@ export function SiteAccessWriteIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Paired local computer selector icon: sapphire workstation with emerald online pulse. */
-export function ComputerDeviceIcon({ size = 16, className = '', ...props }) {
+function ComputerDeviceIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const grad = `la-dev-${uid}`;
   return (
@@ -564,7 +586,7 @@ export function ComputerDeviceIcon({ size = 16, className = '', ...props }) {
 }
 
 /** Local workspace folder selector icon: warm golden-amber studio folder matching StudioIcons. */
-export function WorkspaceFolderIcon({ size = 16, className = '', ...props }) {
+function WorkspaceFolderIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const backId = `la-fback-${uid}`;
   const frontId = `la-ffront-${uid}`;
@@ -605,7 +627,7 @@ export function WorkspaceFolderIcon({ size = 16, className = '', ...props }) {
 // ---------------------------------------------------------------------------
 
 /** AI 导演 normal model: emerald-sky faceted shield with luminous sparkle. */
-export function DirectorNormalModelIcon({ size = 16, className = '', ...props }) {
+function DirectorNormalModelIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const shieldId = `la-dir-norm-${uid}`;
   const starId = `la-dir-norm-star-${uid}`;
@@ -638,7 +660,7 @@ export function DirectorNormalModelIcon({ size = 16, className = '', ...props })
 }
 
 /** AI 导演 uncensored model: crimson-amber unlocked flame shield. */
-export function DirectorUncensoredModelIcon({ size = 16, className = '', ...props }) {
+function DirectorUncensoredModelIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const shieldId = `la-dir-unc-${uid}`;
   const flameId = `la-dir-unc-flame-${uid}`;
@@ -672,7 +694,7 @@ export function DirectorUncensoredModelIcon({ size = 16, className = '', ...prop
 }
 
 /** AI 导演 preset storyboard mode: indigo-violet cinema clapperboard with gold accent. */
-export function DirectorPresetVideoIcon({ size = 16, className = '', ...props }) {
+function DirectorPresetVideoIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const boardId = `la-dir-preset-${uid}`;
   const slateId = `la-dir-slate-${uid}`;
@@ -707,7 +729,7 @@ export function DirectorPresetVideoIcon({ size = 16, className = '', ...props })
 }
 
 /** AI 导演 first/last keyframes mode: warm coral-amber paired frames with motion arrow. */
-export function DirectorFramesVideoIcon({ size = 16, className = '', ...props }) {
+function DirectorFramesVideoIconTwoTone({ size = 16, className = '', ...props }) {
   const uid = useId().replace(/:/g, '');
   const leftId = `la-dir-fl-${uid}`;
   const rightId = `la-dir-fr-${uid}`;
@@ -750,4 +772,80 @@ export function DirectorFramesVideoIcon({ size = 16, className = '', ...props })
       <path d="M9.6 12h4.8m-1.7-1.8 1.85 1.8-1.85 1.8" stroke="#D97706" strokeWidth="1.6" />
     </svg>
   );
+}
+
+export function ModelChipIcon(props) {
+  return <AdaptiveIcon twoTone={ModelChipIconTwoTone} line={Box} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ModeManualIcon(props) {
+  return <AdaptiveIcon twoTone={ModeManualIconTwoTone} line={Hand} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ModePlanIcon(props) {
+  return <AdaptiveIcon twoTone={ModePlanIconTwoTone} line={ListChecks} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ModeFullAccessIcon(props) {
+  return <AdaptiveIcon twoTone={ModeFullAccessIconTwoTone} line={Zap} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ModeAutoEditIcon(props) {
+  return <AdaptiveIcon twoTone={ModeAutoEditIconTwoTone} line={PenLine} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ModeReadOnlyIcon(props) {
+  return <AdaptiveIcon twoTone={ModeReadOnlyIconTwoTone} line={Eye} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ThoughtOffIcon(props) {
+  return <AdaptiveIcon twoTone={ThoughtOffIconTwoTone} line={CircleOff} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ThoughtLowIcon(props) {
+  return <AdaptiveIcon twoTone={ThoughtLowIconTwoTone} line={SignalLow} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ThoughtMediumIcon(props) {
+  return <AdaptiveIcon twoTone={ThoughtMediumIconTwoTone} line={SignalMedium} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ThoughtHighIcon(props) {
+  return <AdaptiveIcon twoTone={ThoughtHighIconTwoTone} line={SignalHigh} base="local-agent-custom-icon" {...props} />;
+}
+
+export function SiteAccessOffIcon(props) {
+  return <AdaptiveIcon twoTone={SiteAccessOffIconTwoTone} line={GlobeLock} base="local-agent-custom-icon" {...props} />;
+}
+
+export function SiteAccessReadIcon(props) {
+  return <AdaptiveIcon twoTone={SiteAccessReadIconTwoTone} line={Globe} base="local-agent-custom-icon" {...props} />;
+}
+
+export function SiteAccessWriteIcon(props) {
+  return <AdaptiveIcon twoTone={SiteAccessWriteIconTwoTone} line={FilePenLine} base="local-agent-custom-icon" {...props} />;
+}
+
+export function ComputerDeviceIcon(props) {
+  return <AdaptiveIcon twoTone={ComputerDeviceIconTwoTone} line={Laptop} base="local-agent-custom-icon" {...props} />;
+}
+
+export function WorkspaceFolderIcon(props) {
+  return <AdaptiveIcon twoTone={WorkspaceFolderIconTwoTone} line={Folder} base="local-agent-custom-icon" {...props} />;
+}
+
+export function DirectorNormalModelIcon(props) {
+  return <AdaptiveIcon twoTone={DirectorNormalModelIconTwoTone} line={ShieldCheck} base="local-agent-custom-icon" {...props} />;
+}
+
+export function DirectorUncensoredModelIcon(props) {
+  return <AdaptiveIcon twoTone={DirectorUncensoredModelIconTwoTone} line={ShieldOff} base="local-agent-custom-icon" {...props} />;
+}
+
+export function DirectorPresetVideoIcon(props) {
+  return <AdaptiveIcon twoTone={DirectorPresetVideoIconTwoTone} line={Clapperboard} base="local-agent-custom-icon" {...props} />;
+}
+
+export function DirectorFramesVideoIcon(props) {
+  return <AdaptiveIcon twoTone={DirectorFramesVideoIconTwoTone} line={GalleryHorizontal} base="local-agent-custom-icon" {...props} />;
 }

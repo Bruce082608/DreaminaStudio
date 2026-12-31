@@ -37,6 +37,7 @@ import {
 } from '../utils/desktopTaskPrefs';
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import DesktopReferencePicker from '../components/desktop/DesktopReferencePicker';
+import DesktopTaskTypePicker from '../components/desktop/DesktopTaskTypePicker';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetThumbUrl } from '../utils/assetBlobs';
 import {
@@ -2998,6 +2999,15 @@ function Workspace({
     </>
   );
 
+  const taskTypeProps = {
+    disabled: runLocked,
+    isAvailable: (value) => isTaskAvailable(value, modelSettings.availability),
+    lockMessage: (value) => taskLockMessage(value, modelSettings.availability),
+    onChange: applyTaskType,
+    options: taskTypeOptions,
+    value: taskType,
+  };
+
   return (
     <div className={`workspace-shell ${desktop ? 'dt-shell dt-workspace' : ''} ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       {desktop ? desktopChrome({
@@ -3154,14 +3164,7 @@ function Workspace({
               <h1>你好，想创作什么？</h1>
             </div> : null}
 
-            <TaskTypeSwitch
-              disabled={runLocked}
-              isAvailable={(value) => isTaskAvailable(value, modelSettings.availability)}
-              lockMessage={(value) => taskLockMessage(value, modelSettings.availability)}
-              onChange={applyTaskType}
-              options={taskTypeOptions}
-              value={taskType}
-            />
+            {!desktop ? <TaskTypeSwitch {...taskTypeProps} /> : null}
 
             <div
               className={`single-composer is-${composerSize} ${assetDropActive ? 'asset-drop-active' : ''}`}
@@ -3425,6 +3428,7 @@ function Workspace({
 
             {desktop ? (
               <div className="dt-composer-foot">
+                <DesktopTaskTypePicker {...taskTypeProps} />
                 <FolderPicker
                   disabled={runLocked}
                   folders={outputFolders.folders}
