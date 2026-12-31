@@ -1693,6 +1693,27 @@
   margin-top: 0.75rem;
 }
 
+/* In a low window the open plan scrolls, so the box stays at the bottom edge. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 8rem;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane):not(:has(> .agent-pinned-body:not([hidden]))) {
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) > :not(.agent-pinned-body) {
+  flex: none;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) > .agent-pinned-body {
+  min-height: 0;
+}
+
 .workspace-shell.dt-workspace .asset-library-panel :is(.asset-library-tabs, .asset-library-search, .asset-library-body, .asset-library-footer) {
   width: var(--dt-page-width);
   margin-inline: auto;

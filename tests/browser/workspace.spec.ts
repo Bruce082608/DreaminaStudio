@@ -316,7 +316,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await expect(previousChat).toHaveAttribute('aria-current', 'true');
 
   await newChat.click();
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(previousChat).not.toHaveAttribute('aria-current', 'true');
   await expect(directorPrompt).toHaveValue('');
   await directorPrompt.fill('雨夜短片分镜');
@@ -330,7 +330,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await navigation.getByRole('button', { name: '打开资产库' }).click();
   await expect(recentChats).toBeVisible();
   await page.keyboard.press('Control+n');
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(recentChats.getByRole('listitem')).toHaveCount(2);
 
   await modes.getByRole('radio', { name: '创作' }).click();
@@ -400,7 +400,7 @@ test('Windows director renames, pins and deletes conversations from the rail', a
   await expect(renamedChat).toBeVisible();
   await menu.getByRole('menuitem', { name: '确认删除' }).click();
   await expect(renamedChat).toHaveCount(0);
-  await expect(page.getByRole('main', { name: 'AI 导演' }).getByText('新会话', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main', { name: 'AI 导演' }).getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
