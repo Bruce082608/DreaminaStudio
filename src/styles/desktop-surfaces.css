@@ -5,6 +5,17 @@
    so nothing here reaches the website or the Android app, and the extra class
    wins over the shared styles whatever order the lazy pages load them in. */
 
+/* ---------- icons ---------- */
+
+/* The shared two-tone icons keep their shapes and take the client's greys. */
+:root.is-native-desktop .studio-icon {
+  filter: grayscale(1) contrast(0.9);
+}
+
+:root.is-native-desktop[data-theme='dark'] .studio-icon {
+  filter: grayscale(1) brightness(1.7);
+}
+
 /* ---------- menus ---------- */
 
 :root.is-native-desktop .workspace-shell .single-dropdown-menu {
@@ -117,6 +128,19 @@
 }
 
 /* ---------- history and the asset library ---------- */
+
+:root.is-native-desktop .workspace-shell .history-filters {
+  border-radius: 9px;
+}
+
+:root.is-native-desktop .workspace-shell :is(.history-search, .history-back-button, .history-edit-button, .history-icon-button),
+:root.is-native-desktop .workspace-shell .history-folder-actions > button {
+  border-radius: 8px;
+}
+
+:root.is-native-desktop .asset-upload-label {
+  border-radius: 8px;
+}
 
 :root.is-native-desktop .workspace-shell .history-filters button {
   min-height: 1.75rem;

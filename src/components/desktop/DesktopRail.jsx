@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Loader2, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import {
+  Check, ChevronDown, Clapperboard, Folder, History, Image, Images, Inbox, Lightbulb, Loader2, MessageSquare,
+  MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
+} from 'lucide-react';
 import { getTaskTypeOption } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
 import { activeRunStatuses, runStatusLabels } from '../../utils/appConstants';
@@ -8,15 +11,6 @@ import { MAX_DESKTOP_TASK_TITLE, resolveDesktopRunTitle } from '../../utils/desk
 import { formatNumber } from '../../utils/formatters';
 import { formatUserError } from '../../utils/userErrors';
 import CountUpNumber from '../CountUpNumber';
-import {
-  ComposerImageIcon,
-  ComposerVideoIcon,
-  StudioAssetsIcon,
-  StudioFolderIcon,
-  StudioInboxIcon,
-  StudioInspirationIcon,
-  StudioTasksIcon,
-} from '../StudioIcons';
 
 const RAIL_SECTIONS_KEY = 'dreamina_desktop_rail_sections';
 
@@ -414,7 +408,7 @@ export default function DesktopRail({
           disabled={newSessionDisabled}
           onClick={onNewSession}
         >
-          <Plus size={17} aria-hidden="true" />
+          <Plus size={16} aria-hidden="true" />
           <span>{newSessionLabel}</span>
         </button>
       </div>
@@ -431,7 +425,7 @@ export default function DesktopRail({
               data-indicator-active={view === 'history' ? 'true' : undefined}
               onClick={onShowTasks}
             >
-              <StudioTasksIcon size={17} />
+              <History size={16} aria-hidden="true" />
               <span>任务记录</span>
               {taskCount ? <small className="dt-rail-badge" aria-hidden="true">{taskCount > 99 ? '99+' : taskCount}</small> : null}
             </button>
@@ -445,7 +439,7 @@ export default function DesktopRail({
               data-shortcut="Ctrl B"
               onClick={onToggleAssets}
             >
-              <StudioAssetsIcon size={17} />
+              <Images size={16} aria-hidden="true" />
               <span>资产库</span>
             </button>
             <button
@@ -460,7 +454,7 @@ export default function DesktopRail({
               onFocus={onPreloadInspiration}
               onPointerEnter={onPreloadInspiration}
             >
-              <StudioInspirationIcon size={17} />
+              <Lightbulb size={16} aria-hidden="true" />
               <span>找灵感</span>
             </button>
           </div>
@@ -483,11 +477,11 @@ export default function DesktopRail({
             {folderList.rendered ? (
               <ul id="dt-folder-list" ref={folderListRef} data-state={folderList.state} inert={folderList.closing || undefined}>
                 {folders.map((folder) => {
-                  const FolderIcon = folder.system ? StudioInboxIcon : StudioFolderIcon;
+                  const FolderIcon = folder.system ? Inbox : Folder;
                   return (
                     <li key={folder.key}>
                       <button type="button" className="dt-rail-item" title={folder.name} onClick={() => onOpenFolder(folder.key)}>
-                        <FolderIcon size={16} />
+                        <FolderIcon size={16} aria-hidden="true" />
                         <span>{folder.name}</span>
                         <small className="dt-rail-count">{folder.runCount ?? 0}</small>
                       </button>
@@ -569,11 +563,11 @@ export default function DesktopRail({
                   </li>
                 ) : projects.map((project) => {
                   const type = railProjectType(project);
-                  const Icon = project.mediaType === 'image' ? ComposerImageIcon : ComposerVideoIcon;
+                  const Icon = project.mediaType === 'image' ? Image : Clapperboard;
                   return renderManagedRow({
                     item: projectItem(project, type),
                     current: view === 'create' && activeRunId === project.id,
-                    icon: <Icon size={16} />,
+                    icon: <Icon size={16} aria-hidden="true" />,
                     detail: `${type.label} · ${runStatusLabels[project.status] || project.status}`,
                     status: project.status,
                     placeholder: project.idea?.trim() || type.label,

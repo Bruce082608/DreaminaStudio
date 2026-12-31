@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, PanelLeft } from 'lucide-react';
+import { ChevronLeft, Clapperboard, PanelLeft, Sparkles } from 'lucide-react';
 import useSlidingIndicator from '../../hooks/useSlidingIndicator';
 import {
   desktopWindowClose,
@@ -13,7 +13,6 @@ import {
   onDesktopWindowStateChange,
 } from '../../utils/desktopBridge';
 import NotificationCenter from '../NotificationCenter';
-import { StudioCreateIcon, StudioDirectorIcon } from '../StudioIcons';
 import '../../styles/desktop-studio.css';
 
 // A press only becomes a window drag once the pointer moves this far, so a
@@ -98,7 +97,7 @@ function DesktopModeSwitch({
         title="创作模式"
         onClick={onSelectCreate}
       >
-        <StudioCreateIcon size={16} />
+        <Sparkles size={15} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -112,7 +111,7 @@ function DesktopModeSwitch({
         onFocus={onPreloadAgent}
         onPointerEnter={onPreloadAgent}
       >
-        <StudioDirectorIcon size={16} />
+        <Clapperboard size={15} aria-hidden="true" />
       </button>
     </div>
   );

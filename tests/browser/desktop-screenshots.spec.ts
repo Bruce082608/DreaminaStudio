@@ -108,6 +108,8 @@ for (const theme of ['light', 'dark']) {
       await nav(page).getByRole('button', { name: /雨后街道的电影海报/ }).click();
       await expect(page.locator('.single-result-panel')).toBeVisible();
       await shot(page, '05-task');
+      await page.locator('.dt-stage-scroll').evaluate((node) => { node.scrollTop = 0; });
+      await shot(page, '05b-earlier-tasks');
       await page.setViewportSize({ width: 920, height: 620 });
       await page.getByRole('button', { name: '收起侧栏' }).click();
       await shot(page, '06-small-window');
