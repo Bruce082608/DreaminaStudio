@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="StudioDialogMotion">
+        <item name="android:windowEnterAnimation">@anim/studio_dialog_in</item>
+        <item name="android:windowExitAnimation">@anim/studio_dialog_out</item>
+    </style>
+    <style name="StudioStageMotion">
+        <item name="android:windowEnterAnimation">@null</item>
+        <item name="android:windowExitAnimation">@anim/studio_fade_out</item>
+    </style>
+</resources>

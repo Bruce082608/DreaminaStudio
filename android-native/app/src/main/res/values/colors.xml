@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="colorPrimary">#1a1a18</color>
-    <color name="colorPrimaryDark">#f6f6f4</color>
-    <color name="colorAccent">#4f56d3</color>
-    <color name="splashBackground">#f6f6f4</color>
+    <color name="colorPrimary">#181818</color>
+    <color name="colorPrimaryDark">#efefef</color>
+    <color name="colorAccent">#355590</color>
+    <color name="splashBackground">#efefef</color>
+    <color name="splashRing">#bf603f</color>
 </resources>

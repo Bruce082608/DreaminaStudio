@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +47,9 @@ import coil3.request.crossfade
 import kotlinx.coroutines.launch
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioPicture
+import xyz.dreaminastudio.core.designsystem.StudioPoster
 
 private const val MIN_ZOOM = 1f
 private const val DOUBLE_TAP_ZOOM = 2.5f
@@ -65,6 +66,8 @@ fun ZoomableImageViewer(
     contentDescription: String = "",
     modifier: Modifier = Modifier,
     onTap: (() -> Unit)? = null,
+    /** Shown until the picture is there, such as the small version that was tapped. */
+    placeholder: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val colors = DreaminaTheme.colors
@@ -72,6 +75,7 @@ fun ZoomableImageViewer(
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var imageIntrinsicSize by remember(url) { mutableStateOf(Size.Unspecified) }
+    var settled by remember(url) { mutableStateOf(false) }
 
     val scaleAnim = remember(url) { Animatable(MIN_ZOOM) }
     val offsetAnim = remember(url) { Animatable(Offset.Zero, Offset.VectorConverter) }
@@ -229,20 +233,21 @@ fun ZoomableImageViewer(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val zoomed = Modifier.fillMaxSize().graphicsLayer {
+            scaleX = scaleAnim.value
+            scaleY = scaleAnim.value
+            translationX = offsetAnim.value.x
+            translationY = offsetAnim.value.y
+        }
+        // Under the full picture until that one is drawn, so there is no empty moment between the two.
+        if (placeholder != null && !settled) Box(zoomed) { placeholder() }
         SubcomposeAsyncImage(
             model = imageRequest,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = offsetAnim.value.x
-                    translationY = offsetAnim.value.y
-                },
+            modifier = zoomed,
             loading = {
-                DreaminaShimmerBox(
+                if (placeholder == null) DreaminaShimmerBox(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(24.dp),
@@ -250,13 +255,14 @@ fun ZoomableImageViewer(
                 )
             },
             error = {
+                settled = true
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.BrokenImage,
+                        imageVector = StudioIcons.BrokenImage,
                         contentDescription = null,
                         tint = colors.warm,
                         modifier = Modifier.size(36.dp),
@@ -271,6 +277,7 @@ fun ZoomableImageViewer(
             },
             success = { state ->
                 imageIntrinsicSize = state.painter.intrinsicSize
+                settled = true
                 Image(
                     painter = state.painter,
                     contentDescription = contentDescription,
@@ -279,5 +286,16 @@ fun ZoomableImageViewer(
                 )
             },
         )
+    }
+}
+
+/** The small picture from the list at the place where the large one will be. */
+@Composable
+fun StagePoster(poster: StudioPoster, modifier: Modifier = Modifier) {
+    val painter = poster.painter
+    if (painter != null) {
+        Image(painter, contentDescription = null, modifier = modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+    } else {
+        StudioPicture(poster.url, contentDescription = null, modifier = modifier.fillMaxSize(), contentScale = ContentScale.Fit, shimmer = false)
     }
 }

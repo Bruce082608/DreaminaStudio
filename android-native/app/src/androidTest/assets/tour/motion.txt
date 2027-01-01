@@ -1,0 +1,103 @@
+# Clips for looking at movement. "speed 5" makes every animation five times slower;
+# play them back five times faster to see the real thing. The sample reply slows down with them.
+wait 1500
+text 任务
+text 创作
+speed 5
+film 1-tabs
+quick 任务
+wait 1800
+quick AI 导演
+wait 1800
+quick 资产库
+quick 创作
+wait 2500
+wait 2500
+cut
+film 2-drawer-settings
+drag 90,420,330,420 1600
+wait 2200
+drag 330,420,90,420 1600
+wait 2200
+quick 打开菜单
+wait 2600
+quick 设置
+wait 3500
+wait 2500
+cut
+back
+wait 2500
+back
+wait 2500
+film 3-composer
+quick 提示词
+wait 3500
+type 清晨的海边小镇，镜头从屋顶缓缓推向码头
+wait 1200
+back
+wait 3000
+wait 2500
+cut
+film 4-menu-sheet
+quick 添加素材
+wait 2200
+back
+wait 1800
+quick 生成参数
+wait 3000
+drag 200,330,200,700 1600
+wait 2600
+wait 2500
+cut
+speed 1
+text 任务
+wait 1500
+speed 5
+film 5-picture
+has 巨大的鲸鱼
+wait 3500
+drag 200,420,200,660 1600
+wait 3000
+wait 2500
+cut
+film 8-back
+desc 打开菜单
+wait 1800
+quick 设置
+wait 3000
+drag 1,420,210,420 2000
+wait 4000
+cut
+shot 80-after-back
+back
+wait 2500
+film 6-folder
+quick 文件夹
+wait 1800
+quick 海边短片
+wait 2500
+quick 返回
+wait 2500
+wait 2500
+cut
+speed 1
+text AI 导演
+wait 1500
+speed 5
+film 7-chat
+type 帮我把这支海边短片的节奏定下来
+wait 800
+quick 发送
+wait 26000
+wait 2500
+cut
+speed 1
+# The app from the launcher to the create page, with the app already in memory.
+home
+wait 1500
+speed 5
+film 9-open
+launch
+wait 9000
+cut
+speed 1

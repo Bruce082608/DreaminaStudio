@@ -14,12 +14,12 @@ class AppearanceModelsTest {
     }
 
     @Test
-    fun `default appearance settings use light frosted glass iris aurora preset`() {
+    fun `default appearance settings use the plain light look`() {
         val defaults = AppearanceSettings()
         assertEquals(ThemeMode.LIGHT, defaults.themeMode)
-        assertEquals(StudioPalette.IRIS, defaults.palette)
+        assertEquals(StudioPalette.SLATE, defaults.palette)
         assertFalse(defaults.useDynamicColor)
-        assertEquals(WallpaperPreset.AURORA_LIGHT, defaults.wallpaperPreset)
+        assertEquals(WallpaperPreset.PURE_MINIMAL, defaults.wallpaperPreset)
         assertEquals("", defaults.customWallpaperUri)
         assertEquals(18f, defaults.wallpaperBlurDp, 0.001f)
         assertEquals(0.78f, defaults.glassOpacity, 0.001f)
@@ -31,9 +31,9 @@ class AppearanceModelsTest {
         StudioPalette.entries.forEach { palette ->
             assertEquals(palette, StudioPalette.fromStorage(palette.storageValue))
         }
-        assertEquals(StudioPalette.IRIS, StudioPalette.fromStorage(null))
-        assertEquals(StudioPalette.IRIS, StudioPalette.fromStorage(""))
-        assertEquals(StudioPalette.IRIS, StudioPalette.fromStorage("unknown_palette"))
+        assertEquals(StudioPalette.SLATE, StudioPalette.fromStorage(null))
+        assertEquals(StudioPalette.SLATE, StudioPalette.fromStorage(""))
+        assertEquals(StudioPalette.SLATE, StudioPalette.fromStorage("unknown_palette"))
     }
 
     @Test
@@ -41,9 +41,9 @@ class AppearanceModelsTest {
         WallpaperPreset.entries.forEach { preset ->
             assertEquals(preset, WallpaperPreset.fromStorage(preset.storageValue))
         }
-        assertEquals(WallpaperPreset.AURORA_LIGHT, WallpaperPreset.fromStorage(null))
-        assertEquals(WallpaperPreset.AURORA_LIGHT, WallpaperPreset.fromStorage(""))
-        assertEquals(WallpaperPreset.AURORA_LIGHT, WallpaperPreset.fromStorage("invalid_wallpaper"))
+        assertEquals(WallpaperPreset.PURE_MINIMAL, WallpaperPreset.fromStorage(null))
+        assertEquals(WallpaperPreset.PURE_MINIMAL, WallpaperPreset.fromStorage(""))
+        assertEquals(WallpaperPreset.PURE_MINIMAL, WallpaperPreset.fromStorage("invalid_wallpaper"))
     }
 
     @Test
@@ -75,6 +75,6 @@ class AppearanceModelsTest {
             """{"themeMode":"DARK","showWorkspacePet":true}""",
         )
         assertEquals(ThemeMode.DARK, decoded.themeMode)
-        assertEquals(StudioPalette.IRIS, decoded.palette)
+        assertEquals(StudioPalette.SLATE, decoded.palette)
     }
 }

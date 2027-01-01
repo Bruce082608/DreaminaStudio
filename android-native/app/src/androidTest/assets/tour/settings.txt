@@ -1,0 +1,16 @@
+desc 打开菜单
+desc 设置
+wait 1000
+shot 50-settings
+text 外观
+shot 51-appearance
+desc 关闭
+text 创作预设与通知
+shot 52-defaults
+desc 关闭
+text 登录设备
+wait 800
+shot 53-devices
+desc 关闭
+text 积分与兑换
+shot 54-credits

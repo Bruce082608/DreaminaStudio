@@ -1,43 +1,33 @@
 package xyz.dreaminastudio.feature.tasks
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.Hd
-import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioGroup
+import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
-import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FollowUpBottomSheet(
     sheetState: FollowUpSheetState,
@@ -50,243 +40,102 @@ fun FollowUpBottomSheet(
     val colors = DreaminaTheme.colors
     val isFinalize = sheetState.kind == FollowUpKind.FINALIZE
     val run = sheetState.run
-    val title = if (isFinalize) {
-        "样片转正片 (${contract.novel.finalizeResolution.ifBlank { "1080p" }})"
-    } else {
-        "视频超分"
-    }
-    val subtitle = buildString {
-        append(TasksFormatters.runTitle(run))
-        if (run.duration > 0) append(" · ${run.duration}s")
-        if (run.resolution.isNotBlank()) append(" · 原画质 ${run.resolution}")
-    }
+    val finalResolution = contract.novel.finalizeResolution.ifBlank { "1080p" }
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = title,
-        subtitle = subtitle,
+        title = if (isFinalize) "转为 $finalResolution 正片" else "视频超分",
     ) {
-        if (isFinalize) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.brandSoft,
-                border = BorderStroke(1.dp, colors.brandLine),
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoFixHigh,
-                        contentDescription = null,
-                        tint = colors.brandInk,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "升级至 ${contract.novel.finalizeResolution.ifBlank { "1080p" }} 精修正片",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.brandInk,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "使用 ${CreationEngine.modelDisplayName(contract, "text2video", contract.novel.finalModelFor(run.jimengModel))} 保持原分镜构图与动态细节重绘成高清正片。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-            }
-        } else {
-            // Mode pills
-            if (sheetState.availableModes.isNotEmpty()) {
-                Text(
-                    text = "超分版本",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+        Column(Modifier.fillMaxWidth().sheetScroll(680.dp)) {
+            StudioGroup {
+                row(
+                    TasksFormatters.runTitle(run),
+                    subtitle = listOfNotNull(
+                        if (run.duration > 0) "${run.duration} 秒" else null,
+                        if (run.resolution.isNotBlank()) "原画质 ${run.resolution}" else null,
+                    ).joinToString(" · ").ifBlank { null },
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sheetState.availableModes.forEach { mode ->
-                        val label = CreationEngine.videoUpscaleModeLabels[mode] ?: mode
-                        DreaminaSelectablePill(
-                            enabled = !sheetState.isSubmitting,
-                            selected = sheetState.selectedMode == mode,
-                            label = label,
-                            onClick = {
-                                onUpdateUpscaleOption(sheetState.selectedResolution, mode)
-                            },
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
             }
-
-            // Target resolution pills
-            Text(
-                text = "目标清晰度",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            if (sheetState.availableResolutions.isEmpty()) {
-                Text(
-                    text = "当前模式暂无更高清晰度可选，请切换超分版本。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
+            if (isFinalize) {
+                val model = CreationEngine.modelDisplayName(contract, "text2video", contract.novel.finalModelFor(run.jimengModel))
+                SheetNote("使用 $model 重新生成高清正片，保持原来的构图与动作。")
+                Spacer(Modifier.height(18.dp))
             } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sheetState.availableResolutions.forEach { res ->
-                        DreaminaSelectablePill(
-                            enabled = !sheetState.isSubmitting,
-                            selected = sheetState.selectedResolution == res,
-                            label = res.uppercase(Locale.US),
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Hd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            },
-                            onClick = {
-                                onUpdateUpscaleOption(res, sheetState.selectedMode)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Live credit quote card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = colors.goldSoft,
-            border = BorderStroke(1.dp, colors.warmLine),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Toll,
-                        contentDescription = null,
-                        tint = colors.goldWarm,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Column {
-                        Text(
-                            text = "预计消耗积分",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.warmInk,
-                        )
-                        Text(
-                            text = "当前余额 $creditBalance 积分",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-
-                if (sheetState.isQuoting && sheetState.quoteCredits == null) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.goldWarm,
-                    )
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (sheetState.isQuoting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.goldWarm,
-                            )
+                Spacer(Modifier.height(18.dp))
+                if (sheetState.availableModes.isNotEmpty()) {
+                    StudioGroup {
+                        sheetState.availableModes.forEach { mode ->
+                            row(
+                                CreationEngine.videoUpscaleModeLabels[mode] ?: mode,
+                                selected = sheetState.selectedMode == mode,
+                                enabled = !sheetState.isSubmitting,
+                            ) { onUpdateUpscaleOption(sheetState.selectedResolution, mode) }
                         }
-                        Text(
-                            text = sheetState.quoteCredits?.let { "$it 积分" } ?: "--",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.warmInk,
-                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                }
+                when {
+                    sheetState.availableResolutions.isEmpty() -> {
+                        SheetNote("当前版本没有更高的清晰度，请换一个超分版本。")
+                        Spacer(Modifier.height(18.dp))
+                    }
+                    else -> {
+                        StudioGroup {
+                            sheetState.availableResolutions.forEach { resolution ->
+                                row(
+                                    resolution.uppercase(Locale.US),
+                                    selected = sheetState.selectedResolution == resolution,
+                                    enabled = !sheetState.isSubmitting,
+                                ) { onUpdateUpscaleOption(resolution, sheetState.selectedMode) }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
                     }
                 }
             }
-        }
 
-        if (!sheetState.quoteError.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = sheetState.quoteError,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (!sheetState.submitError.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = colors.dangerSoft,
-                border = BorderStroke(1.dp, colors.dangerLine),
-            ) {
-                Text(
-                    text = sheetState.submitError,
-                    modifier = Modifier.padding(10.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.dangerInk,
+            StudioGroup {
+                row(
+                    "预计消耗",
+                    subtitle = "余额 $creditBalance 积分",
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (sheetState.isQuoting) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = colors.muted)
+                            }
+                            if (!sheetState.isQuoting || sheetState.quoteCredits != null) {
+                                Text(
+                                    text = sheetState.quoteCredits?.let { "$it 积分" } ?: "--",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.ink,
+                                )
+                            }
+                        }
+                    },
                 )
             }
-        }
+            if (!sheetState.quoteError.isNullOrBlank()) SheetNote(sheetState.quoteError)
+            if (!sheetState.submitError.isNullOrBlank()) {
+                Spacer(Modifier.height(12.dp))
+                StudioNote(sheetState.submitError, tone = BadgeTone.Danger)
+            }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        val canSubmit = !sheetState.isSubmitting &&
-            (isFinalize || sheetState.selectedResolution.isNotBlank())
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DreaminaSecondaryButton(
-                text = "取消",
-                onClick = onDismiss,
-                enabled = !sheetState.isSubmitting,
-                modifier = Modifier.weight(1f),
-            )
+            Spacer(Modifier.height(22.dp))
             DreaminaPrimaryButton(
-                text = "确认提交",
+                text = "提交",
                 onClick = onSubmit,
-                enabled = canSubmit,
+                enabled = !sheetState.isSubmitting && (isFinalize || sheetState.selectedResolution.isNotBlank()),
                 loading = sheetState.isSubmitting,
-                modifier = Modifier.weight(1.4f),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
+}
+
+@Composable
+private fun SheetNote(text: String) {
+    Text(
+        text, modifier = Modifier.padding(start = 13.dp, end = 13.dp, top = 9.dp),
+        style = MaterialTheme.typography.bodySmall, color = DreaminaTheme.colors.muted,
+    )
 }

@@ -1,0 +1,17 @@
+desc 打开菜单
+text 找灵感
+wait 1000
+shot 40-inspiration
+text 提交拆解
+wait 1000
+shot 41-analyse
+text 拆解报告
+wait 1000
+shot 42-reports
+has 三秒抓住
+wait 800
+shot 43-report
+has 创作点子
+shot 44-ideas
+text 编辑制作简报
+shot 45-brief

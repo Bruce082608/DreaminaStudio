@@ -1,0 +1,6 @@
+shot 60-login
+text 注册新账号
+shot 61-register
+back
+desc 切换服务器
+shot 62-server

@@ -1,6 +1,7 @@
 package xyz.dreaminastudio.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -17,6 +18,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -27,13 +29,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.model.SessionState
 import xyz.dreaminastudio.core.model.ThemeMode
-import java.util.Locale
 
 sealed interface PendingShareAction {
     data class SharedText(val text: String) : PendingShareAction
@@ -46,7 +48,8 @@ class MainActivity : ComponentActivity() {
     val pendingShareAction: StateFlow<PendingShareAction?> = _pendingShareAction.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        // The app's opening screen starts with the same ring in the same place, so the system's goes without a fade.
+        installSplashScreen().setOnExitAnimationListener { it.remove() }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
@@ -66,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 container.appUpdateController.checkOnStartup()
             }
 
+            // "Remove animations" in the system settings wins over the app's own switch.
+            var systemMotion by remember { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
             val lifecycleOwner = LocalLifecycleOwner.current
             var isFirstResume by rememberSaveable { mutableStateOf(true) }
             DisposableEffect(lifecycleOwner) {
@@ -73,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_STOP) stoppedAt = SystemClock.elapsedRealtime()
                     if (event == Lifecycle.Event.ON_RESUME) {
+                        systemMotion = ValueAnimator.areAnimatorsEnabled()
                         stoppedAt?.let { container.onForeground(SystemClock.elapsedRealtime() - it) }
                         stoppedAt = null
                         if (isFirstResume) {
@@ -95,10 +101,9 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
 
-            val overArtwork = session is SessionState.Unauthenticated
-            LaunchedEffect(isDark, overArtwork) {
+            LaunchedEffect(isDark) {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
-                controller.isAppearanceLightStatusBars = !isDark && !overArtwork
+                controller.isAppearanceLightStatusBars = !isDark
                 controller.isAppearanceLightNavigationBars = !isDark
             }
 
@@ -123,7 +128,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            DreaminaTheme(appearance = appearance) {
+            DreaminaTheme(appearance = appearance.copy(enableMotionEffects = appearance.enableMotionEffects && systemMotion)) {
                 DreaminaNavHost(
                     container = container,
                     pendingShareAction = shareAction,

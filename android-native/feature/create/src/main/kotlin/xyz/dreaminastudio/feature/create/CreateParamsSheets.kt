@@ -1,70 +1,176 @@
 package xyz.dreaminastudio.feature.create
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOff
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import xyz.dreaminastudio.core.designsystem.BadgeTone
-import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
-import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaRatioIcon
-import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
-import xyz.dreaminastudio.core.designsystem.DreaminaTextField
-import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.tactilePress
-import xyz.dreaminastudio.core.model.CustomSizeLimit
-import xyz.dreaminastudio.core.model.OutputFolder
 import java.text.NumberFormat
 import java.util.Locale
-import kotlin.math.roundToInt
+import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
+import xyz.dreaminastudio.core.designsystem.DreaminaRatioIcon
+import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
+import xyz.dreaminastudio.core.designsystem.DreaminaTextField
+import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
+import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
+import xyz.dreaminastudio.core.designsystem.StudioGroup
+import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioRoundButton
+import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
+import xyz.dreaminastudio.core.designsystem.StudioStepSlider
+import xyz.dreaminastudio.core.designsystem.StudioTap
+import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.switchRow
+import xyz.dreaminastudio.core.model.CustomSizeLimit
+import xyz.dreaminastudio.core.model.MediaKind
+import xyz.dreaminastudio.core.model.OutputFolder
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+/** Everything that shapes the next result, on one sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GenerationSettingsSheet(
+    modeLabel: String,
+    modelLabel: String?,
+    ratioLabel: String?,
+    resolutions: List<String>,
+    resolution: String,
+    durationRange: IntRange?,
+    duration: Int,
+    generateNumRange: IntRange?,
+    generateNum: Int,
+    folderLabel: String,
+    costLabel: String,
+    balance: Int,
+    onOpenMode: () -> Unit,
+    onOpenModel: () -> Unit,
+    onOpenRatio: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onSelectResolution: (String) -> Unit,
+    onSelectDuration: (Int) -> Unit,
+    onSelectNum: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = "生成参数") {
+        Column(Modifier.sheetScroll(640.dp)) {
+            StudioGroup {
+                row("生成方式", value = modeLabel, onClick = onOpenMode)
+                if (modelLabel != null) row("模型", value = modelLabel, onClick = onOpenModel)
+                if (ratioLabel != null) row("画幅", value = ratioLabel, onClick = onOpenRatio)
+                if (resolutions.size == 1) row("清晰度", value = resolutions.first().uppercase())
+            }
+            if (resolutions.size > 1) {
+                StepSection("清晰度", resolutionDescription(resolution)) {
+                    StudioStepSlider(resolutions, resolution, { it.uppercase() }, onSelectResolution)
+                }
+            }
+            if (durationRange != null && durationRange.last > durationRange.first) {
+                StepSection("时长", "可选 ${durationRange.first}–${durationRange.last} 秒") {
+                    StudioStepSlider(durationRange.toList(), duration.coerceIn(durationRange), { "$it 秒" }, onSelectDuration)
+                }
+            }
+            if (generateNumRange != null && generateNumRange.last > generateNumRange.first) {
+                StepSection("数量", "一次最多 ${generateNumRange.last} 张") {
+                    StudioStepSlider(generateNumRange.toList(), generateNum.coerceIn(generateNumRange), { "$it 张" }, onSelectNum)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            StudioGroup {
+                row("存放到", value = folderLabel, onClick = onOpenFolder)
+                row("预计消耗", value = costLabel)
+                row("积分余额", value = NumberFormat.getIntegerInstance(Locale.US).format(balance))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepSection(title: String, note: String, content: @Composable () -> Unit) {
+    StudioSectionTitle(title, Modifier.padding(start = 13.dp, end = 13.dp, top = 10.dp)) {
+        Text(note, style = MaterialTheme.typography.bodySmall, color = DreaminaTheme.colors.muted, maxLines = 1)
+    }
+    content()
+}
+
+/** 文生视频, 图生视频 and the rest, each with one line on what it does. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ModePickerSheet(
+    mediaKind: MediaKind,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = "生成方式") {
+        val close = LocalSheetClose.current
+        StudioGroup {
+            CreateDraftReducer.tasksForMediaKind(mediaKind).forEach { task ->
+                row(
+                    title = task.label,
+                    subtitle = CreateDraftReducer.taskShortDescription(task.raw),
+                    selected = task.raw == selected,
+                    onClick = {
+                        onSelect(task.raw)
+                        close()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TemplatePickerSheet(onSelect: (ShotTemplateItem) -> Unit, onDismiss: () -> Unit) {
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = "灵感模板") {
+        val close = LocalSheetClose.current
+        StudioGroup {
+            DreaminaShotTemplates.forEach { template ->
+                row(
+                    title = template.title,
+                    subtitle = template.prompt,
+                    leading = {
+                        Image(
+                            painterResource(template.imageRes), contentDescription = null, contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(52.dp).clip(MaterialTheme.shapes.small),
+                        )
+                    },
+                    onClick = {
+                        onSelect(template)
+                        close()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RatioPickerSheet(
     allowedRatios: List<String>,
@@ -111,224 +217,81 @@ fun RatioPickerSheet(
         null
     }
 
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "画面比例与尺寸",
-        subtitle = if (customSizeAllowed) {
-            "选择标准画幅或启用自定义像素宽高"
-        } else {
-            "选择最适合当前创作构图的画幅比例"
-        },
-    ) {
-        if (customSizeAllowed && customSizeLimit != null) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceSubtle,
-                border = BorderStroke(1.dp, colors.lineSoft),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "自定义宽高 (px)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = "${resolution.uppercase()} 支持 ${customSizeLimit.minSide}–${customSizeLimit.maxSide} px",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                        )
-                    }
-                    Switch(
-                        checked = useCustom,
-                        onCheckedChange = { checked ->
-                            useCustom = checked
-                            if (!checked) {
-                                onClearCustomSize()
-                            } else if (widthText.isEmpty() && heightText.isEmpty()) {
-                                val fallback = customSizeLimit.minSide.coerceAtLeast(1024)
-                                    .coerceAtMost(customSizeLimit.maxSide)
-                                widthText = fallback.toString()
-                                heightText = fallback.toString()
-                            }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onBrand,
-                            checkedTrackColor = colors.brand,
-                        ),
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = "画幅") {
+        val close = LocalSheetClose.current
+        Column(Modifier.sheetScroll(620.dp)) {
+            if (useCustom && customSizeAllowed) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DreaminaTextField(
+                        value = widthText,
+                        onValueChange = { value -> widthText = value.filter { it.isDigit() }.take(5) },
+                        label = "宽 (px)",
+                        placeholder = "${customSizeLimit?.minSide ?: 1024}",
+                        isError = customError != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    DreaminaTextField(
+                        value = heightText,
+                        onValueChange = { value -> heightText = value.filter { it.isDigit() }.take(5) },
+                        label = "高 (px)",
+                        placeholder = "${customSizeLimit?.minSide ?: 1024}",
+                        isError = customError != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
                     )
                 }
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-        }
-
-        if (useCustom && customSizeAllowed) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                DreaminaTextField(
-                    value = widthText,
-                    onValueChange = { value -> widthText = value.filter { it.isDigit() }.take(5) },
-                    label = "宽度 W (px)",
-                    placeholder = "${customSizeLimit?.minSide ?: 1024}",
-                    isError = customError != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-                DreaminaTextField(
-                    value = heightText,
-                    onValueChange = { value -> heightText = value.filter { it.isDigit() }.take(5) },
-                    label = "高度 H (px)",
-                    placeholder = "${customSizeLimit?.minSide ?: 1024}",
-                    isError = customError != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (customError != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = customError,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.danger,
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            DreaminaPrimaryButton(
-                text = "应用自定义尺寸",
-                onClick = {
-                    if (parsedW != null && parsedH != null && customError == null) {
-                        onApplyCustomSize(parsedW, parsedH)
-                        onDismiss()
-                    }
-                },
-                enabled = customError == null && parsedW != null && parsedH != null,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                maxItemsInEachRow = 3,
-            ) {
-                allowedRatios.forEach { ratio ->
-                    val selected = ratio == selectedRatio && currentWidth == null && currentHeight == null
-                    Surface(
-                        onClick = {
-                            onSelectRatio(ratio)
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .weight(1f, fill = true)
-                            .tactilePress(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.brandSoft else colors.surface,
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) colors.brand else colors.line,
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DreaminaRatioIcon(
-                                ratio = ratio,
-                                color = if (selected) colors.brandInk else colors.ink,
-                                size = 22.dp,
-                                strokeWidth = 1.6.dp,
-                            )
-                            Text(
-                                text = ratio,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                ),
-                                color = if (selected) colors.brandInk else colors.ink,
-                            )
-                        }
-                    }
+                if (customError != null) {
+                    Text(
+                        customError, modifier = Modifier.padding(start = 13.dp, top = 8.dp),
+                        style = MaterialTheme.typography.bodySmall, color = colors.dangerInk,
+                    )
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ResolutionPickerSheet(
-    allowedResolutions: List<String>,
-    selectedResolution: String,
-    onSelectResolution: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "输出分辨率",
-        subtitle = "更高分辨率细节更丰富，所需积分与耗时相对更高",
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            allowedResolutions.forEach { res ->
-                val selected = res == selectedResolution
-                Surface(
-                    onClick = {
-                        onSelectResolution(res)
-                        onDismiss()
+                StudioPillButton(
+                    "使用这个尺寸",
+                    {
+                        if (parsedW != null && parsedH != null && customError == null) {
+                            onApplyCustomSize(parsedW, parsedH)
+                            close()
+                        }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .tactilePress(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) colors.brandSoft else colors.surface,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) colors.brand else colors.line,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column {
-                            Text(
-                                text = res.uppercase(),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (selected) colors.brandInk else colors.ink,
-                            )
-                            Text(
-                                text = resolutionDescription(res),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                        if (selected) {
-                            Surface(
-                                modifier = Modifier.size(24.dp),
-                                shape = CircleShape,
-                                color = colors.brand,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "已选中",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = colors.onBrand,
-                                    )
-                                }
+                    Modifier.fillMaxWidth().padding(top = 14.dp),
+                    enabled = customError == null && parsedW != null && parsedH != null,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    allowedRatios.chunked(4).forEach { rowRatios ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowRatios.forEach { ratio ->
+                                RatioTile(
+                                    ratio = ratio,
+                                    selected = ratio == selectedRatio && currentWidth == null && currentHeight == null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onSelectRatio(ratio)
+                                        close()
+                                    },
+                                )
                             }
+                            repeat(4 - rowRatios.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+            if (customSizeAllowed && customSizeLimit != null) {
+                Spacer(Modifier.height(20.dp))
+                StudioGroup {
+                    switchRow(
+                        "自定义宽高", useCustom, subtitle = "${resolution.uppercase()} 支持 ${customSizeLimit.minSide}–${customSizeLimit.maxSide} px",
+                    ) { checked ->
+                        useCustom = checked
+                        if (!checked) {
+                            onClearCustomSize()
+                        } else if (widthText.isEmpty() && heightText.isEmpty()) {
+                            val fallback = customSizeLimit.minSide.coerceAtLeast(1024)
+                                .coerceAtMost(customSizeLimit.maxSide)
+                            widthText = fallback.toString()
+                            heightText = fallback.toString()
                         }
                     }
                 }
@@ -337,184 +300,25 @@ fun ResolutionPickerSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun DurationPickerSheet(
-    durationRange: IntRange,
-    currentDuration: Int,
-    onSelectDuration: (Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
+private fun RatioTile(ratio: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = DreaminaTheme.colors
-    var sliderValue by remember(currentDuration, durationRange) {
-        mutableIntStateOf(currentDuration.coerceIn(durationRange.first, durationRange.last))
-    }
-    val presets = remember(durationRange) {
-        listOf(3, 4, 5, 6, 8, 10, 12, 15, 20, 30).filter { it in durationRange }
-    }
-
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "视频生成时长",
-        subtitle = "当前模型支持 ${durationRange.first}–${durationRange.last} 秒精准控制",
+    val ink = if (selected) colors.onInk else colors.ink
+    StudioTap(
+        onClick = onClick,
+        modifier = modifier.semantics { contentDescription = if (selected) "$ratio，已选" else ratio },
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) colors.ink else colors.card,
+        contentColor = ink,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            Modifier.padding(vertical = 13.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Text(
-                text = "目标时长",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.muted,
-            )
-            Text(
-                text = "$sliderValue 秒",
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.brandInk,
-            )
+            DreaminaRatioIcon(ratio = ratio, color = LocalContentColor.current, size = 22.dp, strokeWidth = 1.4.dp)
+            Text(ratio, style = MaterialTheme.typography.bodyMedium, color = LocalContentColor.current)
         }
-
-        if (durationRange.last > durationRange.first) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Slider(
-                value = sliderValue.toFloat(),
-                onValueChange = { sliderValue = it.roundToInt().coerceIn(durationRange.first, durationRange.last) },
-                valueRange = durationRange.first.toFloat()..durationRange.last.toFloat(),
-                steps = (durationRange.last - durationRange.first - 1).coerceAtLeast(0),
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.brand,
-                    activeTrackColor = colors.brand,
-                    inactiveTrackColor = colors.line,
-                ),
-            )
-        }
-
-        if (presets.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                presets.forEach { preset ->
-                    DreaminaSelectablePill(
-                        selected = sliderValue == preset,
-                        label = "${preset}s",
-                        onClick = { sliderValue = preset },
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-        DreaminaPrimaryButton(
-            text = "确认 $sliderValue 秒",
-            onClick = {
-                onSelectDuration(sliderValue)
-                onDismiss()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
-@Composable
-fun GenerateNumPickerSheet(
-    range: IntRange,
-    currentNum: Int,
-    onSelectNum: (Int) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    var count by remember(currentNum, range) {
-        mutableIntStateOf(currentNum.coerceIn(range.first, range.last))
-    }
-
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "单次生成张数",
-        subtitle = "当前模型支持一次生成 ${range.first}–${range.last} 张变体构图",
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "生成数量",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.ink,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(
-                    onClick = { if (count > range.first) count -= 1 },
-                    enabled = count > range.first,
-                    modifier = Modifier.size(34.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Remove,
-                            contentDescription = "减少",
-                            modifier = Modifier.size(18.dp),
-                            tint = if (count > range.first) colors.ink else colors.faint,
-                        )
-                    }
-                }
-                Text(
-                    text = "$count 张",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandInk,
-                )
-                Surface(
-                    onClick = { if (count < range.last) count += 1 },
-                    enabled = count < range.last,
-                    modifier = Modifier.size(34.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "增加",
-                            modifier = Modifier.size(18.dp),
-                            tint = if (count < range.last) colors.ink else colors.faint,
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (n in range) {
-                DreaminaSelectablePill(
-                    selected = count == n,
-                    label = "$n 张",
-                    onClick = { count = n },
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-        DreaminaPrimaryButton(
-            text = "确认生成 $count 张",
-            onClick = {
-                onSelectNum(count)
-                onDismiss()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -538,176 +342,67 @@ fun FolderPickerSheet(
 
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
-        title = "输出归档文件夹",
-        subtitle = "将本次创作自动归入指定项目目录，方便后续整理检索",
+        title = "存放到",
+        action = {
+            if (isLoading) {
+                CircularProgressIndicator(Modifier.padding(13.dp).size(18.dp), strokeWidth = 2.dp, color = colors.muted)
+            } else {
+                StudioRoundButton(StudioIcons.Refresh, "刷新文件夹", onRefresh, container = colors.sheet)
+            }
+        },
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            DreaminaTextField(
-                value = newFolderName,
-                onValueChange = { newFolderName = it },
-                label = "新建文件夹",
-                placeholder = "输入项目名称…",
-                enabled = !isCreating,
-                isError = !folderError.isNullOrBlank(),
-                supportingText = folderError,
-                modifier = Modifier.weight(1f),
-            )
-            DreaminaSecondaryButton(
-                text = if (isCreating) "创建中" else "新建",
-                onClick = {
-                    if (newFolderName.trim().isNotEmpty()) {
-                        onCreateFolder(newFolderName.trim())
-                        newFolderName = ""
-                    }
-                },
-                enabled = newFolderName.trim().isNotEmpty() && !isCreating,
-                loading = isCreating,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.CreateNewFolder,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "选择目标目录",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.muted,
-            )
-            DreaminaSecondaryButton(
-                text = if (isLoading) "刷新中" else "刷新",
-                onClick = onRefresh,
-                loading = isLoading,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                },
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 300.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FolderRowCard(
-                name = "未归档",
-                subtitle = "默认暂存区",
-                selected = normalizedSelected.isEmpty(),
-                isSystem = true,
-                onClick = {
-                    onSelectFolder("")
-                    onDismiss()
-                },
-            )
-
-            folders.filterNot { it.system && it.key == unfiledKey }.forEach { folder ->
-                FolderRowCard(
-                    name = folder.name,
-                    subtitle = "${folder.runCount} 个作品",
-                    selected = normalizedSelected == folder.key,
-                    isSystem = folder.system,
+        val close = LocalSheetClose.current
+        Column(Modifier.sheetScroll(620.dp)) {
+            StudioGroup {
+                row(
+                    "未归档", subtitle = "不放进文件夹", selected = normalizedSelected.isEmpty(),
                     onClick = {
-                        onSelectFolder(folder.key)
-                        onDismiss()
+                        onSelectFolder("")
+                        close()
                     },
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FolderRowCard(
-    name: String,
-    subtitle: String,
-    selected: Boolean,
-    isSystem: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .tactilePress(),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) colors.brandSoft else colors.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) colors.brand else colors.line,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = if (isSystem) Icons.Outlined.FolderOff else Icons.Outlined.Folder,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = if (selected) colors.brandInk else colors.muted,
-                )
-                Column {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) colors.brandInk else colors.ink,
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
+                folders.filterNot { it.system && it.key == unfiledKey }.forEach { folder ->
+                    row(
+                        folder.name, subtitle = "${folder.runCount} 个作品", selected = normalizedSelected == folder.key,
+                        onClick = {
+                            onSelectFolder(folder.key)
+                            close()
+                        },
                     )
                 }
             }
-            if (selected) {
-                DreaminaStatusBadge(text = "当前", tone = BadgeTone.Brand)
-            }
+            StudioSectionTitle("新建文件夹", Modifier.padding(start = 13.dp, end = 13.dp, top = 10.dp))
+            DreaminaTextField(
+                value = newFolderName,
+                onValueChange = { newFolderName = it },
+                label = "名称",
+                placeholder = "输入文件夹名称",
+                enabled = !isCreating,
+                isError = !folderError.isNullOrBlank(),
+                supportingText = folderError,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            StudioPillButton(
+                if (isCreating) "创建中…" else "新建",
+                {
+                    onCreateFolder(newFolderName.trim())
+                    newFolderName = ""
+                },
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                enabled = newFolderName.isNotBlank() && !isCreating,
+            )
         }
     }
 }
 
 private fun resolutionDescription(resolution: String): String = when (resolution.lowercase(Locale.US)) {
-    "480p" -> "轻量标清 · 极速生成与低积分消耗"
-    "720p" -> "高清标准 · 速度与画面清晰度均衡"
-    "768p" -> "高清晰度 · MiniMax 标准宽屏规格"
-    "1080p" -> "全高清 · 细腻细节与影视级观感"
-    "1.5k" -> "进阶超清 · 兼顾精细度与出图速度"
-    "2k" -> "超清 2K · 锐利质感与丰富层次"
-    "4k" -> "影院级 4K · 极致细节与商业成片规格"
-    "8k" -> "极清 8K · 超高倍率无损放大"
-    else -> "标准输出规格"
+    "480p" -> "标清，最快也最省积分"
+    "720p" -> "高清，速度和画质均衡"
+    "768p" -> "高清宽屏"
+    "1080p" -> "全高清，细节更多"
+    "1.5k" -> "比 1080P 更细"
+    "2k" -> "超清，层次更丰富"
+    "4k" -> "成片级细节"
+    "8k" -> "最高倍率放大"
+    else -> "标准输出"
 }

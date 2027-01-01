@@ -1,0 +1,15 @@
+wait 1500
+shot 01-create
+desc 打开菜单
+wait 800
+shot 02-drawer
+back
+desc 添加素材
+shot 03-plus-menu
+back
+desc 提示词
+type 清晨的海边小镇，镜头从屋顶缓缓推向码头
+wait 800
+shot 04-typing
+desc 生成参数
+shot 05-params

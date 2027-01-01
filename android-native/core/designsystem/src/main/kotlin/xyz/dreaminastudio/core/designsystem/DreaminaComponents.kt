@@ -1,162 +1,91 @@
 package xyz.dreaminastudio.core.designsystem
 
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-
-/**
- * Spring-animated tactile press micro-interaction (`0.97f` scale while pressed).
- *
- * When [interactionSource] is supplied, press state is observed directly from that source
- * (ideal for Material `Button` / `Surface(onClick = ...)`). Otherwise an internal
- * [MutableInteractionSource] observes pointer down/up on [PointerEventPass.Initial]
- * without consuming child click gestures.
- */
-fun Modifier.tactilePress(
-    enabled: Boolean = true,
-    interactionSource: MutableInteractionSource? = null,
-): Modifier = composed {
-    if (!DreaminaTheme.appearance.enableMotionEffects) return@composed this
-    val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
-    val isPressed by resolvedSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) 0.957f else 1f,
-        animationSpec = spring(dampingRatio = if (isPressed) 0.88f else 0.55f, stiffness = 810f),
-        label = "tactilePressScale",
-    )
-
-    val pointerModifier = if (interactionSource == null && enabled) {
-        Modifier.pointerInput(resolvedSource, enabled) {
-            awaitEachGesture {
-                val down = awaitFirstDown(
-                    requireUnconsumed = false,
-                    pass = PointerEventPass.Initial,
-                )
-                val press = PressInteraction.Press(down.position)
-                resolvedSource.tryEmit(press)
-                val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                if (up != null) {
-                    resolvedSource.tryEmit(PressInteraction.Release(press))
-                } else {
-                    resolvedSource.tryEmit(PressInteraction.Cancel(press))
-                }
-            }
-        }
-    } else {
-        Modifier
-    }
-
-    this
-        .then(pointerModifier)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-}
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun DreaminaCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = DreaminaTheme.colors.surface,
-    borderColor: Color = DreaminaTheme.colors.line,
+    containerColor: Color = Color.Unspecified,
+    borderColor: Color = Color.Unspecified,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = DreaminaTheme.colors
-    val appearance = LocalAppearanceSettings.current
-    val isFrosted = appearance.wallpaperPreset != xyz.dreaminastudio.core.model.WallpaperPreset.PURE_MINIMAL
-    val resolvedContainer = if (isFrosted && containerColor == colors.surface) {
-        colors.glassSurface
-    } else {
-        containerColor
-    }
-    val shape = RoundedCornerShape(16.dp)
-    val border = if (isFrosted && borderColor == colors.line) {
-        BorderStroke(
-            1.dp,
-            Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        )
-    } else {
-        BorderStroke(1.dp, borderColor)
-    }
+    val fill = if (containerColor == Color.Unspecified) studioFill() else containerColor
+    val shape = RoundedCornerShape(StudioMetrics.CardCorner)
+    val border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor)
+    val body: @Composable () -> Unit = { Column(modifier = Modifier.padding(contentPadding), content = content) }
     if (onClick != null) {
-        val interactionSource = remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            modifier = modifier.tactilePress(enabled = true, interactionSource = interactionSource),
-            shape = shape,
-            color = resolvedContainer,
-            border = border,
-            interactionSource = interactionSource,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+        StudioTap(onClick = onClick, modifier = modifier, shape = shape, color = fill, border = border, give = 0.98f, content = body)
     } else {
-        Surface(
-            modifier = modifier,
-            shape = shape,
-            color = resolvedContainer,
-            border = border,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+        Surface(modifier = modifier, shape = shape, color = fill, border = border, content = body)
     }
 }
 
@@ -170,41 +99,14 @@ fun DreaminaPrimaryButton(
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val isInteractive = enabled && !loading
-    val interactionSource = remember { MutableInteractionSource() }
-    Button(
+    StudioTap(
         onClick = onClick,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .readyHighlight(isInteractive)
-            .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
-        enabled = isInteractive,
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.brand,
-            contentColor = colors.onBrand,
-            disabledContainerColor = colors.surfaceSubtle.copy(alpha = 1f),
-            disabledContentColor = colors.muted,
-        ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-        interactionSource = interactionSource,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = colors.brandInk,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        } else if (leadingIcon != null) {
-            leadingIcon()
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-        )
-    }
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled && !loading,
+        shape = CircleShape,
+        color = if (enabled || loading) colors.ink else colors.lineHover,
+        contentColor = if (enabled || loading || !colors.isDark) colors.onInk else colors.faint,
+    ) { ButtonBody(text, loading, leadingIcon, PaddingValues(horizontal = 20.dp, vertical = 12.dp)) }
 }
 
 @Composable
@@ -214,44 +116,47 @@ fun DreaminaSecondaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
-    containerColor: Color = DreaminaTheme.colors.surface,
+    containerColor: Color = Color.Unspecified,
     contentColor: Color = DreaminaTheme.colors.ink,
-    borderColor: Color = DreaminaTheme.colors.line,
+    borderColor: Color = Color.Unspecified,
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
-    val isInteractive = enabled && !loading
-    val interactionSource = remember { MutableInteractionSource() }
-    OutlinedButton(
+    val fill = if (containerColor == Color.Unspecified) studioFill() else containerColor
+    StudioTap(
         onClick = onClick,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
-        enabled = isInteractive,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (enabled) borderColor else DreaminaTheme.colors.lineSoft),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = containerColor,
-            contentColor = contentColor,
-            disabledContentColor = DreaminaTheme.colors.faint,
-        ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        interactionSource = interactionSource,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled && !loading,
+        shape = CircleShape,
+        color = fill,
+        contentColor = if (enabled || loading) contentColor else DreaminaTheme.colors.faint,
+        border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor),
+    ) { ButtonBody(text, loading, leadingIcon, PaddingValues(horizontal = 18.dp, vertical = 12.dp)) }
+}
+
+/** The spinner slides in beside the label, so a button never jumps when it starts working. */
+@Composable
+private fun ButtonBody(text: String, loading: Boolean, leadingIcon: (@Composable () -> Unit)?, padding: PaddingValues) {
+    val motion = DreaminaTheme.motion
+    Row(
+        modifier = Modifier.padding(padding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = contentColor,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-        } else if (leadingIcon != null) {
-            leadingIcon()
-            Spacer(modifier = Modifier.width(6.dp))
+        AnimatedVisibility(
+            visible = loading || leadingIcon != null,
+            enter = if (motion.on) motion.come() + expandHorizontally(motion.morph(IntSize.VisibilityThreshold)) else EnterTransition.None,
+            exit = if (motion.on) fadeOut(motion.vanish()) + shrinkHorizontally(motion.morph(IntSize.VisibilityThreshold)) else ExitTransition.None,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (loading || leadingIcon == null) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = LocalContentColor.current)
+                } else {
+                    leadingIcon()
+                }
+                Spacer(Modifier.width(8.dp))
+            }
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-        )
+        StudioMorph(text) { Text(text = it, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 
@@ -273,39 +178,23 @@ fun DreaminaTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = DreaminaTheme.colors
-    val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
-    val lift by animateFloatAsState(
-        if (focused && DreaminaTheme.appearance.enableMotionEffects) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f), label = "fieldLift",
-    )
+    val fill = studioFill()
     Column(modifier = modifier) {
-        OutlinedTextField(
+        TextField(
             value = value,
             onValueChange = onValueChange,
-            interactionSource = interactions,
-            modifier = Modifier.fillMaxWidth().graphicsLayer {
-                translationY = -2.dp.toPx() * lift
-                scaleX = 1f + lift * 0.009f
-                scaleY = 1f + lift * 0.009f
-            },
+            modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
             singleLine = singleLine,
             isError = isError,
-            label = {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            textStyle = MaterialTheme.typography.bodyLarge,
+            label = if (label.isNotEmpty()) {
+                { Text(text = label) }
+            } else {
+                null
             },
             placeholder = if (placeholder.isNotEmpty()) {
-                {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.faint,
-                    )
-                }
+                { Text(text = placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.faint) }
             } else {
                 null
             },
@@ -314,28 +203,35 @@ fun DreaminaTextField(
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
-            shape = RoundedCornerShape(13.dp),
-            colors = OutlinedTextFieldDefaults.colors(
+            shape = RoundedCornerShape(StudioMetrics.CardCorner),
+            colors = TextFieldDefaults.colors(
                 focusedTextColor = colors.ink,
                 unfocusedTextColor = colors.ink,
                 disabledTextColor = colors.faint,
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surfaceSoft,
-                disabledContainerColor = colors.surfaceSoft,
-                focusedBorderColor = colors.brand,
-                unfocusedBorderColor = colors.line,
-                errorBorderColor = colors.danger,
-                focusedLabelColor = colors.brandInk,
+                errorTextColor = colors.ink,
+                focusedContainerColor = fill,
+                unfocusedContainerColor = fill,
+                disabledContainerColor = fill,
+                errorContainerColor = fill,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                errorIndicatorColor = Color.Transparent,
+                focusedLabelColor = colors.muted,
                 unfocusedLabelColor = colors.muted,
                 errorLabelColor = colors.danger,
-                cursorColor = colors.brand,
+                cursorColor = colors.ink,
+                focusedLeadingIconColor = colors.muted,
+                unfocusedLeadingIconColor = colors.muted,
+                focusedTrailingIconColor = colors.muted,
+                unfocusedTrailingIconColor = colors.muted,
             ),
         )
         if (!supportingText.isNullOrBlank()) {
             Text(
                 text = supportingText,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 13.dp, top = 6.dp, end = 13.dp),
+                style = MaterialTheme.typography.bodySmall,
                 color = if (isError) colors.danger else colors.muted,
             )
         }
@@ -350,40 +246,36 @@ enum class BadgeTone {
     Success,
 }
 
-@Composable
-fun DreaminaStatusBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-    tone: BadgeTone = BadgeTone.Neutral,
-) {
-    val colors = DreaminaTheme.colors
-    val (bg, fg, border) = when (tone) {
-        BadgeTone.Neutral -> Triple(colors.surfaceSoft, colors.muted, colors.line)
-        BadgeTone.Brand -> Triple(colors.brandSoft, colors.brandInk, colors.brandLine)
-        BadgeTone.Warm -> Triple(colors.warmSoft, colors.warmInk, colors.warmLine)
-        BadgeTone.Danger -> Triple(colors.dangerSoft, colors.dangerInk, colors.dangerLine)
-        BadgeTone.Success -> Triple(colors.successSoft, colors.success, colors.successLine)
-    }
+/** Slides the sheet around the caller down and then dismisses it. For rows that close the sheet once chosen. */
+val LocalSheetClose = staticCompositionLocalOf<() -> Unit> { {} }
 
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = bg,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = fg,
-            )
-        }
+/** Room kept free under the content of a sheet, the system bar included. */
+private val LocalSheetBottom = compositionLocalOf { 0.dp }
+
+/**
+ * For a column that scrolls inside a sheet: up to [max] high, and running on under the system bar
+ * to the edge of the screen instead of being cut off above it.
+ */
+@Composable
+fun Modifier.sheetScroll(max: Dp): Modifier {
+    val bottom = LocalSheetBottom.current
+    return sheetBleed(max).verticalScroll(rememberScrollState()).padding(bottom = bottom)
+}
+
+/** The same for a lazy list, which takes [sheetBottom] as the end of its content padding. */
+@Composable
+fun Modifier.sheetBleed(max: Dp): Modifier {
+    val bottom = LocalSheetBottom.current
+    return layout { measurable, constraints ->
+        val extra = bottom.roundToPx()
+        val limit = minOf(constraints.maxHeight, max.roundToPx()) + extra
+        val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = limit))
+        layout(placeable.width, (placeable.height - extra).coerceAtLeast(0)) { placeable.place(0, 0) }
     }
 }
+
+val sheetBottom: Dp
+    @Composable get() = LocalSheetBottom.current
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -392,41 +284,92 @@ fun DreaminaBottomSheet(
     modifier: Modifier = Modifier,
     title: String? = null,
     subtitle: String? = null,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    horizontalPadding: Dp = StudioMetrics.CardMargin,
+    action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.motion
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val sheetState = if (motion.on) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    } else {
+        remember { SheetState(skipPartiallyExpanded = true, density = density, initialValue = SheetValue.Expanded) }
+    }
+    val bottom = 20.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        containerColor = colors.surfaceOpaque,
+        shape = RoundedCornerShape(topStart = 44.dp, topEnd = 44.dp),
+        containerColor = colors.sheet,
         contentColor = colors.ink,
+        tonalElevation = 0.dp,
+        scrimColor = colors.scrim,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal) },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-        ) {
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.ink,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
+        StudioStageMotion()
+        val close: () -> Unit = {
+            if (motion.on) {
+                scope.launch {
+                    sheetState.hide()
+                    onDismissRequest()
+                    // Still here: the caller would not let it go, for example while saving.
+                    delay(80)
+                    sheetState.show()
+                }
+            } else {
+                onDismissRequest()
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 16.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = close)
+                        .semantics { contentDescription = "关闭" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(StudioIcons.Close, contentDescription = null, modifier = Modifier.size(28.dp), tint = colors.ink)
+                }
+                if (!title.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
+                        text = title,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 72.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                if (action != null) {
+                    Box(Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)) { action() }
+                }
             }
-            content()
+            CompositionLocalProvider(LocalStudioFill provides colors.card, LocalSheetClose provides close, LocalSheetBottom provides bottom) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding)
+                        .padding(bottom = bottom),
+                ) {
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            modifier = Modifier.padding(start = 13.dp, end = 13.dp, bottom = 14.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                    }
+                    content()
+                }
+            }
         }
     }
 }

@@ -3,10 +3,10 @@ package xyz.dreaminastudio.core.media
 import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,19 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -56,6 +46,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -71,11 +63,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.util.Locale
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import java.util.Locale
+import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioSwapIcon
 
 /**
  * Cinema-grade Media3 video player with hardware-accelerated [PlayerView],
@@ -91,6 +85,8 @@ fun DreaminaVideoPlayer(
     autoPlay: Boolean = true,
     modifier: Modifier = Modifier,
     onToggleFullscreen: (() -> Unit)? = null,
+    /** Covers the player until its first frame is on screen. */
+    poster: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,6 +106,7 @@ fun DreaminaVideoPlayer(
     var isBuffering by remember(url) { mutableStateOf(true) }
     var hasEnded by remember(url) { mutableStateOf(false) }
     var playbackError by remember(url) { mutableStateOf<String?>(null) }
+    var firstFrame by remember(url) { mutableStateOf(false) }
     var durationMs by remember(url) { mutableLongStateOf(0L) }
     var currentPositionMs by remember(url) { mutableLongStateOf(0L) }
 
@@ -167,6 +164,10 @@ fun DreaminaVideoPlayer(
                 if (playbackState == Player.STATE_ENDED) {
                     controlsVisible = true
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -282,16 +283,23 @@ fun DreaminaVideoPlayer(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isBuffering && playbackError == null) {
+        val motion = DreaminaTheme.motion
+        AnimatedVisibility(visible = poster != null && !firstFrame, enter = EnterTransition.None, exit = motion.hide) { poster?.invoke() }
+
+        // Most clips start at once: the spinner only comes up when one does not.
+        AnimatedVisibility(
+            visible = isBuffering && playbackError == null,
+            enter = if (motion.on) fadeIn(tween(200, delayMillis = 350)) else EnterTransition.None,
+            exit = motion.hide,
+        ) {
             Surface(
                 shape = CircleShape,
                 color = colors.surfaceGlass,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier.size(56.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
-                        color = colors.warm,
+                        color = Color.White,
                         strokeWidth = 2.6.dp,
                         modifier = Modifier.size(26.dp),
                     )
@@ -343,18 +351,18 @@ fun DreaminaVideoPlayer(
                         size = 64.dp,
                         modifier = Modifier.align(Alignment.Center),
                     ) {
-                        Icon(
-                            imageVector = when {
-                                hasEnded -> Icons.Rounded.Replay
-                                isPlaying -> Icons.Rounded.Pause
-                                else -> Icons.Rounded.PlayArrow
+                        StudioSwapIcon(
+                            when {
+                                hasEnded -> StudioIcons.Replay
+                                isPlaying -> StudioIcons.Pause
+                                else -> StudioIcons.PlayFilled
                             },
-                            contentDescription = when {
+                            32.dp, LocalContentColor.current,
+                            Modifier.semantics { contentDescription = when {
                                 hasEnded -> "重播"
                                 isPlaying -> "暂停"
                                 else -> "播放"
-                            },
-                            modifier = Modifier.size(32.dp),
+                            } },
                         )
                     }
                 }
@@ -367,7 +375,6 @@ fun DreaminaVideoPlayer(
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                     shape = RoundedCornerShape(18.dp),
                     color = colors.surfaceGlass,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 ) {
                     val safeDuration = durationMs.coerceAtLeast(0L)
                     val displayPos = if (isScrubbing) scrubPositionMs else currentPositionMs
@@ -398,7 +405,7 @@ fun DreaminaVideoPlayer(
                             enabled = safeDuration > 0L,
                             colors = SliderDefaults.colors(
                                 thumbColor = Color.White,
-                                activeTrackColor = colors.warm,
+                                activeTrackColor = Color.White,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.24f),
                                 disabledThumbColor = Color.White.copy(alpha = 0.4f),
                                 disabledActiveTrackColor = Color.White.copy(alpha = 0.2f),
@@ -430,32 +437,24 @@ fun DreaminaVideoPlayer(
                                 DreaminaGlassIconButton(
                                     onClick = { isMuted = !isMuted },
                                     size = 36.dp,
-                                    contentColor = if (isMuted) colors.warm else Color.White,
+                                    contentColor = Color.White,
                                 ) {
-                                    Icon(
-                                        imageVector = if (isMuted) {
-                                            Icons.AutoMirrored.Rounded.VolumeOff
-                                        } else {
-                                            Icons.AutoMirrored.Rounded.VolumeUp
-                                        },
-                                        contentDescription = if (isMuted) "取消静音" else "静音",
-                                        modifier = Modifier.size(18.dp),
+                                    StudioSwapIcon(
+                                        if (isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeUp,
+                                        18.dp, LocalContentColor.current,
+                                        Modifier.semantics { contentDescription = if (isMuted) "取消静音" else "静音" },
                                     )
                                 }
 
                                 DreaminaGlassIconButton(
                                     onClick = { isLooping = !isLooping },
                                     size = 36.dp,
-                                    contentColor = if (isLooping) colors.warm else Color.White.copy(alpha = 0.72f),
+                                    contentColor = if (isLooping) Color.White else Color.White.copy(alpha = 0.72f),
                                 ) {
-                                    Icon(
-                                        imageVector = if (isLooping) {
-                                            Icons.Rounded.RepeatOne
-                                        } else {
-                                            Icons.Rounded.Repeat
-                                        },
-                                        contentDescription = if (isLooping) "单曲循环已开启" else "单曲循环已关闭",
-                                        modifier = Modifier.size(18.dp),
+                                    StudioSwapIcon(
+                                        if (isLooping) StudioIcons.RepeatOne else StudioIcons.Repeat,
+                                        18.dp, LocalContentColor.current,
+                                        Modifier.semantics { contentDescription = if (isLooping) "单曲循环已开启" else "单曲循环已关闭" },
                                     )
                                 }
 
@@ -465,7 +464,7 @@ fun DreaminaVideoPlayer(
                                         size = 36.dp,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Fullscreen,
+                                            imageVector = StudioIcons.Fullscreen,
                                             contentDescription = "全屏切换",
                                             modifier = Modifier.size(20.dp),
                                         )
@@ -488,7 +487,6 @@ fun DreaminaVideoPlayer(
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = colors.surfaceGlass,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier
                         .padding(horizontal = 28.dp)
                         .fillMaxWidth(),
@@ -498,9 +496,9 @@ fun DreaminaVideoPlayer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
+                            imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
-                            tint = colors.warm,
+                            tint = Color.White,
                             modifier = Modifier.size(34.dp),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -547,7 +545,7 @@ fun DreaminaVideoPlayer(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Refresh,
+                                    imageVector = StudioIcons.Refresh,
                                     contentDescription = null,
                                     tint = colors.cinemaBg,
                                     modifier = Modifier.size(16.dp),

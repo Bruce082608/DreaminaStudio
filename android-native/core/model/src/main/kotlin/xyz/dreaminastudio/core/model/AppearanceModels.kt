@@ -10,6 +10,7 @@ enum class StudioPalette(
     val darkAccentHex: Long,
     val secondaryGlowHex: Long,
 ) {
+    SLATE("slate", "素蓝", 0xFF355590, 0xFF9DBDF2, 0xFF7C9CCB),
     IRIS("iris", "暮紫", 0xFF565ED8, 0xFFA4A9FF, 0xFF8B92F7),
     MIST_BLUE("mist_blue", "雾蓝", 0xFF3E78C9, 0xFF8DBBFF, 0xFF72A7F2),
     INDIGO_INK("indigo_ink", "黛青", 0xFF2E6F78, 0xFF7FD0DA, 0xFF5BB2BE),
@@ -19,7 +20,7 @@ enum class StudioPalette(
 
     companion object {
         fun fromStorage(value: String?): StudioPalette =
-            entries.firstOrNull { it.storageValue == value } ?: IRIS
+            entries.firstOrNull { it.storageValue == value } ?: SLATE
     }
 }
 
@@ -35,16 +36,16 @@ enum class WallpaperPreset(
 
     companion object {
         fun fromStorage(value: String?): WallpaperPreset =
-            entries.firstOrNull { it.storageValue == value } ?: AURORA_LIGHT
+            entries.firstOrNull { it.storageValue == value } ?: PURE_MINIMAL
     }
 }
 
 @Serializable
 data class AppearanceSettings(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
-    val palette: StudioPalette = StudioPalette.IRIS,
+    val palette: StudioPalette = StudioPalette.SLATE,
     val useDynamicColor: Boolean = false,
-    val wallpaperPreset: WallpaperPreset = WallpaperPreset.AURORA_LIGHT,
+    val wallpaperPreset: WallpaperPreset = WallpaperPreset.PURE_MINIMAL,
     val customWallpaperUri: String = "",
     val wallpaperBlurDp: Float = 18f,
     val glassOpacity: Float = 0.78f,

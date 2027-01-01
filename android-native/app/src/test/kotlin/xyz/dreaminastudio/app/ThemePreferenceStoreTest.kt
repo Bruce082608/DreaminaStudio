@@ -11,14 +11,14 @@ import xyz.dreaminastudio.core.model.WallpaperPreset
 class ThemePreferenceStoreTest {
 
     @Test
-    fun `fresh preferences default to light frosted glass iris aurora`() {
+    fun `fresh preferences default to the plain light look`() {
         val decoded = AppearancePreferenceCodec.decode(
             serializedAppearance = null,
             legacyThemeModeRaw = null,
         )
         assertEquals(ThemeMode.LIGHT, decoded.themeMode)
-        assertEquals(StudioPalette.IRIS, decoded.palette)
-        assertEquals(WallpaperPreset.AURORA_LIGHT, decoded.wallpaperPreset)
+        assertEquals(StudioPalette.SLATE, decoded.palette)
+        assertEquals(WallpaperPreset.PURE_MINIMAL, decoded.wallpaperPreset)
         assertTrue(decoded.enableMotionEffects)
     }
 
@@ -49,8 +49,8 @@ class ThemePreferenceStoreTest {
             legacyThemeModeRaw = ThemeMode.DARK.storageValue,
         )
         assertEquals(ThemeMode.DARK, migratedDark.themeMode)
-        assertEquals(StudioPalette.IRIS, migratedDark.palette)
-        assertEquals(WallpaperPreset.AURORA_LIGHT, migratedDark.wallpaperPreset)
+        assertEquals(StudioPalette.SLATE, migratedDark.palette)
+        assertEquals(WallpaperPreset.PURE_MINIMAL, migratedDark.wallpaperPreset)
         assertTrue(migratedDark.enableMotionEffects)
 
         val migratedSystem = AppearancePreferenceCodec.decode(
@@ -73,6 +73,34 @@ class ThemePreferenceStoreTest {
             legacyThemeModeRaw = null,
         )
         assertEquals(AppearancePreferenceCodec.defaultAppearance, fallbackDefault)
+    }
+
+    @Test
+    fun `the previous default colours move to the new look and keep the other settings`() {
+        val saved = AppearanceSettings(
+            themeMode = ThemeMode.DARK,
+            palette = StudioPalette.IRIS,
+            wallpaperPreset = WallpaperPreset.AURORA_LIGHT,
+            enableMotionEffects = false,
+        )
+        val moved = AppearancePreferenceCodec.adoptNewLook(saved)
+        assertEquals(
+            saved.copy(palette = StudioPalette.SLATE, wallpaperPreset = WallpaperPreset.PURE_MINIMAL),
+            moved,
+        )
+    }
+
+    @Test
+    fun `colours or a wallpaper that someone picked stay after the update`() {
+        listOf(
+            AppearanceSettings(palette = StudioPalette.TURQUOISE, wallpaperPreset = WallpaperPreset.AURORA_LIGHT),
+            AppearanceSettings(palette = StudioPalette.IRIS, wallpaperPreset = WallpaperPreset.CINEMA_HERO),
+            AppearanceSettings(
+                palette = StudioPalette.IRIS,
+                wallpaperPreset = WallpaperPreset.AURORA_LIGHT,
+                useDynamicColor = true,
+            ),
+        ).forEach { picked -> assertEquals(picked, AppearancePreferenceCodec.adoptNewLook(picked)) }
     }
 
     @Test

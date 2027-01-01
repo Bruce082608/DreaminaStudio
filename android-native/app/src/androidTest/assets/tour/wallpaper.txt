@@ -1,0 +1,21 @@
+desc 打开菜单
+desc 设置
+wait 1000
+text 外观
+text 电影氛围
+wait 1500
+desc 关闭
+wait 1000
+shot 70-wallpaper-settings
+back
+wait 1000
+shot 71-wallpaper-menu
+text 茶饮品牌 30 秒广告
+wait 1500
+shot 72-wallpaper-chat
+text 任务
+wait 1500
+shot 73-wallpaper-tasks
+text 创作
+wait 1500
+shot 74-wallpaper-create
