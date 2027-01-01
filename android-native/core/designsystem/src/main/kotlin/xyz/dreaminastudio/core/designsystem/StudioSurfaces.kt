@@ -269,6 +269,7 @@ fun StudioInnerPill(
     icon: ImageVector? = null,
     description: String? = null,
     strong: Boolean = false,
+    opensMenu: Boolean = false,
 ) {
     val colors = DreaminaTheme.colors
     Surface(
@@ -278,15 +279,16 @@ fun StudioInnerPill(
         color = if (strong) colors.brandSoft else colors.surfaceSoft,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (icon == null) 16.dp else 12.dp),
+            modifier = Modifier.padding(start = if (icon == null) 16.dp else 12.dp, end = if (opensMenu) 11.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (icon != null) 6.dp else 3.dp),
         ) {
             if (icon != null) Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = if (strong) colors.brandInk else colors.ink)
             Text(
-                text, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
+                text, modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
                 color = if (strong) colors.brandInk else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (opensMenu) Icon(StudioIcons.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.muted)
         }
     }
 }
@@ -604,5 +606,51 @@ fun StudioInitial(name: String, size: Dp, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.titleMedium.copy(fontSize = (size.value * 0.42f).roundToInt().sp, lineHeight = (size.value * 0.5f).roundToInt().sp),
             color = colors.brandInk, textAlign = TextAlign.Center,
         )
+    }
+}
+
+// ---------- Inline note ----------
+
+/** One quiet line of feedback. Only a problem gets a colour. */
+@Composable
+fun StudioNote(
+    text: String,
+    modifier: Modifier = Modifier,
+    tone: BadgeTone = BadgeTone.Neutral,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    onClose: (() -> Unit)? = null,
+) {
+    val colors = DreaminaTheme.colors
+    val ink = when (tone) {
+        BadgeTone.Danger -> colors.dangerInk
+        BadgeTone.Warm -> colors.warmInk
+        else -> colors.muted
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (tone == BadgeTone.Danger) colors.dangerSoft else studioFill(), RoundedCornerShape(16.dp))
+            .heightIn(min = 44.dp)
+            .padding(start = 14.dp, end = if (onClose != null) 4.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text, modifier = Modifier.weight(1f).padding(vertical = 11.dp),
+            style = MaterialTheme.typography.bodySmall, color = ink,
+        )
+        if (actionLabel != null && onAction != null) {
+            Text(
+                actionLabel,
+                modifier = Modifier.padding(start = 6.dp).clip(CircleShape).clickable(onClick = onAction).padding(horizontal = 10.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = colors.ink,
+            )
+        }
+        if (onClose != null) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClose).semantics { contentDescription = "关闭提示" },
+                contentAlignment = Alignment.Center,
+            ) { Icon(StudioIcons.Close, contentDescription = null, modifier = Modifier.size(16.dp), tint = ink) }
+        }
     }
 }

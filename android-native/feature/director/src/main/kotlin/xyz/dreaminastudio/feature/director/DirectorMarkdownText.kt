@@ -3,30 +3,24 @@ package xyz.dreaminastudio.feature.director
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,8 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.tactilePress
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -368,22 +360,18 @@ fun DirectorMarkdownText(
 ) {
     val colors = DreaminaTheme.colors
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        color = colors.ink,
-        lineHeight = 23.sp,
-    )
+    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val style = when (block.level) {
                         1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                        else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                     }.copy(color = colors.ink)
                     InlineMarkdownText(
                         text = block.text,
@@ -400,21 +388,8 @@ fun DirectorMarkdownText(
                 }
 
                 is MarkdownBlock.Blockquote -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.surfaceSubtle)
-                            .padding(vertical = 8.dp, horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(20.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(colors.warm),
-                        )
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.width(2.dp).fillMaxHeight().background(colors.line))
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -438,10 +413,7 @@ fun DirectorMarkdownText(
                             ) {
                                 Text(
                                     text = "•",
-                                    style = bodyStyle.copy(
-                                        color = colors.warm,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
+                                    style = bodyStyle,
                                 )
                                 InlineMarkdownText(
                                     text = item,
@@ -462,11 +434,7 @@ fun DirectorMarkdownText(
                             ) {
                                 Text(
                                     text = "$num.",
-                                    style = bodyStyle.copy(
-                                        color = colors.warmInk,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
+                                    style = bodyStyle.copy(fontFeatureSettings = "tnum"),
                                 )
                                 InlineMarkdownText(
                                     text = item,
@@ -508,7 +476,7 @@ private fun InlineMarkdownText(
         buildInlineAnnotatedString(
             text = text,
             codeBg = colors.surfaceSoft,
-            codeFg = colors.brandInk,
+            codeFg = colors.ink,
             linkColor = colors.brand,
         )
     }
@@ -549,115 +517,44 @@ private fun PromptCodeCard(
         else -> info.uppercase()
     }
 
-    val cardBg = if (colors.isDark) colors.surfaceElevated else colors.warmSoft.copy(alpha = 0.45f)
-    val cardBorder = if (colors.isDark) colors.warmLine.copy(alpha = 0.6f) else colors.warmLine
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = cardBg,
-        border = BorderStroke(1.dp, cardBorder),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (colors.isDark) colors.warmSoft.copy(alpha = 0.45f) else colors.warmSoft)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = headerLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.warmInk,
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val copyColor by animateColorAsState(
-                        targetValue = if (copied) colors.success else colors.muted,
-                        animationSpec = tween(180),
-                        label = "promptCopyColor",
-                    )
-                    TextButton(
-                        onClick = {
-                            copyToClipboard(context, "提示词", code)
-                            copied = true
-                        },
-                        modifier = Modifier
-                            .height(30.dp)
-                            .tactilePress(),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = copyColor),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) StudioIcons.Check else StudioIcons.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (copied) "已复制" else "复制",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-
-                    val fillBg by animateColorAsState(
-                        targetValue = if (filled) colors.successSoft else colors.ink,
-                        animationSpec = tween(180),
-                        label = "promptFillBg",
-                    )
-                    val fillFg by animateColorAsState(
-                        targetValue = if (filled) colors.success else colors.onInk,
-                        animationSpec = tween(180),
-                        label = "promptFillFg",
-                    )
-                    Surface(
-                        onClick = {
-                            onFillPrompt(code)
-                            filled = true
-                        },
-                        modifier = Modifier.tactilePress(),
-                        shape = RoundedCornerShape(8.dp),
-                        color = fillBg,
-                        contentColor = fillFg,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (filled) StudioIcons.Check else StudioIcons.AutoFixHigh,
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = if (filled) "已填入" else "填入创作台",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            )
-                        }
-                    }
-                }
+    Column(Modifier.fillMaxWidth().background(colors.surfaceSoft, MaterialTheme.shapes.medium)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                headerLabel, modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall, color = colors.muted,
+            )
+            CodeAction(if (copied) "已复制" else "复制") {
+                copyToClipboard(context, "提示词", code)
+                copied = true
             }
-
-            SelectionContainer {
-                Text(
-                    text = code,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        color = colors.ink,
-                        lineHeight = 21.sp,
-                    ),
-                )
+            CodeAction(if (filled) "已填入" else "用于创作", strong = true) {
+                onFillPrompt(code)
+                filled = true
             }
         }
+        SelectionContainer {
+            Text(
+                text = code,
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.ink,
+            )
+        }
     }
+}
+
+@Composable
+private fun CodeAction(label: String, strong: Boolean = false, onClick: () -> Unit) {
+    val colors = DreaminaTheme.colors
+    Text(
+        label,
+        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 9.dp),
+        style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal),
+        color = if (strong) colors.ink else colors.muted,
+    )
 }
 
 internal fun copyToClipboard(context: Context, label: String, text: String) {

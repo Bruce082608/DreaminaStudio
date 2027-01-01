@@ -1,6 +1,5 @@
 package xyz.dreaminastudio.feature.director
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -22,6 +21,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,53 +31,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,17 +87,25 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.BadgeTone
-import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
-import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
+import xyz.dreaminastudio.core.designsystem.LocalStudioShell
+import xyz.dreaminastudio.core.designsystem.StudioBarAction
+import xyz.dreaminastudio.core.designsystem.StudioBarTitle
+import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.studioEntrance
+import xyz.dreaminastudio.core.designsystem.StudioInnerPill
+import xyz.dreaminastudio.core.designsystem.StudioLogo
+import xyz.dreaminastudio.core.designsystem.StudioMenu
+import xyz.dreaminastudio.core.designsystem.StudioMenuButton
+import xyz.dreaminastudio.core.designsystem.StudioMenuItem
+import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioPage
+import xyz.dreaminastudio.core.designsystem.StudioRoundButton
+import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorMessagePart
@@ -125,9 +126,9 @@ fun DirectorScreen(
     onFillPrompt: (String) -> Unit,
     onOpenShotInCreate: (StudioPlanShot) -> Unit,
     onOpenRun: (String) -> Unit,
+    onOpenAssets: () -> Unit,
+    onOpenInspiration: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenAssets: (() -> Unit)? = null,
-    onOpenInspiration: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
@@ -138,27 +139,11 @@ fun DirectorScreen(
     val colors = DreaminaTheme.colors
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val shell = LocalStudioShell.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    var showConversationsSheet by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
-
-    val isFullscreenOverlayOpen = previewImageUrl != null ||
-        showContextSheet ||
-        uiState.editingShot != null ||
-        uiState.takesSheet != null ||
-        showConversationsSheet
-
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) {
-            viewModel.refreshConversations()
-        }
-    }
-
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
 
     LaunchedEffect(uiState.bannerMessage) {
         if (uiState.bannerMessage != null) {
@@ -197,112 +182,74 @@ fun DirectorScreen(
     val pinnedPlanView = uiState.pinnedPlanActionId?.let { uiState.actionViews[it] }
         ?.takeIf { !uiState.isLoadingConversation && it.kind == "generation_plan" }
 
-    var topChromeHeightPx by remember { mutableIntStateOf(0) }
-    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
-    val topChromeHeightDp = with(density) { topChromeHeightPx.toDp() }
-    val bottomOverlayHeightDp = with(density) { bottomOverlayHeightPx.toDp() }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = !isFullscreenOverlayOpen,
-        scrimColor = colors.scrimDark,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp),
-                drawerContainerColor = colors.surfaceElevated,
-                drawerContentColor = colors.ink,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                modifier = Modifier
-                    .widthIn(max = 336.dp)
-                    .fillMaxWidth(0.86f),
-            ) {
-                ConversationsDrawerContent(
-                    conversations = uiState.conversations,
-                    activeConversationId = uiState.conversationId,
-                    isLoading = uiState.isLoadingConversations,
-                    onSelect = viewModel::openConversation,
-                    onNewConversation = viewModel::requestNewConversation,
-                    onTogglePin = viewModel::togglePinConversation,
-                    onRename = viewModel::renameConversation,
-                    onDelete = viewModel::deleteConversation,
-                    onAfterAction = {
-                        scope.launch { drawerState.close() }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(bottom = LocalFloatingDockPadding.current)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+    StudioPage(
+        modifier = modifier,
+        leading = { StudioMenuButton() },
+        center = {
+            StudioBarTitle(
+                uiState.conversationTitle.takeUnless { it.isBlank() || it == "新对话" } ?: "AI 导演",
+                start = true,
+            )
+        },
+        trailing = {
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                StudioSplitActions(
+                    listOf(
+                        StudioBarAction(StudioIcons.NewChat, "新建对话", onClick = viewModel::requestNewConversation),
+                        StudioBarAction(StudioIcons.MoreHoriz, "更多") { menuOpen = true },
+                    ),
                 )
+                StudioMenu(menuOpen, { menuOpen = false }) {
+                    StudioMenuItem("找灵感", { menuOpen = false; onOpenInspiration() }, icon = StudioIcons.Lightbulb)
+                    StudioMenuItem("资产库", { menuOpen = false; onOpenAssets() }, icon = StudioIcons.Collections)
+                    StudioMenuItem("上下文占用", { menuOpen = false; showContextSheet = true }, icon = StudioIcons.Gauge)
+                }
             }
         },
     ) {
-        Box(modifier = modifier.fillMaxSize()) {
-            // Keep custom wallpapers visible behind a neutral reading surface.
-            DreaminaAmbientBackdrop(
-                appearance = DreaminaTheme.appearance,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(Modifier.fillMaxSize().background(colors.bg.copy(alpha = 0.68f)))
-
-            when {
-                uiState.isLoadingConversation -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = topChromeHeightDp, bottom = bottomOverlayHeightDp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.4.dp,
-                                color = colors.brand,
-                            )
-                            Text(
-                                text = "正在加载对话…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
+        Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+            if (uiState.directorWorking || uiState.isFollowing) {
+                FollowingRow(uiState.directorWorking, uiState.isStoppingRetries, viewModel::stopConversationRetries)
+            }
+            if (pinnedPlanView != null && uiState.messages.isNotEmpty()) {
+                val planIndex = remember(uiState.messages, pinnedPlanView.actionId) {
+                    uiState.messages.indexOfFirst { msg ->
+                        msg.parts.any { part ->
+                            part is DirectorMessagePart.ToolCall &&
+                                ((part.output as? JsonObject)?.get("actionId") as? JsonPrimitive)?.contentOrNull == pinnedPlanView.actionId
                         }
                     }
                 }
+                PinnedPlanBanner(
+                    plan = pinnedPlanView,
+                    onJumpToPlan = { if (planIndex >= 0) scope.launch { listState.animateScrollToItem(planIndex) } },
+                )
+            }
 
-                uiState.messages.isEmpty() -> {
-                    DirectorWelcomeState(
-                        topClearance = topChromeHeightDp + 10.dp,
-                        bottomClearance = bottomOverlayHeightDp + 12.dp,
-                        onSelectStarter = { text, mode ->
-                            viewModel.applyStarter(text, mode)
-                        },
-                        onQuickSend = { text ->
-                            viewModel.sendMessage(overrideText = text)
-                        },
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    uiState.isLoadingConversation -> CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center).size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.muted,
                     )
-                }
 
-                else -> {
-                    LazyColumn(
+                    uiState.messages.isEmpty() -> DirectorWelcomeState(
+                        onSelectStarter = viewModel::applyStarter,
+                        onQuickSend = { viewModel.sendMessage(overrideText = it) },
+                    )
+
+                    else -> LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 18.dp,
-                            end = 18.dp,
-                            top = topChromeHeightDp + 12.dp,
-                            bottom = bottomOverlayHeightDp + 14.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
-                        items(
-                            items = uiState.messages,
-                            key = { it.id },
-                        ) { message ->
+                        items(items = uiState.messages, key = { it.id }) { message ->
                             DirectorMessageItem(
                                 message = message,
+                                settled = !uiState.isStreaming || message.id != uiState.messages.last().id,
                                 serverConfig = serverConfig,
                                 actionViews = uiState.actionViews,
                                 busyActionIds = uiState.busyActionIds,
@@ -320,195 +267,104 @@ fun DirectorScreen(
                         }
 
                         if (uiState.isStreaming && shouldShowTypingIndicator(uiState.messages)) {
-                            item(key = "streaming-typing") {
-                                DirectorTypingIndicator(label = "AI 导演正在构思…")
-                            }
+                            item(key = "streaming-typing") { DirectorTypingIndicator(label = "正在构思…") }
                         }
-
                         if (uiState.directorWorking && !uiState.isStreaming) {
-                            item(key = "director-working") {
-                                DirectorTypingIndicator(label = "AI 导演正在根据生成结果处理…")
-                            }
+                            item(key = "director-working") { DirectorTypingIndicator(label = "正在根据生成结果处理…") }
                         }
-
                         if (!uiState.errorMessage.isNullOrBlank()) {
                             item(key = "stream-error") {
-                                DirectorErrorCard(
-                                    message = uiState.errorMessage!!,
-                                    onDismiss = viewModel::clearError,
-                                )
+                                StudioNote(uiState.errorMessage!!, tone = BadgeTone.Danger, onClose = viewModel::clearError)
                             }
                         }
                     }
                 }
-            }
 
-            // Scroll to bottom floating pill
-            AnimatedVisibility(
-                visible = uiState.messages.isNotEmpty() && !isNearBottom,
-                enter = fadeIn() + slideInVertically { it / 2 },
-                exit = fadeOut() + slideOutVertically { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 8.dp),
-            ) {
-                Surface(
-                    onClick = {
-                        scope.launch {
-                            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
-                        }
-                    },
-                    modifier = Modifier.tactilePress(),
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    shadowElevation = 3.dp,
-                ) {
+                // The conversation fades out just above the input box.
+                if (!colors.overWallpaper && uiState.messages.isNotEmpty()) {
                     Box(
-                        modifier = Modifier.size(48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = StudioIcons.ArrowDown,
-                            contentDescription = "回到底部",
-                            tint = colors.ink,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .onSizeChanged { bottomOverlayHeightPx = it.height },
-            ) {
-                Column {
-                    if (uiState.heldDraft != null && !uiState.isStreaming) {
-                        HeldDraftRow(
-                            hasDraft = uiState.draftInput.isNotEmpty() || uiState.attachments.isNotEmpty(),
-                            onSwap = viewModel::swapHeldDraft,
-                            onDiscard = viewModel::discardHeldDraft,
-                        )
-                    }
-                    DirectorComposer(
-                        conversationId = uiState.conversationId,
-                        executionMode = uiState.executionMode,
-                        canChangeExecutionMode = uiState.canChangeExecutionMode,
-                        onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
-                        draftInput = uiState.draftInput,
-                        attachments = uiState.attachments,
-                        isStreaming = uiState.isStreaming,
-                        directorWorking = uiState.directorWorking,
-                        canSend = uiState.canSend,
-                        reasoningEffort = uiState.reasoningEffort,
-                        videoMode = uiState.videoMode,
-                        modelChoice = uiState.modelChoice,
-                        modelAvailability = uiState.modelAvailability,
-                        contextUsage = uiState.contextUsage,
-                        activeClarification = uiState.activeClarification,
-                        onDraftChange = viewModel::updateDraftInput,
-                        onSend = { viewModel.sendMessage() },
-                        onStopStreaming = viewModel::stopStreaming,
-                        onSelectClarification = viewModel::selectClarificationOption,
-                        onUploadUris = viewModel::uploadAttachments,
-                        onRemoveAttachment = viewModel::removeAttachment,
-                        onRetryAttachment = viewModel::retryAttachmentUpload,
-                        onReasoningChange = viewModel::setReasoningEffort,
-                        onVideoModeChange = viewModel::setVideoMode,
-                        onModelChoiceChange = viewModel::setModelChoice,
-                        onOpenContextSheet = { showContextSheet = true },
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
+                            .background(Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0f), colors.surface))),
                     )
                 }
-            }
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(colors.bg)
-                    .onSizeChanged { topChromeHeightPx = it.height },
-            ) {
-                DirectorTopBar(
-                    conversationTitle = uiState.conversationTitle,
-                    directorWorking = uiState.directorWorking,
-                    isFollowing = uiState.isFollowing,
-                    isStoppingRetries = uiState.isStoppingRetries,
-                    onOpenDrawer = {
-                        scope.launch {
-                            viewModel.refreshConversations()
-                            drawerState.open()
-                        }
-                    },
-                    onNewConversation = viewModel::requestNewConversation,
-                    onStopRetries = viewModel::stopConversationRetries,
-                    onOpenAssets = onOpenAssets,
-                    onOpenInspiration = onOpenInspiration,
-                )
-
-                AnimatedVisibility(
-                    visible = pinnedPlanView != null && uiState.messages.isNotEmpty(),
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = uiState.messages.isNotEmpty() && !isNearBottom,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                 ) {
-                    pinnedPlanView?.let { plan ->
-                        val planMsgIndex = remember(uiState.messages, plan.actionId) {
-                            uiState.messages.indexOfFirst { msg ->
-                                msg.parts.any { part ->
-                                    part is DirectorMessagePart.ToolCall &&
-                                        (part.output as? JsonObject)?.get("actionId")?.let { el ->
-                                            (el as? JsonPrimitive)?.contentOrNull == plan.actionId
-                                        } == true
-                                }
+                    StudioRoundButton(
+                        StudioIcons.ArrowDown, "回到底部",
+                        {
+                            scope.launch {
+                                listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
                             }
-                        }
-                        PinnedPlanBanner(
-                            plan = plan,
-                            onJumpToPlan = {
-                                if (planMsgIndex >= 0) {
-                                    scope.launch {
-                                        listState.animateScrollToItem(planMsgIndex)
-                                    }
-                                }
-                            },
-                        )
-                    }
+                        },
+                        container = colors.surfaceElevated, outlined = true, size = 40.dp, iconSize = 18.dp,
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = uiState.bannerMessage != null,
+                    enter = fadeIn() + slideInVertically { -it / 2 },
+                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    uiState.bannerMessage?.let { DreaminaFloatingBanner(message = it, onDismiss = viewModel::clearBanner) }
                 }
             }
 
-            // Floating Banner Feedback
-            AnimatedVisibility(
-                visible = uiState.bannerMessage != null,
-                enter = fadeIn() + slideInVertically { -it / 2 },
-                exit = fadeOut() + slideOutVertically { -it / 2 },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = topChromeHeightDp + 6.dp, start = 16.dp, end = 16.dp),
-            ) {
-                uiState.bannerMessage?.let { msg ->
-                    DreaminaFloatingBanner(
-                        message = msg,
-                        onDismiss = viewModel::clearBanner,
-                    )
-                }
+            if (uiState.messages.isEmpty() && !uiState.errorMessage.isNullOrBlank()) {
+                StudioNote(
+                    uiState.errorMessage!!, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    tone = BadgeTone.Danger, onClose = viewModel::clearError,
+                )
+            }
+            if (uiState.heldDraft != null && !uiState.isStreaming) {
+                StudioNote(
+                    "上一条没有收到完整回复，已为你保留。",
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    actionLabel = if (uiState.draftInput.isNotEmpty() || uiState.attachments.isNotEmpty()) "互换" else "放回",
+                    onAction = viewModel::swapHeldDraft,
+                    onClose = viewModel::discardHeldDraft,
+                )
+            }
+            DirectorComposer(
+                conversationId = uiState.conversationId,
+                executionMode = uiState.executionMode,
+                canChangeExecutionMode = uiState.canChangeExecutionMode,
+                onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
+                draftInput = uiState.draftInput,
+                attachments = uiState.attachments,
+                isStreaming = uiState.isStreaming,
+                directorWorking = uiState.directorWorking,
+                canSend = uiState.canSend,
+                reasoningEffort = uiState.reasoningEffort,
+                videoMode = uiState.videoMode,
+                modelChoice = uiState.modelChoice,
+                modelAvailability = uiState.modelAvailability,
+                contextUsage = uiState.contextUsage,
+                activeClarification = uiState.activeClarification,
+                onDraftChange = viewModel::updateDraftInput,
+                onSend = { viewModel.sendMessage() },
+                onStopStreaming = viewModel::stopStreaming,
+                onSelectClarification = viewModel::selectClarificationOption,
+                onUploadUris = viewModel::uploadAttachments,
+                onRemoveAttachment = viewModel::removeAttachment,
+                onRetryAttachment = viewModel::retryAttachmentUpload,
+                onReasoningChange = viewModel::setReasoningEffort,
+                onVideoModeChange = viewModel::setVideoMode,
+                onModelChoiceChange = viewModel::setModelChoice,
+                onOpenContextSheet = { showContextSheet = true },
+                onOpenAssets = onOpenAssets,
+            )
+            if (imeVisible) {
+                Spacer(Modifier.height(16.dp))
+            } else {
+                Box(Modifier.padding(top = 16.dp, bottom = 5.dp)) { shell.tabBar() }
             }
         }
-    }
-
-    // Optional Legacy Conversations Sheet (kept wired if triggered)
-    if (showConversationsSheet) {
-        ConversationsBottomSheet(
-            conversations = uiState.conversations,
-            activeConversationId = uiState.conversationId,
-            isLoading = uiState.isLoadingConversations,
-            onSelect = viewModel::openConversation,
-            onNewConversation = viewModel::requestNewConversation,
-            onTogglePin = viewModel::togglePinConversation,
-            onRename = viewModel::renameConversation,
-            onDelete = viewModel::deleteConversation,
-            onDismiss = { showConversationsSheet = false },
-        )
     }
 
     if (showContextSheet) {
@@ -533,17 +389,14 @@ fun DirectorScreen(
 
     uiState.pendingSwitch?.let { pending ->
         val destination = pending.detail?.title?.takeIf { it.isNotBlank() } ?: "新对话"
-        AlertDialog(
+        StudioDialog(
+            title = "切换到「$destination」？",
+            text = "还没发送的文字和附件会被放弃，正在进行的上传也会停止。",
             onDismissRequest = { viewModel.finishSwitch(false) },
-            containerColor = colors.surfaceOpaque,
-            title = { Text("切换到「$destination」？") },
-            text = { Text("切换将放弃当前未发送的文字和附件，并停止正在进行的上传。") },
-            confirmButton = {
-                TextButton(onClick = { viewModel.finishSwitch(true) }) { Text("放弃草稿并切换", color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.finishSwitch(false) }) { Text("保留草稿") }
-            },
+            dismissText = "保留草稿",
+            confirmText = "放弃并切换",
+            danger = true,
+            onConfirm = { viewModel.finishSwitch(true) },
         )
     }
 
@@ -575,122 +428,40 @@ fun DirectorScreen(
     }
 }
 
+/** Shows that work goes on after the reply, with a way to stop it. */
 @Composable
-private fun DirectorTopBar(
-    conversationTitle: String,
-    directorWorking: Boolean,
-    isFollowing: Boolean,
-    isStoppingRetries: Boolean,
-    onOpenDrawer: () -> Unit,
-    onNewConversation: () -> Unit,
-    onStopRetries: () -> Unit,
-    onOpenAssets: (() -> Unit)? = null,
-    onOpenInspiration: (() -> Unit)? = null,
-) {
+private fun FollowingRow(working: Boolean, stopping: Boolean, onStop: () -> Unit) {
     val colors = DreaminaTheme.colors
-    BoxWithConstraints(Modifier.fillMaxWidth().statusBarsPadding()) {
-        val compact = maxWidth < 310.dp || LocalDensity.current.fontScale > 1.35f
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(onClickLabel = "打开对话列表", onClick = onOpenDrawer)
-                    .heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = StudioIcons.Menu,
-                    contentDescription = "打开对话列表",
-                    tint = colors.ink,
-                    modifier = Modifier.padding(horizontal = 12.dp).size(24.dp),
-                )
-                Text(
-                    text = conversationTitle.takeUnless { it.isBlank() || it == "新对话" } ?: "AI 导演",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (compact && onOpenInspiration != null && onOpenAssets != null) {
-                var expanded by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { expanded = true }) {
-                        Icon(StudioIcons.MoreVert, "更多工具", tint = colors.ink)
-                    }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("找灵感") },
-                            leadingIcon = { Icon(StudioIcons.Explore, null) },
-                            onClick = { expanded = false; onOpenInspiration() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("资产库") },
-                            leadingIcon = { Icon(StudioIcons.Collections, null) },
-                            onClick = { expanded = false; onOpenAssets() },
-                        )
-                    }
-                }
-            } else {
-                if (onOpenInspiration != null) {
-                    IconButton(onClick = onOpenInspiration) {
-                        Icon(StudioIcons.Explore, "找灵感", tint = colors.ink)
-                    }
-                }
-                if (onOpenAssets != null) {
-                    IconButton(onClick = onOpenAssets) {
-                        Icon(StudioIcons.Collections, "资产库", tint = colors.ink)
-                    }
-                }
-            }
-            IconButton(onClick = onNewConversation) {
-                Icon(StudioIcons.AddComment, "新对话", tint = colors.ink)
-            }
-        }
-    }
-    if (directorWorking || isFollowing) {
-        val motion = DreaminaTheme.appearance.enableMotionEffects
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .studioEntrance()
-                .clickable(enabled = !isStoppingRetries, onClickLabel = "停止跟进", onClick = onStopRetries)
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (motion) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.brand)
-            } else {
-                Icon(StudioIcons.Schedule, null, modifier = Modifier.size(16.dp), tint = colors.brand)
-            }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 6.dp).heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.muted)
+        Text(
+            text = when {
+                stopping -> "正在停止…"
+                working -> "正在处理任务"
+                else -> "正在跟进任务"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+            modifier = Modifier.padding(start = 10.dp).weight(1f),
+        )
+        if (!stopping) {
             Text(
-                text = when {
-                    isStoppingRetries -> "正在停止…"
-                    directorWorking -> "正在处理任务"
-                    else -> "正在跟进任务"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-                modifier = Modifier.weight(1f),
+                "停止",
+                modifier = Modifier.clip(CircleShape).clickable(onClickLabel = "停止跟进", onClick = onStop)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
             )
-            if (!isStoppingRetries) {
-                Icon(StudioIcons.StopCircle, null, modifier = Modifier.size(20.dp), tint = colors.ink)
-                Text("停止", style = MaterialTheme.typography.labelLarge, color = colors.ink)
-            }
         }
     }
 }
 
+/** The open plan stays in reach while the conversation moves on. */
 @Composable
-private fun PinnedPlanBanner(
-    plan: StudioActionView,
-    onJumpToPlan: () -> Unit,
-) {
+private fun PinnedPlanBanner(plan: StudioActionView, onJumpToPlan: () -> Unit) {
     val colors = DreaminaTheme.colors
     val statusText = when (plan.status) {
         "pending" -> "待确认"
@@ -701,203 +472,75 @@ private fun PinnedPlanBanner(
         "dismissed" -> "已取消"
         else -> plan.status
     }
-    val tone = when (plan.status) {
-        "pending", "partial" -> BadgeTone.Warm
-        "running" -> BadgeTone.Brand
-        "completed" -> BadgeTone.Success
-        "failed" -> BadgeTone.Danger
-        else -> BadgeTone.Neutral
-    }
-
-    Surface(
-        onClick = onJumpToPlan,
-        modifier = Modifier.fillMaxWidth(),
-        color = colors.surface,
+    Row(
+        modifier = Modifier
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp)
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(colors.surfaceSoft)
+            .clickable(onClickLabel = "跳到方案", onClick = onJumpToPlan)
+            .height(44.dp)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = StudioIcons.MovieCreation,
-                contentDescription = null,
-                tint = colors.brandInk,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = plan.title.ifBlank { "最新制作方案" },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (plan.status == "running") {
-                DreaminaShimmerText(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    baseColor = colors.brandInk,
-                    highlightColor = colors.ink,
-                    active = true,
-                )
-            } else {
-                DreaminaStatusBadge(text = statusText, tone = tone)
-            }
-        }
+        Text(
+            text = plan.title.ifBlank { "最新制作方案" },
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            statusText, modifier = Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodySmall,
+            color = if (plan.status == "failed") colors.dangerInk else colors.muted,
+        )
+        Icon(StudioIcons.ChevronRight, contentDescription = null, modifier = Modifier.padding(start = 4.dp).size(16.dp), tint = colors.muted)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectorWelcomeState(
-    topClearance: androidx.compose.ui.unit.Dp,
-    bottomClearance: androidx.compose.ui.unit.Dp,
     onSelectStarter: (String, DirectorVideoMode?) -> Unit,
     onQuickSend: (String) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val largeText = LocalDensity.current.fontScale > 1.35f
-    val columns = if (largeText) 1 else 2
-    val templateRows = remember(columns) { DreaminaShotTemplates.chunked(columns) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(
-                start = 18.dp,
-                end = 18.dp,
-                top = topClearance,
-                bottom = bottomClearance,
-            ),
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = "你想拍什么？",
-            modifier = Modifier.studioEntrance(),
-            style = MaterialTheme.typography.headlineSmall,
-            color = colors.ink,
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            templateRows.forEachIndexed { row, rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    rowItems.forEachIndexed { column, template ->
-                        val index = row * columns + column
-                        ShotTemplateStarterCard(
-                            template = template,
-                            modifier = Modifier.weight(1f).studioEntrance(delayMillis = 32 + index * 28),
-                            onClick = {
-                                val mode = if (template.id == "product") {
-                                    DirectorVideoMode.FRAMES2VIDEO
-                                } else {
-                                    null
-                                }
-                                onSelectStarter(
-                                    "请按「${template.title}」质感设计分镜：${template.prompt}",
-                                    mode,
-                                )
-                            },
-                        )
-                    }
-                    if (rowItems.size < columns) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        val shortcuts = listOf<Pair<String, () -> Unit>>(
-            "从想法拆分镜" to {
-                onSelectStarter("我想拍一支关于江南水乡的短片，请按我的预设设计分镜。", null)
-            },
-            "参考图首尾帧" to {
-                onSelectStarter("我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。", DirectorVideoMode.FRAMES2VIDEO)
-            },
-            "查积分" to { onQuickSend("我还有多少积分？最近都花在哪了？") },
-            "查任务进度" to { onQuickSend("我最近的生成任务进度怎么样？") },
-        )
-        val icons = listOf(StudioIcons.MovieCreation, StudioIcons.Image, StudioIcons.Payments, StudioIcons.Schedule)
-        shortcuts.indices.chunked(columns).forEach { indices ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                indices.forEach { index ->
-                    val (label, action) = shortcuts[index]
-                    Row(
-                        modifier = Modifier.weight(1f)
-                            .studioEntrance(delayMillis = 32 + DreaminaShotTemplates.size * 28 + index * 18)
-                            .clickable(onClick = action)
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(icons[index], null, tint = colors.muted, modifier = Modifier.size(20.dp))
-                        Text(label, style = MaterialTheme.typography.labelLarge, color = colors.ink)
-                    }
-                }
-            }
+    val starters: List<Pair<String, () -> Unit>> = listOf<Pair<String, () -> Unit>>(
+        "从想法拆分镜" to { onSelectStarter("我想拍一支关于江南水乡的短片，请按我的预设设计分镜。", null) },
+        "参考图首尾帧" to {
+            onSelectStarter("我想用产品参考图拍一支广告，请为每个镜头设计首帧和尾帧。", DirectorVideoMode.FRAMES2VIDEO)
+        },
+        "查积分" to { onQuickSend("我还有多少积分？最近都花在哪了？") },
+        "查任务进度" to { onQuickSend("我最近的生成任务进度怎么样？") },
+    ) + DreaminaShotTemplates.map { template ->
+        template.title to {
+            onSelectStarter(
+                "请按「${template.title}」质感设计分镜：${template.prompt}",
+                DirectorVideoMode.FRAMES2VIDEO.takeIf { template.id == "product" },
+            )
         }
     }
-}
-
-@Composable
-private fun ShotTemplateStarterCard(
-    template: ShotTemplateItem,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = DreaminaTheme.colors
-    val largeText = LocalDensity.current.fontScale > 1.35f
-    Surface(
-        onClick = onClick,
-        modifier = modifier.tactilePress(),
-        shape = MaterialTheme.shapes.medium,
-        color = colors.surfaceSubtle,
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().heightIn(min = if (largeText) 148.dp else 112.dp)) {
-            Image(
-                painter = painterResource(id = template.imageRes),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+        val roomy = maxHeight > 330.dp
+        val showStarters = maxHeight > 210.dp
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (roomy) {
+                StudioLogo(size = 44.dp)
+                Spacer(Modifier.height(16.dp))
+            }
+            Text(
+                "你想拍什么？",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
+                color = colors.ink,
             )
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.35f to colors.cinemaBg.copy(alpha = 0.66f),
-                            1.0f to colors.cinemaBg.copy(alpha = 0.88f),
-                        ),
-                    )
-                    .padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 10.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = template.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = template.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.9f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            if (showStarters) {
+                FlowRow(
+                    modifier = Modifier.padding(top = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    starters.forEach { (label, action) -> StudioInnerPill(label, action) }
                 }
             }
         }
@@ -907,6 +550,7 @@ private fun ShotTemplateStarterCard(
 @Composable
 private fun DirectorMessageItem(
     message: DirectorUiMessage,
+    settled: Boolean,
     serverConfig: ServerConfig,
     actionViews: Map<String, StudioActionView>,
     busyActionIds: Set<String>,
@@ -1004,6 +648,35 @@ private fun DirectorMessageItem(
                 }
             }
         }
+        val reply = message.parts.filterIsInstance<DirectorMessagePart.Text>().joinToString("\n\n") { it.text }.trim()
+        if (settled && reply.isNotEmpty()) CopyReplyButton(reply)
+    }
+}
+
+@Composable
+private fun CopyReplyButton(text: String) {
+    val colors = DreaminaTheme.colors
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600L)
+            copied = false
+        }
+    }
+    Box(
+        Modifier.offset(x = (-9).dp).size(36.dp).clip(CircleShape)
+            .clickable {
+                clipboard.setText(AnnotatedString(text))
+                copied = true
+            }
+            .semantics { contentDescription = if (copied) "已复制" else "复制回复" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (copied) StudioIcons.Check else StudioIcons.ContentCopy, contentDescription = null,
+            modifier = Modifier.size(18.dp), tint = colors.muted,
+        )
     }
 }
 
@@ -1022,17 +695,12 @@ private fun UserMessageBubble(
         contentAlignment = Alignment.CenterEnd,
     ) {
         Surface(
-            modifier = Modifier.padding(start = 28.dp).widthIn(max = 440.dp),
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = 18.dp,
-                bottomEnd = 4.dp,
-            ),
-            color = colors.brandSoft,
+            modifier = Modifier.padding(start = 48.dp).widthIn(max = 440.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = colors.bubble,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.5.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (referenceIds.isNotEmpty()) {
@@ -1084,7 +752,7 @@ private fun UserMessageBubble(
                     Text(
                         text = text,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = colors.brandInk,
+                        color = colors.ink,
                     )
                 }
             }
@@ -1095,142 +763,73 @@ private fun UserMessageBubble(
 @Composable
 private fun NoticeMessageCard(notice: ParsedProgressNotice) {
     val colors = DreaminaTheme.colors
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = colors.surface,
+    Column(
+        modifier = Modifier.fillMaxWidth().background(colors.surfaceSoft, MaterialTheme.shapes.medium)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        Text(notice.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = colors.ink)
+        notice.lines.forEach { line ->
+            Text(line.removePrefix("- ").trimStart(), style = MaterialTheme.typography.bodySmall, color = colors.muted)
+        }
+    }
+}
+
+/** A grey line that opens when tapped. */
+@Composable
+private fun QuietDisclosure(
+    label: String,
+    expandable: Boolean,
+    busy: Boolean = false,
+    color: Color = DreaminaTheme.colors.muted,
+    content: @Composable () -> Unit,
+) {
+    val colors = DreaminaTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .clip(MaterialTheme.shapes.small)
+                .clickable(enabled = expandable, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .heightIn(min = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(StudioIcons.Notifications, null, tint = colors.muted, modifier = Modifier.size(20.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = notice.title,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+            if (busy) {
+                DreaminaShimmerText(
+                    text = label, style = MaterialTheme.typography.bodyMedium,
+                    baseColor = colors.muted, highlightColor = colors.ink, active = true,
                 )
-                notice.lines.forEach { line ->
-                    Text(
-                        text = line.removePrefix("- ").trimStart(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                }
+            } else {
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (expandable) {
+                Icon(
+                    if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore, contentDescription = null,
+                    tint = colors.muted, modifier = Modifier.padding(start = 4.dp).size(16.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && expandable, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+            Box(
+                Modifier.padding(top = 4.dp).fillMaxWidth().background(colors.surfaceSoft, MaterialTheme.shapes.medium)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+            ) { content() }
         }
     }
 }
 
 @Composable
-private fun ReasoningAccordion(
-    text: String,
-    isStreaming: Boolean,
-) {
-    val colors = DreaminaTheme.colors
-    var expanded by remember { mutableStateOf(false) }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = if (expanded) colors.surface else Color.Transparent,
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = text.isNotBlank()) { expanded = !expanded }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = if (expanded) 12.dp else 0.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (isStreaming) {
-                    Icon(
-                        imageVector = StudioIcons.Psychology,
-                        contentDescription = null,
-                        tint = colors.brand,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    DreaminaShimmerText(
-                        text = "正在深度构思…",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        baseColor = colors.brandInk,
-                        highlightColor = colors.ink,
-                        active = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Icon(
-                        imageVector = StudioIcons.Psychology,
-                        contentDescription = null,
-                        tint = colors.muted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "思考过程",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                if (text.isNotBlank()) {
-                    Icon(
-                        imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
-                        contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
-                        tint = colors.muted,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = expanded && text.isNotBlank(),
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Column {
-                    HorizontalDivider(thickness = 0.75.dp, color = colors.lineSoft)
-                    Text(
-                        text = text,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                }
-            }
-        }
-    }
+private fun ReasoningAccordion(text: String, isStreaming: Boolean) {
+    QuietDisclosure(
+        label = if (isStreaming) "正在思考…" else "思考过程",
+        expandable = text.isNotBlank(),
+        busy = isStreaming,
+    ) { Text(text, style = MaterialTheme.typography.bodySmall, color = DreaminaTheme.colors.muted) }
 }
 
 @Composable
 private fun ClarificationPromptBubble(question: String) {
-    val colors = DreaminaTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = StudioIcons.HelpOutline,
-            contentDescription = null,
-            tint = colors.warmInk,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = question,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = colors.ink,
-        )
-    }
+    Text(question, style = MaterialTheme.typography.bodyLarge, color = DreaminaTheme.colors.ink)
 }
 
 @Composable
@@ -1262,173 +861,45 @@ private fun ToolStepPill(
     }
 
     val hasExpandableDetails = runsList.isNotEmpty() || !errorDetail.isNullOrBlank()
-    var expanded by remember(part.toolCallId, running, failed) {
-        mutableStateOf(false)
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = when {
-            failed -> colors.dangerSoft
-            hasExpandableDetails -> colors.surface
-            else -> Color.Transparent
+    QuietDisclosure(
+        label = when {
+            running -> "$label…"
+            failed -> "${label}失败"
+            runsList.isNotEmpty() -> "$label · ${runsList.size} 个任务"
+            else -> label
         },
+        expandable = hasExpandableDetails && !running,
+        busy = running,
+        color = if (failed) colors.dangerInk else colors.muted,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (hasExpandableDetails) {
-                            Modifier.clickable { expanded = !expanded }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .heightIn(min = if (hasExpandableDetails) 48.dp else 28.dp)
-                    .padding(horizontal = if (hasExpandableDetails || failed) 12.dp else 0.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when {
-                    running -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                            color = colors.brand,
-                        )
-                        DreaminaShimmerText(
-                            text = "$label…",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            baseColor = colors.brandInk,
-                            highlightColor = colors.ink,
-                            active = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    failed -> {
-                        Icon(
-                            imageVector = StudioIcons.WarningAmber,
-                            contentDescription = null,
-                            tint = colors.dangerInk,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "${label}失败",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.dangerInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    else -> {
-                        Icon(
-                            imageVector = StudioIcons.CheckCircle,
-                            contentDescription = null,
-                            tint = colors.success,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        val completedText = if (runsList.isNotEmpty()) {
-                            "$label · ${runsList.size} 个任务"
-                        } else {
-                            label
-                        }
-                        Text(
-                            text = completedText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                if (hasExpandableDetails) {
-                    Icon(
-                        imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
-                        contentDescription = if (expanded) "收起详情" else "查看详情",
-                        tint = colors.muted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+        Column {
+            if (failed && !errorDetail.isNullOrBlank()) {
+                Text(errorDetail, style = MaterialTheme.typography.bodySmall, color = colors.dangerInk)
             }
-
-            AnimatedVisibility(
-                visible = expanded && hasExpandableDetails,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    HorizontalDivider(thickness = 0.75.dp, color = colors.lineSoft)
-
-                    if (failed && !errorDetail.isNullOrBlank()) {
-                        Text(
-                            text = errorDetail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.dangerInk,
-                        )
-                    }
-
-                    runsList.forEach { runObj ->
-                        val runId = (runObj["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val idea = (runObj["idea"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "未命名任务" }
-                        val taskLabel = (runObj["taskLabel"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val status = (runObj["status"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val progress = (runObj["progress"] as? JsonPrimitive)?.intOrNull
-                        val statusLabel = RUN_STATUS_LABELS[status] ?: status
-                        val detail = listOfNotNull(
-                            taskLabel.takeIf { it.isNotBlank() },
-                            statusLabel.takeIf { it.isNotBlank() },
-                            if (status == "generating" && progress != null) "$progress%" else null,
-                        ).joinToString(" · ")
-
-                        if (runId.isNotBlank()) {
-                            Surface(
-                                onClick = { onOpenRun(runId) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .tactilePress(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color.Transparent,
-                            ) {
-                                Row(
-                                    modifier = Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = idea,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (detail.isNotBlank()) {
-                                            Text(
-                                                text = detail,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.muted,
-                                            )
-                                        }
-                                    }
-                                    Icon(
-                                        imageVector = StudioIcons.OpenInNew,
-                                        contentDescription = "打开任务",
-                                        tint = colors.brandInk,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            }
+            runsList.forEach { runObj ->
+                val runId = (runObj["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val idea = (runObj["idea"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { "未命名任务" }
+                val taskLabel = (runObj["taskLabel"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val status = (runObj["status"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val progress = (runObj["progress"] as? JsonPrimitive)?.intOrNull
+                val detail = listOfNotNull(
+                    taskLabel.takeIf { it.isNotBlank() },
+                    (RUN_STATUS_LABELS[status] ?: status).takeIf { it.isNotBlank() },
+                    if (status == "generating" && progress != null) "$progress%" else null,
+                ).joinToString(" · ")
+                if (runId.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(onClickLabel = "打开任务") { onOpenRun(runId) }.heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                idea, style = MaterialTheme.typography.bodyMedium, color = colors.ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.muted)
                         }
+                        Icon(StudioIcons.ChevronRight, contentDescription = null, tint = colors.muted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1466,75 +937,17 @@ private fun DirectorTypingIndicator(label: String) {
                         val lift = phase?.value ?: 0f
                         alpha = if (motion) 0.42f + 0.58f * lift else 1f
                         translationY = -3.dp.toPx() * lift
-                    }.background(colors.brand, CircleShape),
+                    }.background(colors.muted, CircleShape),
                 )
             }
         }
         DreaminaShimmerText(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium,
             baseColor = colors.muted,
             highlightColor = colors.ink,
             active = motion,
         )
-    }
-}
-
-@Composable
-private fun HeldDraftRow(hasDraft: Boolean, onSwap: () -> Unit, onDiscard: () -> Unit) {
-    val colors = DreaminaTheme.colors
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Text(
-            text = "上一条消息没有收到完整回复，已为你保留。",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-        )
-        Row {
-            TextButton(onClick = onSwap) { Text(if (hasDraft) "与当前草稿互换" else "放回输入框") }
-            TextButton(onClick = onDiscard) { Text("不再保留") }
-        }
-    }
-}
-
-@Composable
-private fun DirectorErrorCard(
-    message: String,
-    onDismiss: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.dangerSoft,
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = StudioIcons.WarningAmber,
-                contentDescription = null,
-                tint = colors.dangerInk,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.dangerInk,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                onClick = onDismiss,
-            ) {
-                Icon(
-                    imageVector = StudioIcons.Close,
-                    contentDescription = "关闭错误提示",
-                    tint = colors.dangerInk,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
     }
 }
 

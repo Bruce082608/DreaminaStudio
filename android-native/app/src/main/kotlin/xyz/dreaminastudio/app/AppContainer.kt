@@ -1,6 +1,8 @@
 package xyz.dreaminastudio.app
 
 import android.content.Context
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,8 +39,6 @@ import xyz.dreaminastudio.core.network.SessionCallFactory
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.updater.AppUpdateController
 import xyz.dreaminastudio.core.updater.AppUpdateManager
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext

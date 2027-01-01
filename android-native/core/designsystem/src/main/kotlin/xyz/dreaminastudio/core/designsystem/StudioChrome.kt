@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -358,7 +359,7 @@ class StudioGroupScope internal constructor() {
     /** Any content; it gets the card background and the right corners. */
     fun item(content: @Composable () -> Unit) {
         rows += { shape ->
-            Surface(modifier = Modifier.fillMaxWidth(), shape = shape, color = DreaminaTheme.colors.card) { content() }
+            Surface(modifier = Modifier.fillMaxWidth(), shape = shape, color = cardFill()) { content() }
         }
     }
 
@@ -439,7 +440,7 @@ fun StudioCardRow(
                 leading()
                 Spacer(Modifier.width(14.dp))
             } else if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = if (danger) colors.danger else colors.ink)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = if (danger) colors.danger else colors.ink)
                 Spacer(Modifier.width(13.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -490,10 +491,17 @@ fun StudioCardRow(
         }
     }
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), enabled = enabled, shape = shape, color = colors.card, content = row)
+        Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), enabled = enabled, shape = shape, color = cardFill(), content = row)
     } else {
-        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = colors.card, content = row)
+        Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = cardFill(), content = row)
     }
+}
+
+/** Cards are white on a grey page or sheet, and light grey where the caller sets a fill on a white panel. */
+@Composable
+private fun cardFill(): Color {
+    val fill = LocalStudioFill.current
+    return if (fill == Color.Unspecified) DreaminaTheme.colors.card else fill
 }
 
 /** The small grey label next to a row title. */
@@ -696,4 +704,26 @@ fun StudioCards(modifier: Modifier = Modifier, content: @Composable ColumnScope.
         verticalArrangement = Arrangement.spacedBy(StudioMetrics.GroupGap),
         content = content,
     )
+}
+
+// ---------- What the shell lends to each tab ----------
+
+/** The menu button and the tab bar belong to the shell; each tab decides where they go. */
+class StudioShell(
+    val openDrawer: () -> Unit = {},
+    val menuDot: Boolean = false,
+    val tabBar: @Composable () -> Unit = {},
+)
+
+val LocalStudioShell = staticCompositionLocalOf { StudioShell() }
+
+@Composable
+fun StudioMenuButton(modifier: Modifier = Modifier) {
+    val shell = LocalStudioShell.current
+    StudioRoundButton(StudioIcons.Menu, "打开菜单", shell.openDrawer, modifier, dot = shell.menuDot)
+}
+
+@Composable
+fun StudioBackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    StudioRoundButton(StudioIcons.ArrowBack, "返回", onBack, modifier)
 }

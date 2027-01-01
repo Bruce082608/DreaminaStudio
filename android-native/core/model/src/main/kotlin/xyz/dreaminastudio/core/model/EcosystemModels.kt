@@ -1,11 +1,11 @@
 package xyz.dreaminastudio.core.model
 
+import java.net.URI
+import java.util.Locale
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import java.net.URI
-import java.util.Locale
 
 // ==========================================
 // Asset Library

@@ -3,9 +3,9 @@ package xyz.dreaminastudio.core.media
 import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,11 +60,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.util.Locale
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import java.util.Locale
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 
 /**

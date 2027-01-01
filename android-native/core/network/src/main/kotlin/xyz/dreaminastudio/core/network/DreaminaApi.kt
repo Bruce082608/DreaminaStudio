@@ -40,7 +40,6 @@ import xyz.dreaminastudio.core.model.DirectorDeleteResponse
 import xyz.dreaminastudio.core.model.DirectorModelAvailability
 import xyz.dreaminastudio.core.model.DirectorStopRetriesResponse
 import xyz.dreaminastudio.core.model.EmailVerificationRequest
-import xyz.dreaminastudio.core.model.PasswordResetPayload
 import xyz.dreaminastudio.core.model.EmailVerificationResponse
 import xyz.dreaminastudio.core.model.FirstTrialCheckout
 import xyz.dreaminastudio.core.model.FollowUpCreatePayload
@@ -68,6 +67,7 @@ import xyz.dreaminastudio.core.model.MoveRunsResponse
 import xyz.dreaminastudio.core.model.NotificationRecord
 import xyz.dreaminastudio.core.model.OutputFolder
 import xyz.dreaminastudio.core.model.OutputFoldersResponse
+import xyz.dreaminastudio.core.model.PasswordResetPayload
 import xyz.dreaminastudio.core.model.ProfileUpdatePayload
 import xyz.dreaminastudio.core.model.PublicUser
 import xyz.dreaminastudio.core.model.ReadAllNotificationsResponse

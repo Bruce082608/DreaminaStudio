@@ -4,102 +4,96 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalTime
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.studioEntrance
-import xyz.dreaminastudio.core.designsystem.studioPulse
+import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaProviderIcon
-import xyz.dreaminastudio.core.designsystem.DreaminaRatioIcon
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
-import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
-import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
-import xyz.dreaminastudio.core.designsystem.tactilePress
+import xyz.dreaminastudio.core.designsystem.LocalStudioShell
+import xyz.dreaminastudio.core.designsystem.StudioBarAction
+import xyz.dreaminastudio.core.designsystem.StudioComposerFrame
+import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioInnerButton
+import xyz.dreaminastudio.core.designsystem.StudioInnerPill
+import xyz.dreaminastudio.core.designsystem.StudioLogo
+import xyz.dreaminastudio.core.designsystem.StudioMenu
+import xyz.dreaminastudio.core.designsystem.StudioMenuButton
+import xyz.dreaminastudio.core.designsystem.StudioMenuDivider
+import xyz.dreaminastudio.core.designsystem.StudioMenuItem
+import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioPage
+import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.CreationEngine
 import xyz.dreaminastudio.core.model.MediaKind
 
-private enum class ActiveParamSheet {
-    MODEL,
-    RATIO,
-    RESOLUTION,
-    DURATION,
-    GENERATE_NUM,
-    FOLDER,
-}
+/** Sheets open on top of each other: closing a picker returns to the settings it came from. */
+private enum class CreateSheet { SETTINGS, MODE, MODEL, RATIO, FOLDER, TEMPLATES }
 
 @Composable
 fun CreateScreen(
     viewModel: CreateViewModel,
+    userName: String,
     onNavigateToTasks: () -> Unit,
+    onOpenAssets: () -> Unit,
+    onOpenInspiration: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenAssets: (() -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
 
-    var activeSheet by remember { mutableStateOf<ActiveParamSheet?>(null) }
+    val sheets = remember { mutableStateListOf<CreateSheet>() }
+    fun open(sheet: CreateSheet) {
+        if (sheet == CreateSheet.FOLDER) viewModel.refreshFolders()
+        sheets += sheet
+    }
     var pendingFrameIsFirst by remember { mutableStateOf(true) }
 
     LaunchedEffect(uiState.bannerMessage) {
@@ -116,6 +110,7 @@ fun CreateScreen(
             if (uiState.draft.taskType == AgentTaskType.FRAMES2VIDEO.raw) {
                 viewModel.uploadFrameUri(uri, isFirstFrame = pendingFrameIsFirst)
             } else {
+                viewModel.makeRoomForImages(uiState, 1)
                 viewModel.uploadUris(listOf(uri), expectedKind = "image")
             }
         }
@@ -125,6 +120,7 @@ fun CreateScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30),
     ) { uris ->
         if (uris.isNotEmpty()) {
+            viewModel.makeRoomForImages(uiState, uris.size)
             viewModel.uploadUris(uris, expectedKind = "image")
         }
     }
@@ -133,6 +129,7 @@ fun CreateScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
+            viewModel.makeRoomForMedia(uiState)
             viewModel.uploadUris(listOf(uri), expectedKind = "video")
         }
     }
@@ -141,6 +138,7 @@ fun CreateScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
     ) { uris ->
         if (uris.isNotEmpty()) {
+            viewModel.makeRoomForMedia(uiState)
             viewModel.uploadUris(uris, expectedKind = "video")
         }
     }
@@ -149,6 +147,7 @@ fun CreateScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
+            viewModel.makeRoomForMedia(uiState)
             viewModel.uploadUris(uris, expectedKind = "audio")
         }
     }
@@ -226,739 +225,438 @@ fun CreateScreen(
         }
     }
 
+    val imageOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+    val videoOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+    val pickImages: (Int) -> Unit = { remaining ->
+        if (remaining <= 1) singleImageLauncher.launch(imageOnly) else multiImageLauncher.launch(imageOnly)
+    }
+    val pickVideos: (Int) -> Unit = { remaining ->
+        if (remaining <= 1) singleVideoLauncher.launch(videoOnly) else multiVideoLauncher.launch(videoOnly)
+    }
+    val pickFrame: (Boolean) -> Unit = { first ->
+        pendingFrameIsFirst = first
+        singleImageLauncher.launch(imageOnly)
+    }
+
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val floatingDockPadding = LocalFloatingDockPadding.current
+    val focus = LocalFocusManager.current
+    val shell = LocalStudioShell.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(bottom = floatingDockPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                StudioHeaderRow(
-                    creditBalance = uiState.creditBalance,
-                    selectedFolderLabel = uiState.selectedFolderLabel,
-                    onOpenFolders = {
-                        viewModel.refreshFolders()
-                        activeSheet = ActiveParamSheet.FOLDER
-                    },
-                    onOpenAssets = onOpenAssets,
-                )
+    val promptState = rememberPromptFieldState(uiState.draft.prompt, viewModel::updatePrompt)
+    var writing by remember { mutableStateOf(false) }
+    val expanded = showPromptCard && (writing || uiState.draft.prompt.isNotBlank())
 
+    val modeLabel = CreationEngine.taskLabel(taskType)
+    val settingsLabel = listOfNotNull(
+        when {
+            allowedRatios.isEmpty() -> null
+            customSizeAllowed && uiState.draft.width != null && uiState.draft.height != null ->
+                "${uiState.draft.width}×${uiState.draft.height}"
+            else -> uiState.draft.ratio.ifEmpty { null }
+        },
+        uiState.draft.resolution.uppercase().ifEmpty { null }.takeIf { allowedResolutions.isNotEmpty() },
+        when {
+            durationRange != null -> "${uiState.draft.duration ?: 5} 秒"
+            taskType == AgentTaskType.MULTIFRAME2VIDEO.raw && uiState.draft.transitionDurations.isNotEmpty() ->
+                "共 ${uiState.draft.transitionDurations.sum().roundToInt()} 秒"
+            taskType == AgentTaskType.TEXT2IMAGE.raw || taskType == AgentTaskType.IMAGE2IMAGE.raw ->
+                "${uiState.draft.generateNum} 张"
+            else -> null
+        },
+    ).joinToString(" · ").ifBlank { "生成参数" }
+    val costLabel = uiState.estimatedCredits?.let { "$it 积分" }
+
+    val submit = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        focus.clearFocus()
+        viewModel.submit()
+    }
+
+    Box(modifier.fillMaxSize()) {
+        StudioPage(
+            leading = { StudioMenuButton() },
+            center = {
                 DreaminaSegmentedControl(
                     options = listOf(MediaKind.VIDEO, MediaKind.IMAGE),
                     selected = uiState.mediaKind,
-                    label = { kind ->
-                        if (kind == MediaKind.VIDEO) "视频创作" else "图像创作"
-                    },
+                    label = { if (it == MediaKind.VIDEO) "视频" else "图片" },
                     onSelect = viewModel::selectMediaKind,
-                    icon = { kind ->
-                        Icon(
-                            imageVector = if (kind == MediaKind.VIDEO) {
-                                StudioIcons.Videocam
-                            } else {
-                                StudioIcons.Image
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
+                    modifier = Modifier.align(Alignment.Center).width(148.dp),
                 )
-
-                val tasks = CreateDraftReducer.tasksForMediaKind(uiState.mediaKind)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    tasks.forEach { task ->
-                        val active = task.raw == taskType
-                        val ms = if (DreaminaTheme.appearance.enableMotionEffects) 190 else 0
-                        val fill by animateColorAsState(
-                            if (active) colors.ink else colors.ink.copy(alpha = 0f), tween(ms), label = "taskFill",
-                        )
-                        val ink by animateColorAsState(
-                            if (active) colors.onInk else colors.muted, tween(ms), label = "taskLabel",
-                        )
-                        Surface(
-                            selected = active,
-                            modifier = Modifier.tactilePress(),
-                            onClick = { viewModel.selectTaskType(task.raw) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fill,
-                        ) {
-                            Text(
-                                task.label,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 10.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = ink,
-                            )
-                        }
-                    }
-                }
-
-                val revealMs = if (DreaminaTheme.appearance.enableMotionEffects) 260 else 0
-                AnimatedVisibility(
-                    visible = showReferenceSection,
-                    enter = expandVertically(tween(revealMs), expandFrom = Alignment.Top) + fadeIn(tween(revealMs)),
-                    exit = shrinkVertically(tween(revealMs), shrinkTowards = Alignment.Top) + fadeOut(tween(revealMs / 2)),
-                ) {
-                    ReferenceMediaSection(
-                        taskType = taskType,
-                        limits = limits,
-                        imageRefs = uiState.imageRefs,
-                        videoRefs = uiState.videoRefs,
-                        audioRefs = uiState.audioRefs,
-                        firstFrameRef = uiState.firstFrameRef,
-                        lastFrameRef = uiState.lastFrameRef,
-                        transitionPrompts = uiState.draft.transitionPrompts,
-                        transitionDurations = uiState.draft.transitionDurations,
-                        onPickSingleImage = {
-                            singleImageLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        onPickMultipleImages = { remaining ->
-                            if (remaining <= 1) {
-                                singleImageLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            } else {
-                                multiImageLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            }
-                        },
-                        onPickFirstFrame = {
-                            pendingFrameIsFirst = true
-                            singleImageLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        onPickLastFrame = {
-                            pendingFrameIsFirst = false
-                            singleImageLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        onSwapFrames = viewModel::swapFrames,
-                        onPickVideos = { remaining ->
-                            if (remaining <= 1) {
-                                singleVideoLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                                )
-                            } else {
-                                multiVideoLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                                )
-                            }
-                        },
-                        onPickAudios = {
-                            audioLauncher.launch(arrayOf("audio/*"))
-                        },
-                        onRemoveReference = viewModel::removeReference,
-                        onRetryUpload = viewModel::retryUpload,
-                        onMoveMultiframe = viewModel::moveMultiframeImage,
-                        onUpdateTransitionPrompt = viewModel::updateTransitionPrompt,
-                        onUpdateTransitionDuration = viewModel::updateTransitionDuration,
-                        onInsertMention = viewModel::insertMention,
-                    )
-                }
-
-                if (showPromptCard) {
-                    MentionPromptCard(
-                        prompt = uiState.draft.prompt,
-                        taskType = taskType,
-                        onPromptChange = viewModel::updatePrompt,
-                        mentionChips = mentionChips,
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = showPromptCard && uiState.draft.prompt.isBlank(),
-                    enter = fadeIn(tween(revealMs)) + expandVertically(tween(revealMs)),
-                    exit = fadeOut(tween(revealMs / 2)) + shrinkVertically(tween(revealMs)),
-                ) {
-                    ShotTemplateStrip(
-                        templates = DreaminaShotTemplates,
-                        onSelectTemplate = { item ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.updatePrompt(item.prompt)
-                        },
-                    )
-                }
-
-                if (!uiState.submitError.isNullOrBlank()) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.dangerSoft,
-                        border = BorderStroke(1.dp, colors.dangerLine),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = StudioIcons.ErrorOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = colors.dangerInk,
-                            )
-                            Text(
-                                text = uiState.submitError.orEmpty(),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.dangerInk,
-                            )
-                            Surface(
-                                onClick = viewModel::dismissSubmitError,
-                                shape = CircleShape,
-                                color = colors.danger.copy(alpha = 0.12f),
-                            ) {
-                                Icon(
-                                    imageVector = StudioIcons.Close,
-                                    contentDescription = "关闭提示",
-                                    modifier = Modifier
-                                        .padding(4.dp)
-                                        .size(14.dp),
-                                    tint = colors.dangerInk,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Keep all output settings reachable on narrow screens without sideways scrolling.
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (allowedModels.isNotEmpty()) {
-                        val providerKey = CreationEngine.modelProvider(contract, effectiveModel)
-                        val providerLabel = CreationEngine.modelProviderGroups
-                            .firstOrNull { it.key == providerKey }?.label ?: "即梦"
-                        val modelLabel = CreationEngine.modelMenuLabel(contract, taskType, effectiveModel)
-                        ParamDockPill(
-                            modifier = Modifier.fillMaxWidth(),
-                            leadingContent = {
-                                DreaminaProviderIcon(
-                                    provider = resolveProviderIconKey(providerKey),
-                                    size = 15.dp,
-                                )
-                            },
-                            badgeText = providerLabel,
-                            label = modelLabel,
-                            highlighted = true,
-                            onClick = { activeSheet = ActiveParamSheet.MODEL },
-                        )
-                    }
-
-                    if (allowedRatios.isNotEmpty()) {
-                        val isCustomSize = customSizeAllowed &&
-                            uiState.draft.width != null && uiState.draft.height != null
-                        ParamDockPill(
-                            modifier = Modifier.weight(1f),
-                            leadingContent = {
-                                if (isCustomSize) {
-                                    Icon(
-                                        imageVector = StudioIcons.AspectRatio,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
-                                        tint = colors.ink,
-                                    )
-                                } else {
-                                    DreaminaRatioIcon(
-                                        ratio = uiState.draft.ratio.ifEmpty { "16:9" },
-                                        color = colors.ink,
-                                        size = 15.dp,
-                                    )
-                                }
-                            },
-                            label = if (isCustomSize) {
-                                "${uiState.draft.width}×${uiState.draft.height}"
-                            } else {
-                                uiState.draft.ratio.ifEmpty { "画幅" }
-                            },
-                            onClick = { activeSheet = ActiveParamSheet.RATIO },
-                        )
-                    }
-
-                    if (allowedResolutions.isNotEmpty()) {
-                        ParamDockPill(
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = StudioIcons.HighQuality,
-                            label = uiState.draft.resolution.uppercase().ifEmpty { "分辨率" },
-                            onClick = { activeSheet = ActiveParamSheet.RESOLUTION },
-                        )
-                    }
-
-                    if (durationRange != null) {
-                        ParamDockPill(
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = StudioIcons.Schedule,
-                            label = "${uiState.draft.duration ?: 5}s",
-                            onClick = { activeSheet = ActiveParamSheet.DURATION },
-                        )
-                    } else if (taskType == AgentTaskType.MULTIFRAME2VIDEO.raw &&
-                        uiState.draft.transitionDurations.isNotEmpty()
-                    ) {
-                        val totalSec = uiState.draft.transitionDurations.sum().roundToInt()
-                        ParamDockPill(
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = StudioIcons.Schedule,
-                            label = "总 ${totalSec}s",
-                            onClick = {},
-                            enabled = false,
-                        )
-                    }
-
-                    if (taskType in setOf(
-                            AgentTaskType.TEXT2IMAGE.raw,
-                            AgentTaskType.IMAGE2IMAGE.raw,
-                        )
-                    ) {
-                        ParamDockPill(
-                            modifier = Modifier.weight(1f),
-                            leadingIcon = StudioIcons.Collections,
-                            label = "${uiState.draft.generateNum} 张",
-                            onClick = { activeSheet = ActiveParamSheet.GENERATE_NUM },
-                        )
-                    }
-                }
-            }
-
+            },
+            trailing = {
+                StudioSplitActions(
+                    listOf(
+                        StudioBarAction(StudioIcons.Folder, "存放到：${uiState.selectedFolderLabel}") { open(CreateSheet.FOLDER) },
+                        StudioBarAction(StudioIcons.Lightbulb, "找灵感", onClick = onOpenInspiration),
+                    ),
+                )
+            },
+        ) {
             Column(
-                modifier = Modifier.fillMaxWidth().background(colors.dockBg.copy(alpha = 0.98f)),
+                Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                HorizontalDivider(color = colors.lineSoft)
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 720.dp).fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = if (imeVisible) 6.dp else 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp),
-                    ) {
-                        if (uiState.validationError.isEmpty()) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = if (uiState.estimatedCredits != null) {
-                                        "预计 ${uiState.estimatedCredits} 积分"
-                                    } else {
-                                        "暂无报价"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = colors.ink,
-                                )
-                                if (!uiState.creditYuanText.isNullOrBlank()) {
-                                    Text(
-                                        text = uiState.creditYuanText.orEmpty(),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.goldWarm,
-                                    )
-                                }
-                            }
-                            val insufficient = uiState.estimatedCredits != null &&
-                                uiState.creditBalance < (uiState.estimatedCredits ?: 0)
-                            Text(
-                                text = if (insufficient) {
-                                    "当前积分不足（剩余 ${uiState.creditBalance}）"
-                                } else {
-                                    "${CreationEngine.taskLabel(taskType)} · ${uiState.selectedFolderLabel}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (insufficient) colors.danger else colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        } else {
-                            Text(
-                                text = uiState.validationError,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = if (uiState.isUploadingAny) colors.brandInk else colors.muted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                val modePills: @Composable () -> Unit = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioInnerPill(modeLabel, { open(CreateSheet.MODE) }, description = "生成方式：$modeLabel", opensMenu = true)
+                        StudioInnerPill(
+                            settingsLabel, { open(CreateSheet.SETTINGS) }, Modifier.weight(1f, fill = false),
+                            description = "生成参数：$settingsLabel", opensMenu = true,
+                        )
+                    }
+                }
+                Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
+                    if (showReferenceSection) {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            modePills()
+                            ReferenceMediaSection(
+                                taskType = taskType,
+                                limits = limits,
+                                imageRefs = uiState.imageRefs,
+                                videoRefs = uiState.videoRefs,
+                                audioRefs = uiState.audioRefs,
+                                firstFrameRef = uiState.firstFrameRef,
+                                lastFrameRef = uiState.lastFrameRef,
+                                transitionPrompts = uiState.draft.transitionPrompts,
+                                transitionDurations = uiState.draft.transitionDurations,
+                                onPickSingleImage = { singleImageLauncher.launch(imageOnly) },
+                                onPickMultipleImages = pickImages,
+                                onPickFirstFrame = { pickFrame(true) },
+                                onPickLastFrame = { pickFrame(false) },
+                                onSwapFrames = viewModel::swapFrames,
+                                onPickVideos = pickVideos,
+                                onPickAudios = { audioLauncher.launch(arrayOf("audio/*")) },
+                                onRemoveReference = viewModel::removeReference,
+                                onRetryUpload = viewModel::retryUpload,
+                                onMoveMultiframe = viewModel::moveMultiframeImage,
+                                onUpdateTransitionPrompt = viewModel::updateTransitionPrompt,
+                                onUpdateTransitionDuration = viewModel::updateTransitionDuration,
+                                onInsertMention = promptState::insert,
                             )
                         }
+                    } else {
+                        CreateHero(userName, modePills)
+                    }
+                }
+
+                Column(
+                    Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!uiState.submitError.isNullOrBlank()) {
+                        StudioNote(uiState.submitError.orEmpty(), tone = BadgeTone.Danger, onClose = viewModel::dismissSubmitError)
+                    }
+                    val short = uiState.estimatedCredits?.let { uiState.creditBalance < it } == true
+                    val hint = when {
+                        uiState.validationError.isNotEmpty() && (showReferenceSection || uiState.draft.prompt.isNotBlank()) ->
+                            uiState.validationError
+                        short -> "积分不够，还剩 ${uiState.creditBalance}"
+                        else -> null
+                    }
+                    if (hint != null) {
+                        Text(
+                            hint, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (short && uiState.validationError.isEmpty()) colors.dangerInk else colors.muted,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
-                    DreaminaPrimaryButton(
-                        text = when {
-                            uiState.isSubmitting -> "提交中…"
-                            uiState.isUploadingAny -> "上传中…"
-                            else -> "立即生成"
-                        },
-                        onClick = viewModel::submit,
-                        enabled = uiState.canSubmit,
-                        modifier = Modifier.studioPulse(uiState.canSubmit),
-                        loading = uiState.isSubmitting,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = StudioIcons.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        },
-                    )
+                    val send: @Composable () -> Unit = {
+                        StudioInnerButton(
+                            StudioIcons.ArrowUp,
+                            when {
+                                uiState.isSubmitting -> "提交中"
+                                uiState.isUploadingAny -> "上传中"
+                                else -> "生成"
+                            },
+                            submit, enabled = uiState.canSubmit, primary = true,
+                        )
+                    }
+                    if (showPromptCard) {
+                        StudioComposerFrame(
+                            expanded = expanded,
+                            header = if (mentionChips.isEmpty()) {
+                                null
+                            } else {
+                                { MentionChips(mentionChips, promptState::insert, Modifier.padding(top = 10.dp)) }
+                            },
+                            leading = {
+                                AddMenu(
+                                    showMedia = uiState.mediaKind == MediaKind.VIDEO,
+                                    promptLength = uiState.draft.prompt.length,
+                                    onPickImage = {
+                                        when (taskType) {
+                                            AgentTaskType.FRAMES2VIDEO.raw -> pickFrame(uiState.firstFrameRef == null)
+                                            AgentTaskType.IMAGE2VIDEO.raw -> pickImages(1)
+                                            else -> pickImages(30)
+                                        }
+                                    },
+                                    onPickVideo = { pickVideos(10) },
+                                    onPickAudio = { audioLauncher.launch(arrayOf("audio/*")) },
+                                    onOpenAssets = onOpenAssets,
+                                    onOpenTemplates = { open(CreateSheet.TEMPLATES) },
+                                    onOpenModes = { open(CreateSheet.MODE) },
+                                    onClearPrompt = promptState::clear,
+                                )
+                            },
+                            field = {
+                                PromptField(
+                                    state = promptState,
+                                    placeholder = promptPlaceholder(taskType),
+                                    maxLines = if (imeVisible) 6 else 9,
+                                    onFocusChange = { writing = it },
+                                )
+                            },
+                            pills = {
+                                StudioInnerPill(
+                                    CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
+                                    { open(CreateSheet.MODEL) }, Modifier.weight(1f, fill = false), description = "选择模型",
+                                )
+                                StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) })
+                            },
+                            trailing = {
+                                if (expanded) {
+                                    if (costLabel != null && uiState.validationError.isEmpty()) {
+                                        Text(costLabel, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
+                                    }
+                                } else {
+                                    StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) })
+                                }
+                                send()
+                            },
+                        )
+                    } else {
+                        // Upscaling and multi-frame stories have no single prompt: show the price and one button.
+                        StudioComposerFrame(
+                            expanded = false,
+                            leading = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
+                            field = {
+                                Text(
+                                    costLabel?.let { "预计 $it" } ?: "暂无报价",
+                                    style = MaterialTheme.typography.bodyLarge, color = colors.muted, maxLines = 1,
+                                )
+                            },
+                            pills = {},
+                            trailing = {
+                                StudioPillButton(
+                                    when {
+                                        uiState.isSubmitting -> "提交中…"
+                                        uiState.isUploadingAny -> "上传中…"
+                                        taskType == AgentTaskType.IMAGE_UPSCALE.raw -> "开始放大"
+                                        else -> "开始生成"
+                                    },
+                                    submit, enabled = uiState.canSubmit, height = 36.dp,
+                                )
+                            },
+                        )
+                    }
+                }
+                if (imeVisible) {
+                    Spacer(Modifier.height(16.dp))
+                } else {
+                    Box(Modifier.padding(top = 16.dp, bottom = 5.dp)) { shell.tabBar() }
                 }
             }
-        }
 
-        // Floating Submission Success Banner
-        AnimatedVisibility(
-            visible = uiState.successRunId != null,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            DreaminaFloatingBanner(
-                message = "已提交生成",
-                actionLabel = "查看进度 →",
+            CreateBanner(
+                message = if (uiState.successRunId != null) "已提交" else uiState.bannerMessage,
+                actionLabel = if (uiState.successRunId != null) "查看进度" else null,
                 onAction = {
                     viewModel.dismissSuccessBanner()
                     onNavigateToTasks()
                 },
-                onDismiss = viewModel::dismissSuccessBanner,
-                leadingIcon = {
-                    Icon(
-                        imageVector = StudioIcons.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-            )
-        }
-
-        // Floating Handoff / Status Banner
-        AnimatedVisibility(
-            visible = uiState.successRunId == null && !uiState.bannerMessage.isNullOrBlank(),
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-        ) {
-            DreaminaFloatingBanner(
-                message = uiState.bannerMessage.orEmpty(),
-                onDismiss = viewModel::dismissBanner,
-                leadingIcon = {
-                    Icon(
-                        imageVector = StudioIcons.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
+                onDismiss = if (uiState.successRunId != null) viewModel::dismissSuccessBanner else viewModel::dismissBanner,
             )
         }
     }
 
-    // Bottom Parameter Sheets
-    when (activeSheet) {
-        ActiveParamSheet.MODEL -> {
-            ModelChannelPickerSheet(
-                contract = contract,
-                availability = uiState.contractState.availability,
-                taskType = taskType,
-                selectedModel = effectiveModel,
-                isAdmin = uiState.isAdmin,
-                onSelectModel = viewModel::selectModel,
-                onDismiss = { activeSheet = null },
-            )
-        }
+    val close: () -> Unit = { sheets.removeAt(sheets.lastIndex) }
+    when (sheets.lastOrNull()) {
+        CreateSheet.SETTINGS -> GenerationSettingsSheet(
+            modeLabel = modeLabel,
+            modelLabel = if (allowedModels.isEmpty()) null else CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
+            ratioLabel = when {
+                allowedRatios.isEmpty() -> null
+                customSizeAllowed && uiState.draft.width != null && uiState.draft.height != null ->
+                    "${uiState.draft.width} × ${uiState.draft.height}"
+                else -> uiState.draft.ratio.ifEmpty { "未选择" }
+            },
+            resolutions = allowedResolutions,
+            resolution = uiState.draft.resolution,
+            durationRange = durationRange,
+            duration = uiState.draft.duration ?: durationRange?.first ?: 5,
+            generateNumRange = generateNumRange.takeIf {
+                taskType == AgentTaskType.TEXT2IMAGE.raw || taskType == AgentTaskType.IMAGE2IMAGE.raw
+            },
+            generateNum = uiState.draft.generateNum,
+            folderLabel = uiState.selectedFolderLabel,
+            costLabel = listOfNotNull(costLabel, uiState.creditYuanText?.takeIf { it.isNotBlank() }).joinToString("  ").ifBlank { "暂无报价" },
+            balance = uiState.creditBalance,
+            onOpenMode = { open(CreateSheet.MODE) },
+            onOpenModel = { open(CreateSheet.MODEL) },
+            onOpenRatio = { open(CreateSheet.RATIO) },
+            onOpenFolder = { open(CreateSheet.FOLDER) },
+            onSelectResolution = viewModel::selectResolution,
+            onSelectDuration = viewModel::updateDuration,
+            onSelectNum = viewModel::updateGenerateNum,
+            onDismiss = close,
+        )
 
-        ActiveParamSheet.RATIO -> {
-            RatioPickerSheet(
-                allowedRatios = allowedRatios,
-                selectedRatio = uiState.draft.ratio,
-                customSizeAllowed = customSizeAllowed,
-                customSizeLimit = contract.customSizeLimits[uiState.draft.resolution],
-                currentWidth = uiState.draft.width,
-                currentHeight = uiState.draft.height,
-                resolution = uiState.draft.resolution,
-                onSelectRatio = viewModel::selectRatio,
-                onApplyCustomSize = { w, h -> viewModel.setCustomSize(w, h) },
-                onClearCustomSize = viewModel::clearCustomSize,
-                onDismiss = { activeSheet = null },
-            )
-        }
+        CreateSheet.MODE -> ModePickerSheet(
+            mediaKind = uiState.mediaKind,
+            selected = taskType,
+            onSelect = viewModel::selectTaskType,
+            onDismiss = close,
+        )
 
-        ActiveParamSheet.RESOLUTION -> {
-            ResolutionPickerSheet(
-                allowedResolutions = allowedResolutions,
-                selectedResolution = uiState.draft.resolution,
-                onSelectResolution = viewModel::selectResolution,
-                onDismiss = { activeSheet = null },
-            )
-        }
+        CreateSheet.MODEL -> ModelChannelPickerSheet(
+            contract = contract,
+            availability = uiState.contractState.availability,
+            taskType = taskType,
+            selectedModel = effectiveModel,
+            isAdmin = uiState.isAdmin,
+            onSelectModel = viewModel::selectModel,
+            onDismiss = close,
+        )
 
-        ActiveParamSheet.DURATION -> {
-            val range = durationRange ?: 4..15
-            DurationPickerSheet(
-                durationRange = range,
-                currentDuration = uiState.draft.duration ?: range.first,
-                onSelectDuration = viewModel::updateDuration,
-                onDismiss = { activeSheet = null },
-            )
-        }
+        CreateSheet.RATIO -> RatioPickerSheet(
+            allowedRatios = allowedRatios,
+            selectedRatio = uiState.draft.ratio,
+            customSizeAllowed = customSizeAllowed,
+            customSizeLimit = contract.customSizeLimits[uiState.draft.resolution],
+            currentWidth = uiState.draft.width,
+            currentHeight = uiState.draft.height,
+            resolution = uiState.draft.resolution,
+            onSelectRatio = viewModel::selectRatio,
+            onApplyCustomSize = { w, h -> viewModel.setCustomSize(w, h) },
+            onClearCustomSize = viewModel::clearCustomSize,
+            onDismiss = close,
+        )
 
-        ActiveParamSheet.GENERATE_NUM -> {
-            GenerateNumPickerSheet(
-                range = generateNumRange,
-                currentNum = uiState.draft.generateNum,
-                onSelectNum = viewModel::updateGenerateNum,
-                onDismiss = { activeSheet = null },
-            )
-        }
+        CreateSheet.FOLDER -> FolderPickerSheet(
+            folders = uiState.folders,
+            selectedFolderKey = uiState.draft.folderKey,
+            unfiledKey = uiState.unfiledKey,
+            isLoading = uiState.isLoadingFolders,
+            isCreating = uiState.isCreatingFolder,
+            folderError = uiState.folderError,
+            onSelectFolder = viewModel::selectFolder,
+            onCreateFolder = viewModel::createFolder,
+            onRefresh = viewModel::refreshFolders,
+            onDismiss = close,
+        )
 
-        ActiveParamSheet.FOLDER -> {
-            FolderPickerSheet(
-                folders = uiState.folders,
-                selectedFolderKey = uiState.draft.folderKey,
-                unfiledKey = uiState.unfiledKey,
-                isLoading = uiState.isLoadingFolders,
-                isCreating = uiState.isCreatingFolder,
-                folderError = uiState.folderError,
-                onSelectFolder = viewModel::selectFolder,
-                onCreateFolder = viewModel::createFolder,
-                onRefresh = viewModel::refreshFolders,
-                onDismiss = { activeSheet = null },
-            )
-        }
+        CreateSheet.TEMPLATES -> TemplatePickerSheet(
+            onSelect = { viewModel.updatePrompt(it.prompt) },
+            onDismiss = close,
+        )
 
         null -> Unit
     }
 }
 
+/** A picture added to a text-only mode moves the draft to the mode that can use it. */
+private fun CreateViewModel.makeRoomForImages(state: CreateUiState, count: Int) {
+    when (state.draft.taskType) {
+        AgentTaskType.TEXT2VIDEO.raw -> selectTaskType(
+            if (count > 1) AgentTaskType.MULTIMODAL2VIDEO.raw else AgentTaskType.IMAGE2VIDEO.raw,
+        )
+        AgentTaskType.TEXT2IMAGE.raw -> selectTaskType(AgentTaskType.IMAGE2IMAGE.raw)
+    }
+}
+
+private fun CreateViewModel.makeRoomForMedia(state: CreateUiState) {
+    if (state.draft.taskType != AgentTaskType.MULTIMODAL2VIDEO.raw) selectTaskType(AgentTaskType.MULTIMODAL2VIDEO.raw)
+}
+
+/** The quiet middle of the page: logo, greeting, and what is about to be made. */
 @Composable
-private fun StudioHeaderRow(
-    creditBalance: Int,
-    selectedFolderLabel: String,
-    onOpenFolders: () -> Unit,
-    onOpenAssets: (() -> Unit)? = null,
-) {
-    val colors = DreaminaTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text("创作", style = MaterialTheme.typography.headlineMedium, color = colors.ink)
-        Surface(
-            onClick = onOpenFolders,
-            modifier = Modifier.weight(1f),
-            color = Color.Transparent,
-            shape = RoundedCornerShape(10.dp),
-        ) {
-            androidx.compose.foundation.layout.BoxWithConstraints {
-                val compact = maxWidth < 108.dp
-                Row(
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        StudioIcons.Folder,
-                        if (compact) "选择文件夹，当前为$selectedFolderLabel" else "选择文件夹",
-                        Modifier.size(if (compact) 22.dp else 18.dp),
-                        tint = colors.muted,
-                    )
-                    if (!compact) {
-                        Text(
-                            selectedFolderLabel, modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.bodySmall, color = colors.muted,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(StudioIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.muted)
-                    }
+private fun CreateHero(userName: String, pills: @Composable () -> Unit) {
+    val greeting = remember(userName) {
+        val part = when (LocalTime.now().hour) {
+            in 5..10 -> "早上好"
+            in 11..12 -> "中午好"
+            in 13..17 -> "下午好"
+            in 18..23 -> "晚上好"
+            else -> "夜深了"
+        }
+        if (userName.isBlank()) part else "$part，$userName"
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+        val roomy = maxHeight > 210.dp
+        val showGreeting = maxHeight > 130.dp
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (showGreeting) {
+                if (roomy) {
+                    StudioLogo(size = 44.dp)
+                    Spacer(Modifier.height(16.dp))
                 }
-            }
-        }
-        if (onOpenAssets != null) {
-            IconButton(onClick = onOpenAssets) {
-                Icon(StudioIcons.Collections, "资产库", tint = colors.ink)
-            }
-        }
-        Icon(StudioIcons.Toll, "积分余额", Modifier.size(18.dp), tint = colors.goldWarm)
-        Text("$creditBalance", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-    }
-}
-
-@Composable
-private fun ShotTemplateStrip(
-    templates: List<ShotTemplateItem>,
-    onSelectTemplate: (ShotTemplateItem) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (templates.isEmpty()) return
-    val colors = DreaminaTheme.colors
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("灵感模板", style = MaterialTheme.typography.titleMedium, color = colors.ink)
-            Text(
-                text = "${templates.size} 款",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.muted,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            templates.forEachIndexed { index, item ->
-                ShotTemplateCard(
-                    delayMillis = 40 + 50 * index,
-                    item = item,
-                    onClick = { onSelectTemplate(item) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShotTemplateCard(
-    delayMillis: Int,
-    item: ShotTemplateItem,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    val cardShape = RoundedCornerShape(14.dp)
-
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .width(150.dp)
-            .height(138.dp)
-            .studioEntrance(delayMillis)
-            .tactilePress(),
-        shape = cardShape,
-        color = colors.surfaceSubtle,
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Image(
-                painter = painterResource(id = item.imageRes),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.33f to Color.Transparent,
-                            1f to Color(0xE009090B),
-                        ),
-                    ),
-            )
-
-            Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
-                Text(item.title, style = MaterialTheme.typography.titleSmall, color = Color.White)
                 Text(
-                    item.subtitle, style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.9f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    greeting,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
+                    color = DreaminaTheme.colors.ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(18.dp))
+            }
+            pills()
+        }
+    }
+}
+
+@Composable
+private fun AddMenu(
+    showMedia: Boolean,
+    promptLength: Int,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit,
+    onPickAudio: () -> Unit,
+    onOpenAssets: () -> Unit,
+    onOpenTemplates: () -> Unit,
+    onOpenModes: () -> Unit,
+    onClearPrompt: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val run: (() -> Unit) -> () -> Unit = { action ->
+        {
+            open = false
+            action()
+        }
+    }
+    Box {
+        StudioInnerButton(StudioIcons.Add, "添加素材", { open = true })
+        StudioMenu(open, { open = false }, offset = DpOffset(2.dp, (-15).dp)) {
+            StudioMenuItem("图片", run(onPickImage), icon = StudioIcons.Image)
+            if (showMedia) {
+                StudioMenuItem("视频", run(onPickVideo), icon = StudioIcons.Videocam)
+                StudioMenuItem("音频", run(onPickAudio), icon = StudioIcons.Audiotrack)
+            }
+            StudioMenuItem("资产库", run(onOpenAssets), icon = StudioIcons.Collections)
+            StudioMenuDivider()
+            StudioMenuItem("灵感模板", run(onOpenTemplates), icon = StudioIcons.AutoAwesome)
+            StudioMenuItem("生成方式", run(onOpenModes), icon = StudioIcons.Layers)
+            if (promptLength > 0) {
+                StudioMenuItem("清空文字", run(onClearPrompt), icon = StudioIcons.Close, note = "$promptLength 字")
             }
         }
     }
 }
 
 @Composable
-private fun ParamDockPill(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    leadingContent: (@Composable () -> Unit)? = null,
-    badgeText: String? = null,
-    highlighted: Boolean = false,
-    enabled: Boolean = true,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.tactilePress(enabled = enabled),
-        shape = RoundedCornerShape(12.dp),
-        color = if (highlighted) colors.glassSurfaceStrong else colors.surface,
+private fun BoxScope.CreateBanner(message: String?, actionLabel: String?, onAction: () -> Unit, onDismiss: () -> Unit) {
+    var shown by remember { mutableStateOf("") }
+    if (!message.isNullOrBlank()) shown = message
+    AnimatedVisibility(
+        visible = !message.isNullOrBlank(),
+        enter = slideInVertically { -it } + fadeIn(),
+        exit = slideOutVertically { -it } + fadeOut(),
+        modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Row(
-            modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (leadingContent != null) {
-                leadingContent()
-            } else if (leadingIcon != null) {
-                Icon(
-                    imageVector = leadingIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = if (highlighted) colors.brandInk else colors.muted,
-                )
-            }
-            if (!badgeText.isNullOrBlank()) {
-                Text(badgeText, style = MaterialTheme.typography.bodySmall, color = colors.muted)
-            }
-            Text(
-                text = label,
-                modifier = (if (highlighted) Modifier.weight(1f) else Modifier).studioPulse(label),
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (highlighted) colors.brandInk else colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (enabled) {
-                Icon(
-                    imageVector = StudioIcons.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = if (highlighted) colors.brandInk else colors.muted,
-                )
-            }
-        }
+        DreaminaFloatingBanner(message = shown, actionLabel = actionLabel, onAction = onAction, onDismiss = onDismiss)
     }
 }

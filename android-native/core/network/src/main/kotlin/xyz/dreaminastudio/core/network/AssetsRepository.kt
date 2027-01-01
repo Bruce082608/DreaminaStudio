@@ -3,6 +3,7 @@ package xyz.dreaminastudio.core.network
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +13,6 @@ import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryAssetOrderPayload
 import xyz.dreaminastudio.core.model.LibraryAssetRenamePayload
 import xyz.dreaminastudio.core.model.LibraryCategory
-import java.util.UUID
 
 class AssetsRepository internal constructor(
     private val api: DreaminaApi,

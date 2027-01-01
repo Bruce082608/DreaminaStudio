@@ -25,12 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
-import kotlin.math.roundToInt
 
 @Composable
 fun InFlightTaskCard(

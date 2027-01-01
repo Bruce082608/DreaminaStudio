@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
@@ -32,7 +33,6 @@ import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

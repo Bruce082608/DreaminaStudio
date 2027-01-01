@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import java.util.Locale
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
@@ -37,7 +38,6 @@ import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.ServerConfig
-import java.util.Locale
 
 @Composable
 fun ArtworkGalleryCard(

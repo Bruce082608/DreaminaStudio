@@ -1,7 +1,7 @@
 package xyz.dreaminastudio.core.updater
 
-import xyz.dreaminastudio.core.model.AndroidReleaseCheckResponse
 import java.util.Locale
+import xyz.dreaminastudio.core.model.AndroidReleaseCheckResponse
 
 const val DEFAULT_RESUME_CHECK_COOLDOWN_MS = 180_000L
 

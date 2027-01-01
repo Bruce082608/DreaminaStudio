@@ -2,16 +2,16 @@ package xyz.dreaminastudio.core.network
 
 import android.content.ContentResolver
 import android.net.Uri
-import okhttp3.MediaType
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.RequestBody
-import okio.BufferedSink
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody
+import okio.BufferedSink
 
 /**
  * Streams a file, Uri, or ByteArray in 32 KB chunks with throttled progress callbacks.

@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.core.network
 
+import java.math.BigDecimal
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,8 +20,6 @@ import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import xyz.dreaminastudio.core.model.NotificationRecord
 import xyz.dreaminastudio.core.model.PublicUser
-import java.math.BigDecimal
-import kotlin.coroutines.resume
 
 sealed interface NotificationStreamEvent {
     data class NewNotification(val notification: NotificationRecord) : NotificationStreamEvent

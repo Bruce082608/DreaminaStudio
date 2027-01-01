@@ -48,25 +48,17 @@ fun Modifier.studioPulse(value: Any?): Modifier = composed {
     graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
-/** Animate just the destination: outgoing editors, video players and effects dispose immediately. */
+/** Fades in the destination only: outgoing editors, video players and effects dispose immediately. */
 fun Modifier.studioPage(index: Int): Modifier = composed {
-    val enabled = DreaminaTheme.appearance.enableMotionEffects
-    val offset = remember { Animatable(0f) }
+    if (!DreaminaTheme.appearance.enableMotionEffects) return@composed this
+    val shown = remember { Animatable(1f) }
     var last by remember { mutableStateOf(index) }
-    LaunchedEffect(index, enabled) {
-        val direction = index.compareTo(last)
-        last = index
-        if (enabled && direction != 0) {
-            offset.snapTo(direction.toFloat())
-            offset.animateTo(0f, tween(280, easing = LinearOutSlowInEasing))
-        } else offset.snapTo(0f)
+    LaunchedEffect(index) {
+        if (index != last) {
+            last = index
+            shown.snapTo(0.35f)
+            shown.animateTo(1f, tween(180, easing = LinearOutSlowInEasing))
+        }
     }
-    if (!enabled) return@composed this
-    graphicsLayer {
-        val distance = kotlin.math.abs(offset.value)
-        alpha = 1f - 0.58f * distance
-        translationX = offset.value * 34.dp.toPx()
-        scaleX = 1f - distance * 0.018f
-        scaleY = scaleX
-    }
+    graphicsLayer { alpha = shown.value }
 }

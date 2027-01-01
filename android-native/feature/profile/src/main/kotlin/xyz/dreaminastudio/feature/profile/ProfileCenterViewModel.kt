@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +38,6 @@ import xyz.dreaminastudio.core.network.NotificationsRepository
 import xyz.dreaminastudio.core.network.ProfileRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.updater.AppUpdateManager
-import java.io.File
 
 data class ProfileCenterUiState(
     val user: PublicUser,

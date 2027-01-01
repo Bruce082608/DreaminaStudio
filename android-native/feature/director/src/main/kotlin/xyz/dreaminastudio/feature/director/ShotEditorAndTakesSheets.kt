@@ -1,28 +1,25 @@
 package xyz.dreaminastudio.feature.director
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
@@ -44,13 +40,13 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
-import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ShotEditPayload
@@ -90,7 +86,6 @@ fun ShotEditorBottomSheet(
     DreaminaBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         title = "编辑分镜",
-        subtitle = "调整镜头标题、生成提示词与运镜衔接，保存后立即同步方案",
     ) {
         Column(
             modifier = Modifier
@@ -159,47 +154,25 @@ fun ShotEditorBottomSheet(
             }
 
             if (!error.isNullOrBlank()) {
-                ActionInfoNote(
-                    text = error,
-                    tone = BadgeTone.Danger,
-                    icon = StudioIcons.WarningAmber,
-                )
+                StudioNote(error, tone = BadgeTone.Danger)
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                DreaminaSecondaryButton(
-                    text = "取消编辑",
-                    onClick = onDismiss,
-                    enabled = !busy,
-                    modifier = Modifier.weight(0.4f),
-                )
-                DreaminaPrimaryButton(
-                    text = "保存分镜",
-                    onClick = {
-                        onSave(
-                            ShotEditPayload(
-                                title = title.trim(),
-                                prompt = prompt.trim(),
-                                composition = if (shot.mediaType == "video") composition.trim() else null,
-                                cut = if (shot.mediaType == "video") cut.trim() else null,
-                                duration = if (canEditDuration) parsedDuration else null,
-                            ),
-                        )
-                    },
-                    enabled = !busy && isValid,
-                    loading = busy,
-                    modifier = Modifier.weight(0.6f),
-                )
-            }
-
-            if (colors.isDark) {
-                Spacer(modifier = Modifier.height(4.dp))
-            }
+            StudioPillButton(
+                if (busy) "保存中…" else "保存",
+                {
+                    onSave(
+                        ShotEditPayload(
+                            title = title.trim(),
+                            prompt = prompt.trim(),
+                            composition = if (shot.mediaType == "video") composition.trim() else null,
+                            cut = if (shot.mediaType == "video") cut.trim() else null,
+                            duration = if (canEditDuration) parsedDuration else null,
+                        ),
+                    )
+                },
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                enabled = !busy && isValid,
+            )
         }
     }
 }
@@ -229,295 +202,134 @@ fun ShotTakesBottomSheet(
     val canTrial = shot.references.none { it.pending }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
 
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = if (shot.reselectTake) "比较版本" else "试拍与构图版本",
-        subtitle = shot.title.ifBlank { "镜头试拍" },
-    ) {
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = if (shot.reselectTake) "比较版本" else "试拍与构图") {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (shot.reselectTake) {
-                ActionInfoNote(
-                    text = "原视频版本不可用，采用已有视频无需再次付费。",
-                    tone = BadgeTone.Warm,
-                )
+                StudioNote("原来的视频不可用了。采用下面已有的版本，不用再付积分。", tone = BadgeTone.Warm)
             }
             if (editable) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    DreaminaSecondaryButton(
-                        text = "出构图",
-                        onClick = { onQuote("frame") },
-                        enabled = !busy && !waiting && !isLoadingQuote,
-                        modifier = Modifier.weight(1f),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = StudioIcons.Image,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
-                    DreaminaPrimaryButton(
-                        text = "试生成视频",
-                        onClick = { onQuote("video") },
-                        enabled = !busy && !waiting && !isLoadingQuote && canTrial,
-                        modifier = Modifier.weight(1f),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = StudioIcons.MovieCreation,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
-                }
-
-                if (!canTrial) {
-                    ActionInfoNote(
-                        text = "存在待生成的参考素材，参考图就绪后即可试生成视频。",
-                        tone = BadgeTone.Warm,
+                val ready = !busy && !waiting && !isLoadingQuote
+                StudioGroup {
+                    row("出构图", subtitle = "先出一张图，快速定画面", enabled = ready, chevron = true, onClick = { onQuote("frame") })
+                    row(
+                        "试生成视频",
+                        subtitle = if (canTrial) "先看一版动态效果" else "参考图生成好以后才能试",
+                        enabled = ready && canTrial, chevron = true, onClick = { onQuote("video") },
                     )
                 }
             }
 
-            if (isLoadingQuote) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.brand,
-                        )
-                        Text(
-                            text = "正在计算试生成积分…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-            }
+            if (isLoadingQuote) StudioNote("正在计算积分…")
 
             if (editable && takesQuote != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.warmSoft,
-                    border = BorderStroke(1.dp, colors.warmLine),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (takesQuote.kind == "frame") "构图预览报价" else "视频试拍报价",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.warmInk,
-                            )
-                            DreaminaStatusBadge(
-                                text = "${takesQuote.expectedCredits} 积分",
-                                tone = BadgeTone.Warm,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            DreaminaSecondaryButton(
-                                text = "取消",
-                                onClick = onDismissQuote,
-                                enabled = !busy,
-                                modifier = Modifier.weight(0.38f),
-                            )
-                            DreaminaPrimaryButton(
-                                text = "确认试生成",
-                                onClick = { onGenerate(takesQuote) },
-                                enabled = !busy && !waiting,
-                                loading = busy,
-                                modifier = Modifier.weight(0.62f),
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = StudioIcons.AutoAwesome,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                            )
-                        }
+                Column(Modifier.fillMaxWidth().background(colors.card, MaterialTheme.shapes.medium).padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (takesQuote.kind == "frame") "出一张构图" else "试生成一版视频", modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge, color = colors.ink,
+                        )
+                        Text("${takesQuote.expectedCredits} 积分", style = MaterialTheme.typography.bodyMedium, color = colors.muted)
+                    }
+                    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StudioPillButton(
+                            "取消", onDismissQuote, Modifier.weight(0.4f), enabled = !busy, height = 44.dp,
+                            container = colors.surfaceSubtle, contentColor = colors.ink,
+                        )
+                        StudioPillButton(
+                            if (busy) "提交中…" else "确认试生成", { onGenerate(takesQuote) }, Modifier.weight(0.6f),
+                            enabled = !busy && !waiting, height = 44.dp,
+                        )
                     }
                 }
             }
 
-            if (!error.isNullOrBlank()) {
-                ActionInfoNote(
-                    text = error,
-                    tone = BadgeTone.Danger,
-                    icon = StudioIcons.WarningAmber,
-                )
-            }
+            if (!error.isNullOrBlank()) StudioNote(error, tone = BadgeTone.Danger)
 
             if (takes.isEmpty()) {
                 DreaminaEmptyState(
-                    icon = {
-                        Icon(
-                            imageVector = StudioIcons.MovieCreation,
-                            contentDescription = null,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    },
-                    title = "暂无试拍版本",
-                    subtitle = "点击上方「出构图」快速定画面，或「试生成视频」比较不同版本后采用最佳结果。",
+                    icon = { Icon(StudioIcons.MovieCreation, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                    title = "还没有试拍",
+                    subtitle = "先出构图定画面，或试几版视频，再采用最好的一版。",
                 )
-            } else {
-                takes.forEachIndexed { index, take ->
-                    val isAdopted = take.id == shot.preferredRunId
-                    val statusLabel = if (isAdopted) "已采用" else (RUN_STATUS_LABELS[take.status] ?: take.status)
-                    val tone = when {
-                        isAdopted || take.status == "completed" -> BadgeTone.Success
-                        take.status == "failed" -> BadgeTone.Danger
-                        take.status in activeStatuses -> BadgeTone.Brand
-                        else -> BadgeTone.Neutral
+            }
+            takes.forEachIndexed { index, take ->
+                val isAdopted = take.id == shot.preferredRunId
+                val statusLabel = if (isAdopted) "已采用" else (RUN_STATUS_LABELS[take.status] ?: take.status)
+                val resolvedUrl = take.url?.takeIf { it.isNotBlank() }?.let { serverConfig.resolveUrl(it) }
+                Column(
+                    Modifier.fillMaxWidth().background(colors.card, MaterialTheme.shapes.medium).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${if (take.kind == "frame") "构图" else "视频"} ${index + 1}", modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge, color = colors.ink,
+                        )
+                        Text(
+                            statusLabel, style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                take.status == "failed" -> colors.dangerInk
+                                isAdopted -> colors.brandInk
+                                else -> colors.muted
+                            },
+                        )
                     }
-                    val resolvedUrl = take.url?.takeIf { it.isNotBlank() }?.let { serverConfig.resolveUrl(it) }
 
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, if (isAdopted) colors.successLine else colors.line),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                    if (resolvedUrl != null) {
+                        if (take.kind == "frame") {
+                            val req = remember(context, resolvedUrl) {
+                                ImageRequest.Builder(context).data(resolvedUrl).crossfade(true).build()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(colors.cinemaBg)
+                                    .clickable { previewImageUrl = resolvedUrl },
                             ) {
-                                Text(
-                                    text = "${if (take.kind == "frame") "构图预览" else "视频"} #${index + 1}",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
-                                )
-                                DreaminaStatusBadge(text = statusLabel, tone = tone)
-                            }
-
-                            if (resolvedUrl != null) {
-                                if (take.kind == "frame") {
-                                    val req = remember(context, resolvedUrl) {
-                                        ImageRequest.Builder(context)
-                                            .data(resolvedUrl)
-                                            .crossfade(true)
-                                            .build()
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(16f / 9f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.cinemaBg)
-                                            .clickable { previewImageUrl = resolvedUrl },
-                                    ) {
-                                        SubcomposeAsyncImage(
-                                            model = req,
-                                            contentDescription = "${shot.title} 构图预览 ${index + 1}",
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize(),
-                                            loading = {
-                                                DreaminaShimmerBox(modifier = Modifier.fillMaxSize())
-                                            },
-                                        )
-                                    }
-                                } else {
-                                    DreaminaVideoPlayer(
-                                        url = resolvedUrl,
-                                        okHttpClient = okHttpClient,
-                                        isActivePage = true,
-                                        autoPlay = false,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(16f / 9f)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                    )
-                                }
-                            } else if (take.status in activeStatuses) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(84.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(colors.surfaceSubtle),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = colors.brand,
-                                        )
-                                        Text(
-                                            text = statusLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.muted,
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (take.status == "failed" && !take.error.isNullOrBlank()) {
-                                Text(
-                                    text = take.error!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.dangerInk,
+                                SubcomposeAsyncImage(
+                                    model = req,
+                                    contentDescription = "${shot.title} 构图预览 ${index + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                    loading = { DreaminaShimmerBox(modifier = Modifier.fillMaxSize()) },
                                 )
                             }
-
-                            if (take.kind == "video" &&
-                                take.status == "completed" &&
-                                (!shot.reselectTake || !take.url.isNullOrBlank()) &&
-                                !isAdopted &&
-                                editable &&
-                                canTrial
-                            ) {
-                                DreaminaPrimaryButton(
-                                    text = "采用此版本",
-                                    onClick = { onSelect(take.id) },
-                                    enabled = !busy && shot.state != "generating" && shot.state != "reviewing",
-                                    modifier = Modifier.fillMaxWidth(),
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = StudioIcons.CheckCircle,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
-                            }
+                        } else {
+                            DreaminaVideoPlayer(
+                                url = resolvedUrl,
+                                okHttpClient = okHttpClient,
+                                isActivePage = true,
+                                autoPlay = false,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.small),
+                            )
                         }
+                    } else if (take.status in activeStatuses) {
+                        Box(
+                            Modifier.fillMaxWidth().height(84.dp).background(colors.surfaceSoft, MaterialTheme.shapes.small),
+                            contentAlignment = Alignment.Center,
+                        ) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.muted) }
+                    }
+
+                    if (take.status == "failed" && !take.error.isNullOrBlank()) {
+                        Text(take.error!!, style = MaterialTheme.typography.bodySmall, color = colors.dangerInk)
+                    }
+
+                    if (take.kind == "video" &&
+                        take.status == "completed" &&
+                        (!shot.reselectTake || !take.url.isNullOrBlank()) &&
+                        !isAdopted &&
+                        editable &&
+                        canTrial
+                    ) {
+                        StudioPillButton(
+                            "采用这一版", { onSelect(take.id) }, Modifier.fillMaxWidth(), height = 44.dp,
+                            enabled = !busy && shot.state != "generating" && shot.state != "reviewing",
+                        )
                     }
                 }
             }

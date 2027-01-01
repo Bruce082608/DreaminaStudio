@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,8 +32,6 @@ import xyz.dreaminastudio.core.network.RunsRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.network.UploadState
-import java.util.Locale
-import java.util.UUID
 
 data class CreateUiState(
     val mediaKind: MediaKind = MediaKind.VIDEO,

@@ -1,13 +1,13 @@
 package xyz.dreaminastudio.feature.inspiration
 
+import java.util.Locale
+import kotlin.math.floor
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
 import xyz.dreaminastudio.core.model.InspirationReportContent
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryCategory
 import xyz.dreaminastudio.core.model.ShareLinkExtractor
-import java.util.Locale
-import kotlin.math.floor
 
 /**
  * Pure formatting and prompt-assembly helpers for the Inspiration research studio

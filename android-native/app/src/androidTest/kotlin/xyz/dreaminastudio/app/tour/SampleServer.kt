@@ -38,7 +38,10 @@ class SampleServer(private val picture: (String) -> ByteArray) {
         server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
     }
 
-    fun stop() = server.shutdown()
+    /** Long-polling requests can outlive the tour, and a slow shutdown is not a failed picture. */
+    fun stop() {
+        runCatching { server.shutdown() }
+    }
 
     private fun <T> ok(serializer: KSerializer<T>, value: T) =
         text(json.encodeToString(serializer, value))
@@ -104,7 +107,11 @@ class SampleServer(private val picture: (String) -> ByteArray) {
             DirectorConversationActivity.serializer(),
             DirectorConversationActivity(exists = true, uiMessageCount = 4, messageCount = 4, updatedAt = now - 600),
         )
-        path.startsWith("studio-agent/conversations/") -> ok(DirectorConversationDetail.serializer(), conversation)
+        path.startsWith("studio-agent/conversations/") -> {
+            val id = path.substringAfter("studio-agent/conversations/").substringBefore('/')
+            val title = conversations.firstOrNull { it.id == id }?.title ?: conversation.title
+            ok(DirectorConversationDetail.serializer(), conversation.copy(id = id, title = title))
+        }
         path.startsWith("studio-agent/actions/") -> ok(StudioActionView.serializer(), plan)
         path == "agent/assets" && method == "GET" -> ok(ListSerializer(LibraryAsset.serializer()), assets)
         path == "inspiration/config" -> ok(

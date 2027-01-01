@@ -3,12 +3,12 @@ package xyz.dreaminastudio.core.network
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MultipartBody
 import retrofit2.Response
-import java.util.Locale
 
 internal suspend inline fun <T> safeApiCall(
     crossinline block: suspend () -> T,

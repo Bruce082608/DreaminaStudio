@@ -3,6 +3,8 @@ package xyz.dreaminastudio.core.network
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -15,8 +17,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.dreaminastudio.core.model.AgentUploadResponse
 import xyz.dreaminastudio.core.model.UploadPolicyResponse
-import java.util.Locale
-import java.util.UUID
 
 sealed interface UploadState {
     data class Progress(val uploadedBytes: Long, val totalBytes: Long) : UploadState {

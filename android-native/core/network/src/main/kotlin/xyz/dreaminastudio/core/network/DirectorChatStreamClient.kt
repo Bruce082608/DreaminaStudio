@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.core.network
 
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,7 +14,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import xyz.dreaminastudio.core.model.DirectorChatRequest
-import java.util.concurrent.TimeUnit
 
 /**
  * Streams `POST /studio-agent/chat` responses formatted using Vercel AI SDK v6 SSE chunks.

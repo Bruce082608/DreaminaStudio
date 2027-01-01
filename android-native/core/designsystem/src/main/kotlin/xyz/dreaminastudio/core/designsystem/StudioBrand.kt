@@ -24,7 +24,7 @@ fun StudioLogo(modifier: Modifier = Modifier, size: Dp = 44.dp) {
     Image(
         painter = painterResource(R.drawable.studio_logo),
         contentDescription = "梦之镜",
-        modifier = modifier.size(size).clip(RoundedCornerShape(size * 0.28f)),
+        modifier = modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).studioOutline(DreaminaTheme.colors.line, size * 0.28f),
     )
 }
 

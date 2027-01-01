@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.core.network
 
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,7 +35,6 @@ import xyz.dreaminastudio.core.model.MoveRunsResponse
 import xyz.dreaminastudio.core.model.OutputFolder
 import xyz.dreaminastudio.core.model.OutputFoldersResponse
 import xyz.dreaminastudio.core.model.RenameGroupResponse
-import java.io.File
 
 class RunsRepository(
     private val api: DreaminaApi,
