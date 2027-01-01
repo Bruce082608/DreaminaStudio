@@ -78,6 +78,7 @@ import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioStage
 import xyz.dreaminastudio.core.designsystem.StudioTabBarHeight
 import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
+import xyz.dreaminastudio.core.designsystem.rememberStudioRefresh
 import xyz.dreaminastudio.core.designsystem.studioFadeBehindTabBar
 import xyz.dreaminastudio.core.designsystem.studioGive
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
@@ -136,16 +137,17 @@ fun AssetsScreen(
     val bottom = (if (isTab) StudioTabBarHeight + StudioMetrics.FabAbove else 16.dp) + navigationBar
     val gridState = rememberLazyGridState()
     val filtered = uiState.filteredAssets
+    val refresh = rememberStudioRefresh(uiState.isLoading, viewModel::refresh)
 
     StudioPage(
         modifier = modifier,
         bigTitle = "资产库",
         leading = { if (onBack != null) StudioBackButton(onBack) else StudioMenuButton() },
-        trailing = { StudioRoundButton(StudioIcons.Refresh, "刷新资产库", viewModel::refresh) },
+        trailing = { StudioRoundButton(StudioIcons.Refresh, "刷新资产库", refresh::ask) },
     ) {
         PullToRefreshBox(
-            isRefreshing = uiState.isLoading && uiState.allAssets.isNotEmpty(),
-            onRefresh = viewModel::refresh,
+            isRefreshing = refresh.shown && uiState.allAssets.isNotEmpty(),
+            onRefresh = refresh::ask,
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyVerticalGrid(

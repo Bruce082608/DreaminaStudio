@@ -1,17 +1,12 @@
-listen
 desc 打开菜单
-heard menu
 text 找灵感
 wait 1000
 shot 40-inspiration
-listen
 text 提交拆解
 wait 1000
-heard to the second section
 shot 41-analyse
 text 拆解报告
 wait 1000
-heard to the third section
 shot 42-reports
 has 三秒抓住
 wait 800

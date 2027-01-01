@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -100,6 +101,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Fill for fields, chips and quiet buttons. White on a grey sheet, light grey on a white panel. */
@@ -774,6 +776,34 @@ fun <T : Any> StudioPushHost(
             ) { last?.let { content(it) } }
         }
     }
+}
+
+// ---------- Refreshing ----------
+
+/** Whether the refresh circle shows: only for a refresh someone asked for, not for the app's own updates. */
+@Stable
+class StudioRefresh internal constructor(private val start: () -> Unit) {
+    var shown by mutableStateOf(false)
+        internal set
+
+    fun ask() {
+        shown = true
+        start()
+    }
+}
+
+@Composable
+fun rememberStudioRefresh(refreshing: Boolean, onRefresh: () -> Unit): StudioRefresh {
+    val start by rememberUpdatedState(onRefresh)
+    val refresh = remember { StudioRefresh { start() } }
+    LaunchedEffect(refresh.shown, refreshing) {
+        // A quick answer still leaves the circle up long enough to be seen.
+        if (refresh.shown && !refreshing) {
+            delay(400)
+            refresh.shown = false
+        }
+    }
+    return refresh
 }
 
 // ---------- Small parts ----------

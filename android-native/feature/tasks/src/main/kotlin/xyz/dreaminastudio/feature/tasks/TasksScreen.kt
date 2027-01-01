@@ -75,6 +75,7 @@ import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.designsystem.StudioSwap
 import xyz.dreaminastudio.core.designsystem.StudioTabBarHeight
+import xyz.dreaminastudio.core.designsystem.rememberStudioRefresh
 import xyz.dreaminastudio.core.designsystem.studioFadeBehindTabBar
 import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.designsystem.studioRowShape
@@ -176,6 +177,7 @@ fun TasksScreen(
 
     val listBottom = StudioTabBarHeight + 20.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val showFab = openedKey == null && !showSearch && uiState.browseMode == GalleryBrowseMode.FOLDERS
+    val refresh = rememberStudioRefresh(uiState.isRefreshing, viewModel::refresh)
 
     StudioPage(
         modifier = modifier,
@@ -221,7 +223,7 @@ fun TasksScreen(
                         } else null,
                         onRename = { renameTarget = opened to groupTitle },
                         onDelete = { deleteFolderTarget = opened to groupTitle },
-                        onRefresh = viewModel::refresh,
+                        onRefresh = refresh::ask,
                     )
                 } else {
                     GalleryActions(
@@ -229,15 +231,15 @@ fun TasksScreen(
                         showSearch = !search,
                         onSearch = { searching = true },
                         onSelectCategory = viewModel::setCategory,
-                        onRefresh = viewModel::refresh,
+                        onRefresh = refresh::ask,
                     )
                 }
             }
         },
     ) {
         PullToRefreshBox(
-            isRefreshing = uiState.isRefreshing,
-            onRefresh = viewModel::refresh,
+            isRefreshing = refresh.shown,
+            onRefresh = refresh::ask,
             modifier = Modifier.fillMaxSize(),
         ) {
             CompositionLocalProvider(LocalStudioFill provides colors.surfaceSoft) {
