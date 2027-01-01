@@ -6,9 +6,9 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
-import java.io.File
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import java.io.File
 
 /**
  * Builds the shared Coil 3 [ImageLoader] backed by the authenticated [OkHttpClient],

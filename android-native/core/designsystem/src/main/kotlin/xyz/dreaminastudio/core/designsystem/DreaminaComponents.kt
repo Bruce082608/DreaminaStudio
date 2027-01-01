@@ -338,7 +338,7 @@ fun DreaminaBottomSheet(
                         .semantics { contentDescription = "关闭" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(StudioIcons.Close, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.ink)
+                    Icon(StudioIcons.Close, contentDescription = null, modifier = Modifier.size(28.dp), tint = colors.ink)
                 }
                 if (!title.isNullOrBlank()) {
                     Text(

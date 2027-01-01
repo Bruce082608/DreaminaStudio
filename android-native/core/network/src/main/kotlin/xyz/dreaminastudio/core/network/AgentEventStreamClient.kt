@@ -1,7 +1,5 @@
 package xyz.dreaminastudio.core.network
 
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +18,8 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import xyz.dreaminastudio.core.model.AgentRun
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 // Task and notification SSE send a heartbeat every 15 seconds. Keep a shorter
 // caller-supplied limit, but do not pin a silent socket forever after sleep.

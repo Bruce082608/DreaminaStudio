@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +28,7 @@ import xyz.dreaminastudio.core.network.InspirationRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.network.UploadState
+import java.util.UUID
 
 enum class InspirationSection(val label: String) {
     SEARCH("找参考"),

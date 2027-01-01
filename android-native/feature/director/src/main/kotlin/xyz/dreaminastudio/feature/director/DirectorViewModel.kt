@@ -6,9 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +51,9 @@ import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.network.UploadRepository
 import xyz.dreaminastudio.core.network.UploadState
 import xyz.dreaminastudio.core.network.VercelAiStreamParser
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
 
 data class ShotEditorTarget(
     val actionId: String,

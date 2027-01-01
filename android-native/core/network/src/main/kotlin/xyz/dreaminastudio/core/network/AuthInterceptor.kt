@@ -2,9 +2,9 @@ package xyz.dreaminastudio.core.network
 
 import java.io.IOException
 import okhttp3.Call
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
 
 // Retrofit calls can spend time in the dispatcher before either interceptor runs.

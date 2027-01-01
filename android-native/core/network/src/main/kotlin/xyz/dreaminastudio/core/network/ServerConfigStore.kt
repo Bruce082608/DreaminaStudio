@@ -2,10 +2,6 @@ package xyz.dreaminastudio.core.network
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.io.IOException
-import java.net.URI
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +12,10 @@ import okhttp3.Request
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ServerPreset
 import xyz.dreaminastudio.core.model.ServerProbeResult
+import java.io.IOException
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 data class NormalizedServerInput(
     val serverUrl: String,

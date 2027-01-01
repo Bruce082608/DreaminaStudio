@@ -2,8 +2,6 @@ package xyz.dreaminastudio.core.updater
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -20,6 +18,8 @@ import xyz.dreaminastudio.core.model.AppUpdateDialogState
 import xyz.dreaminastudio.core.model.UpdateDownloadState
 import xyz.dreaminastudio.core.network.ServerConfigStore
 import xyz.dreaminastudio.core.network.ServerUrlNormalizer
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates app-wide update checks on startup and resume, system notification

@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.util.Locale
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +29,7 @@ import xyz.dreaminastudio.core.network.AuthRepository
 import xyz.dreaminastudio.core.network.CreationContractRepository
 import xyz.dreaminastudio.core.network.RunsRepository
 import xyz.dreaminastudio.core.network.ServerConfigStore
+import java.util.Locale
 
 enum class GalleryBrowseMode(val label: String) {
     ARTWORKS("作品墙"),
