@@ -28,10 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Camera
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import kotlin.math.PI
 import kotlin.math.sin
@@ -134,12 +131,12 @@ internal fun AuthScene(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Icon(Icons.Rounded.Camera, null, Modifier.size(27.dp).graphicsLayer { rotationZ = dissolve * 90f }, tint = Color.White)
+            Icon(StudioIcons.Camera, null, Modifier.size(27.dp).graphicsLayer { rotationZ = dissolve * 90f }, tint = Color.White)
             Text(stringResource(DesignR.string.product_name), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White)
             if (motion) {
                 IconButton(onClick = { paused = !paused }) {
                     Icon(
-                        if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        if (paused) StudioIcons.PlayFilled else StudioIcons.Pause,
                         if (paused) "播放背景动画" else "暂停背景动画",
                         Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.36f), CircleShape).padding(8.dp),
                         tint = Color.White,

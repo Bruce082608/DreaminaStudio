@@ -11,11 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,6 +32,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
@@ -94,7 +90,7 @@ fun ArtworkGalleryCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.dangerInk)
+                        Icon(StudioIcons.ErrorOutline, contentDescription = null, tint = colors.dangerInk)
                         Text("生成失败", style = MaterialTheme.typography.labelLarge, color = colors.dangerInk)
                         run.displayError?.let { message ->
                             Text(
@@ -130,7 +126,7 @@ fun ArtworkGalleryCard(
                         ) {
                             if (!isCancelled) {
                                 Icon(
-                                    imageVector = if (isVideo) Icons.Rounded.PlayArrow else Icons.Outlined.Collections,
+                                    imageVector = if (isVideo) StudioIcons.PlayFilled else StudioIcons.Collections,
                                     contentDescription = if (isVideo) "视频" else null,
                                     modifier = Modifier.size(14.dp),
                                     tint = Color.White,
@@ -178,7 +174,7 @@ fun ArtworkGalleryCard(
 private fun ArtworkFallbackTile(isVideo: Boolean) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Icon(
-            imageVector = if (isVideo) Icons.Outlined.MovieCreation else Icons.Outlined.Collections,
+            imageVector = if (isVideo) StudioIcons.MovieCreation else StudioIcons.Collections,
             contentDescription = "暂无预览",
             modifier = Modifier.size(28.dp),
             tint = DreaminaTheme.colors.muted,

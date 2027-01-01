@@ -22,12 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.rounded.AlternateEmail
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +50,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassCard
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentTaskType
 
@@ -196,7 +191,7 @@ fun MentionPromptCard(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = StudioIcons.Close,
                                 contentDescription = "清空提示词",
                                 modifier = Modifier.size(12.dp),
                                 tint = colors.muted,
@@ -262,7 +257,7 @@ fun MentionPromptCard(
                     modifier = Modifier.padding(end = 2.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AlternateEmail,
+                        imageVector = StudioIcons.AlternateEmail,
                         contentDescription = null,
                         modifier = Modifier.size(13.dp),
                         tint = colors.brandInk,
@@ -276,9 +271,9 @@ fun MentionPromptCard(
 
                 mentionChips.forEach { chip ->
                     val chipIcon = when (chip.mediaType) {
-                        "video" -> Icons.Outlined.Videocam
-                        "audio" -> Icons.Outlined.Audiotrack
-                        else -> Icons.Outlined.Image
+                        "video" -> StudioIcons.Videocam
+                        "audio" -> StudioIcons.Audiotrack
+                        else -> StudioIcons.Image
                     }
                     Surface(
                         onClick = {

@@ -23,14 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.NewReleases
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,6 +46,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.AndroidReleaseInfo
 import xyz.dreaminastudio.core.model.AppUpdateDialogState
 import xyz.dreaminastudio.core.model.UpdateDownloadState
@@ -137,9 +130,9 @@ fun AppUpdateSheet(
                     ) {
                         Icon(
                             imageVector = if (state.mustUpdate) {
-                                Icons.Outlined.NewReleases
+                                StudioIcons.AutoAwesome
                             } else {
-                                Icons.Outlined.SystemUpdate
+                                StudioIcons.SystemUpdate
                             },
                             contentDescription = null,
                             tint = medallionTint,
@@ -258,7 +251,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.fillMaxWidth(),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Download,
+                                imageVector = StudioIcons.Download,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -374,7 +367,7 @@ fun AppUpdateSheet(
                             verticalAlignment = Alignment.Top,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.AdminPanelSettings,
+                                imageVector = StudioIcons.VerifiedUser,
                                 contentDescription = null,
                                 tint = colors.warmInk,
                                 modifier = Modifier.size(20.dp),
@@ -434,7 +427,7 @@ fun AppUpdateSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
+                                imageVector = StudioIcons.CheckCircle,
                                 contentDescription = null,
                                 tint = colors.success,
                                 modifier = Modifier.size(20.dp),
@@ -494,7 +487,7 @@ fun AppUpdateSheet(
                             verticalAlignment = Alignment.Top,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
+                                imageVector = StudioIcons.ErrorOutline,
                                 contentDescription = null,
                                 tint = colors.dangerInk,
                                 modifier = Modifier.size(20.dp),
@@ -543,7 +536,7 @@ private fun BrowserFallbackButton(
         containerColor = colors.surfaceElevated,
         leadingIcon = {
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                imageVector = StudioIcons.OpenInNew,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = colors.ink,

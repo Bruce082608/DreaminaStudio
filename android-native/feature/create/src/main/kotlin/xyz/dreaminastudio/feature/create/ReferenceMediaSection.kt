@@ -20,20 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.HighQuality
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +41,7 @@ import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaCard
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.ReferenceLimits
@@ -208,9 +195,9 @@ private fun SingleImageReferenceCard(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isUpscale) {
-                                Icons.Outlined.HighQuality
+                                StudioIcons.HighQuality
                             } else {
-                                Icons.Outlined.AddPhotoAlternate
+                                StudioIcons.AddPhotoAlternate
                             },
                             contentDescription = null,
                             modifier = Modifier.size(22.dp),
@@ -357,7 +344,7 @@ private fun FramesPairSection(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.SwapHoriz,
+                        imageVector = StudioIcons.SwapHoriz,
                         contentDescription = "交换首尾帧",
                         modifier = Modifier.size(18.dp),
                         tint = if (firstFrame != null || lastFrame != null) {
@@ -401,7 +388,7 @@ private fun FrameSlotCard(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                        imageVector = StudioIcons.AddPhotoAlternate,
                         contentDescription = null,
                         modifier = Modifier.size(24.dp),
                         tint = colors.brandInk,
@@ -496,7 +483,7 @@ private fun MultimodalTraySection(
         ) {
             if (limits.imageMax > 0) {
                 AddMediaPill(
-                    icon = Icons.Outlined.AddPhotoAlternate,
+                    icon = StudioIcons.AddPhotoAlternate,
                     label = "+ 图片",
                     enabled = imageRefs.size < limits.imageMax && totalCount < limits.totalMax,
                     onClick = onAddImages,
@@ -504,7 +491,7 @@ private fun MultimodalTraySection(
             }
             if (limits.videoMax > 0) {
                 AddMediaPill(
-                    icon = Icons.Outlined.Movie,
+                    icon = StudioIcons.Movie,
                     label = "+ 视频",
                     enabled = videoRefs.size < limits.videoMax && totalCount < limits.totalMax,
                     onClick = onAddVideos,
@@ -512,7 +499,7 @@ private fun MultimodalTraySection(
             }
             if (limits.audioMax > 0) {
                 AddMediaPill(
-                    icon = Icons.Outlined.Audiotrack,
+                    icon = StudioIcons.Audiotrack,
                     label = "+ 音频",
                     enabled = audioRefs.size < limits.audioMax && totalCount < limits.totalMax,
                     onClick = onAddAudios,
@@ -737,12 +724,12 @@ private fun MultiframeSection(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 MiniCircleControl(
-                                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    icon = StudioIcons.ArrowBack,
                                     enabled = idx > 0,
                                     onClick = { onMove(idx, idx - 1) },
                                 )
                                 MiniCircleControl(
-                                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    icon = StudioIcons.ArrowForward,
                                     enabled = idx < imageRefs.lastIndex,
                                     onClick = { onMove(idx, idx + 1) },
                                 )
@@ -948,7 +935,7 @@ private fun ReferencePreviewVisual(
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.Audiotrack,
+                imageVector = StudioIcons.Audiotrack,
                 contentDescription = null,
                 modifier = Modifier.size(26.dp),
                 tint = colors.brandInk,
@@ -979,9 +966,9 @@ private fun ReferencePreviewVisual(
         ) {
             Icon(
                 imageVector = if (item.mediaType == "video") {
-                    Icons.Outlined.Movie
+                    StudioIcons.Movie
                 } else {
-                    Icons.Outlined.CloudDone
+                    StudioIcons.CloudDone
                 },
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),
@@ -1039,7 +1026,7 @@ private fun UploadOverlayScrim(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = StudioIcons.ErrorOutline,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = Color.White,
@@ -1050,7 +1037,7 @@ private fun UploadOverlayScrim(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Refresh,
+                        imageVector = StudioIcons.Refresh,
                         contentDescription = null,
                         modifier = Modifier.size(12.dp),
                         tint = Color.White,
@@ -1134,7 +1121,7 @@ private fun AddTileCard(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
+                        imageVector = StudioIcons.Add,
                         contentDescription = label,
                         modifier = Modifier.size(18.dp),
                         tint = colors.brandInk,
@@ -1187,7 +1174,7 @@ private fun FrostedCloseButton(
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = StudioIcons.Close,
                 contentDescription = "移除",
                 modifier = Modifier.size(13.dp),
                 tint = Color.White,
@@ -1242,7 +1229,7 @@ private fun DurationStepperControl(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.Remove,
+                    imageVector = StudioIcons.Remove,
                     contentDescription = "减少时长",
                     modifier = Modifier.size(15.dp),
                     tint = if (current > 1) colors.ink else colors.faint,
@@ -1264,7 +1251,7 @@ private fun DurationStepperControl(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.Add,
+                    imageVector = StudioIcons.Add,
                     contentDescription = "增加时长",
                     modifier = Modifier.size(15.dp),
                     tint = if (current < 8) colors.ink else colors.faint,

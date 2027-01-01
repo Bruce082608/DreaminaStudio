@@ -18,12 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,6 +50,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ShotEditPayload
@@ -167,7 +162,7 @@ fun ShotEditorBottomSheet(
                 ActionInfoNote(
                     text = error,
                     tone = BadgeTone.Danger,
-                    icon = Icons.Rounded.WarningAmber,
+                    icon = StudioIcons.WarningAmber,
                 )
             }
 
@@ -263,7 +258,7 @@ fun ShotTakesBottomSheet(
                         modifier = Modifier.weight(1f),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Image,
+                                imageVector = StudioIcons.Image,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -276,7 +271,7 @@ fun ShotTakesBottomSheet(
                         modifier = Modifier.weight(1f),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.MovieCreation,
+                                imageVector = StudioIcons.MovieCreation,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -362,7 +357,7 @@ fun ShotTakesBottomSheet(
                                 modifier = Modifier.weight(0.62f),
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        imageVector = StudioIcons.AutoAwesome,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -377,7 +372,7 @@ fun ShotTakesBottomSheet(
                 ActionInfoNote(
                     text = error,
                     tone = BadgeTone.Danger,
-                    icon = Icons.Rounded.WarningAmber,
+                    icon = StudioIcons.WarningAmber,
                 )
             }
 
@@ -385,7 +380,7 @@ fun ShotTakesBottomSheet(
                 DreaminaEmptyState(
                     icon = {
                         Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
+                            imageVector = StudioIcons.MovieCreation,
                             contentDescription = null,
                             modifier = Modifier.size(26.dp),
                         )
@@ -515,7 +510,7 @@ fun ShotTakesBottomSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.Rounded.CheckCircleOutline,
+                                            imageVector = StudioIcons.CheckCircle,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
                                         )

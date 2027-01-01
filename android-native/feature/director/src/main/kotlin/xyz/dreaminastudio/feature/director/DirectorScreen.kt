@@ -43,27 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.StopCircle
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -124,6 +103,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
 import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
@@ -388,7 +368,7 @@ fun DirectorScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowDownward,
+                            imageVector = StudioIcons.ArrowDown,
                             contentDescription = "回到底部",
                             tint = colors.ink,
                             modifier = Modifier.size(22.dp),
@@ -622,7 +602,7 @@ private fun DirectorTopBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Menu,
+                    imageVector = StudioIcons.Menu,
                     contentDescription = "打开对话列表",
                     tint = colors.ink,
                     modifier = Modifier.padding(horizontal = 12.dp).size(24.dp),
@@ -639,17 +619,17 @@ private fun DirectorTopBar(
                 var expanded by remember { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { expanded = true }) {
-                        Icon(Icons.Rounded.MoreVert, "更多工具", tint = colors.ink)
+                        Icon(StudioIcons.MoreVert, "更多工具", tint = colors.ink)
                     }
                     DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                         DropdownMenuItem(
                             text = { Text("找灵感") },
-                            leadingIcon = { Icon(Icons.Outlined.Explore, null) },
+                            leadingIcon = { Icon(StudioIcons.Explore, null) },
                             onClick = { expanded = false; onOpenInspiration() },
                         )
                         DropdownMenuItem(
                             text = { Text("资产库") },
-                            leadingIcon = { Icon(Icons.Outlined.Collections, null) },
+                            leadingIcon = { Icon(StudioIcons.Collections, null) },
                             onClick = { expanded = false; onOpenAssets() },
                         )
                     }
@@ -657,17 +637,17 @@ private fun DirectorTopBar(
             } else {
                 if (onOpenInspiration != null) {
                     IconButton(onClick = onOpenInspiration) {
-                        Icon(Icons.Outlined.Explore, "找灵感", tint = colors.ink)
+                        Icon(StudioIcons.Explore, "找灵感", tint = colors.ink)
                     }
                 }
                 if (onOpenAssets != null) {
                     IconButton(onClick = onOpenAssets) {
-                        Icon(Icons.Outlined.Collections, "资产库", tint = colors.ink)
+                        Icon(StudioIcons.Collections, "资产库", tint = colors.ink)
                     }
                 }
             }
             IconButton(onClick = onNewConversation) {
-                Icon(Icons.Outlined.AddComment, "新对话", tint = colors.ink)
+                Icon(StudioIcons.AddComment, "新对话", tint = colors.ink)
             }
         }
     }
@@ -686,7 +666,7 @@ private fun DirectorTopBar(
             if (motion) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.brand)
             } else {
-                Icon(Icons.Rounded.Schedule, null, modifier = Modifier.size(16.dp), tint = colors.brand)
+                Icon(StudioIcons.Schedule, null, modifier = Modifier.size(16.dp), tint = colors.brand)
             }
             Text(
                 text = when {
@@ -699,7 +679,7 @@ private fun DirectorTopBar(
                 modifier = Modifier.weight(1f),
             )
             if (!isStoppingRetries) {
-                Icon(Icons.Rounded.StopCircle, null, modifier = Modifier.size(20.dp), tint = colors.ink)
+                Icon(StudioIcons.StopCircle, null, modifier = Modifier.size(20.dp), tint = colors.ink)
                 Text("停止", style = MaterialTheme.typography.labelLarge, color = colors.ink)
             }
         }
@@ -740,7 +720,7 @@ private fun PinnedPlanBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.MovieCreation,
+                imageVector = StudioIcons.MovieCreation,
                 contentDescription = null,
                 tint = colors.brandInk,
                 modifier = Modifier.size(16.dp),
@@ -846,7 +826,7 @@ private fun DirectorWelcomeState(
             "查积分" to { onQuickSend("我还有多少积分？最近都花在哪了？") },
             "查任务进度" to { onQuickSend("我最近的生成任务进度怎么样？") },
         )
-        val icons = listOf(Icons.Outlined.MovieCreation, Icons.Outlined.Image, Icons.Rounded.Payments, Icons.Rounded.Schedule)
+        val icons = listOf(StudioIcons.MovieCreation, StudioIcons.Image, StudioIcons.Payments, StudioIcons.Schedule)
         shortcuts.indices.chunked(columns).forEach { indices ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 indices.forEach { index ->
@@ -1087,7 +1067,7 @@ private fun UserMessageBubble(
                                     error = {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Outlined.Image,
+                                                imageVector = StudioIcons.Image,
                                                 contentDescription = null,
                                                 tint = colors.muted,
                                                 modifier = Modifier.size(20.dp),
@@ -1125,7 +1105,7 @@ private fun NoticeMessageCard(notice: ParsedProgressNotice) {
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(Icons.Rounded.NotificationsNone, null, tint = colors.muted, modifier = Modifier.size(20.dp))
+            Icon(StudioIcons.Notifications, null, tint = colors.muted, modifier = Modifier.size(20.dp))
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1172,7 +1152,7 @@ private fun ReasoningAccordion(
             ) {
                 if (isStreaming) {
                     Icon(
-                        imageVector = Icons.Rounded.Psychology,
+                        imageVector = StudioIcons.Psychology,
                         contentDescription = null,
                         tint = colors.brand,
                         modifier = Modifier.size(20.dp),
@@ -1187,7 +1167,7 @@ private fun ReasoningAccordion(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Rounded.Psychology,
+                        imageVector = StudioIcons.Psychology,
                         contentDescription = null,
                         tint = colors.muted,
                         modifier = Modifier.size(20.dp),
@@ -1204,7 +1184,7 @@ private fun ReasoningAccordion(
 
                 if (text.isNotBlank()) {
                     Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
                         contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
                         tint = colors.muted,
                         modifier = Modifier.size(17.dp),
@@ -1240,7 +1220,7 @@ private fun ClarificationPromptBubble(question: String) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+            imageVector = StudioIcons.HelpOutline,
             contentDescription = null,
             tint = colors.warmInk,
             modifier = Modifier.size(16.dp),
@@ -1330,7 +1310,7 @@ private fun ToolStepPill(
 
                     failed -> {
                         Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
+                            imageVector = StudioIcons.WarningAmber,
                             contentDescription = null,
                             tint = colors.dangerInk,
                             modifier = Modifier.size(15.dp),
@@ -1347,7 +1327,7 @@ private fun ToolStepPill(
 
                     else -> {
                         Icon(
-                            imageVector = Icons.Rounded.CheckCircleOutline,
+                            imageVector = StudioIcons.CheckCircle,
                             contentDescription = null,
                             tint = colors.success,
                             modifier = Modifier.size(15.dp),
@@ -1370,7 +1350,7 @@ private fun ToolStepPill(
 
                 if (hasExpandableDetails) {
                     Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
                         contentDescription = if (expanded) "收起详情" else "查看详情",
                         tint = colors.muted,
                         modifier = Modifier.size(16.dp),
@@ -1441,7 +1421,7 @@ private fun ToolStepPill(
                                         }
                                     }
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        imageVector = StudioIcons.OpenInNew,
                                         contentDescription = "打开任务",
                                         tint = colors.brandInk,
                                         modifier = Modifier.size(15.dp),
@@ -1533,7 +1513,7 @@ private fun DirectorErrorCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.WarningAmber,
+                imageVector = StudioIcons.WarningAmber,
                 contentDescription = null,
                 tint = colors.dangerInk,
                 modifier = Modifier.size(16.dp),
@@ -1548,7 +1528,7 @@ private fun DirectorErrorCard(
                 onClick = onDismiss,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = StudioIcons.Close,
                     contentDescription = "关闭错误提示",
                     tint = colors.dangerInk,
                     modifier = Modifier.size(20.dp),

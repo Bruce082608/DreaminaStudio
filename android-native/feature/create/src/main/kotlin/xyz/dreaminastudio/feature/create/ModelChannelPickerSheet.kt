@@ -18,8 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +39,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaProviderIcon
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
@@ -270,7 +269,7 @@ fun ModelChannelPickerSheet(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Check,
+                                            imageVector = StudioIcons.Check,
                                             contentDescription = "已选中",
                                             modifier = Modifier.size(15.dp),
                                             tint = colors.onBrand,

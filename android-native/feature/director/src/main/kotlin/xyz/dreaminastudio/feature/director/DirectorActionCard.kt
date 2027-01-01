@@ -29,29 +29,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.HourglassBottom
-import androidx.compose.material.icons.rounded.PauseCircleOutline
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -98,6 +75,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
@@ -332,7 +310,7 @@ fun ProductionPlanCard(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (referencePhase) Icons.Outlined.Image else Icons.Outlined.MovieCreation,
+                        imageVector = if (referencePhase) StudioIcons.Image else StudioIcons.MovieCreation,
                         contentDescription = null,
                         tint = if (referencePhase) colors.warmInk else colors.brandInk,
                         modifier = Modifier.size(18.dp),
@@ -593,7 +571,7 @@ fun ProductionPlanCard(
             ActionInfoNote(
                 text = "已暂停：${view.pauseReason}",
                 tone = BadgeTone.Warm,
-                icon = Icons.Rounded.PauseCircleOutline,
+                icon = StudioIcons.PauseCircle,
             )
         }
         if (view.status == "running" && !view.awaitingDelivery && !view.awaitingRetryFollowup && submittedCount < shots.size) {
@@ -624,7 +602,7 @@ fun ProductionPlanCard(
                     "全部镜头已处理完毕，可在「任务」页查看结果。"
                 },
                 tone = BadgeTone.Success,
-                icon = Icons.Rounded.CheckCircleOutline,
+                icon = StudioIcons.CheckCircle,
             )
         }
 
@@ -640,7 +618,7 @@ fun ProductionPlanCard(
             ActionInfoNote(
                 text = error,
                 tone = BadgeTone.Danger,
-                icon = Icons.Rounded.WarningAmber,
+                icon = StudioIcons.WarningAmber,
             )
         }
 
@@ -707,7 +685,7 @@ fun ProductionPlanCard(
                         modifier = Modifier.weight(0.64f),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = StudioIcons.AutoAwesome,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -719,7 +697,7 @@ fun ProductionPlanCard(
                     ActionInfoNote(
                         text = "积分不足，请先充值或让 AI 导演精简方案。",
                         tone = BadgeTone.Warm,
-                        icon = Icons.Rounded.WarningAmber,
+                        icon = StudioIcons.WarningAmber,
                     )
                 }
             }
@@ -1136,7 +1114,7 @@ private fun PlanShotCard(
                                         ),
                                     ) {
                                         Icon(
-                                            imageVector = if (copiedPrompt) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            imageVector = if (copiedPrompt) StudioIcons.Check else StudioIcons.ContentCopy,
                                             contentDescription = null,
                                             modifier = Modifier.size(12.dp),
                                         )
@@ -1277,7 +1255,7 @@ private fun PlanShotCard(
                 if (editable) {
                     ShotActionChip(
                         label = "编辑",
-                        icon = Icons.Outlined.Edit,
+                        icon = StudioIcons.Edit,
                         enabled = !busy && canEdit,
                         onClick = { onEditShot(shot) },
                     )
@@ -1290,7 +1268,7 @@ private fun PlanShotCard(
                     }
                     ShotActionChip(
                         label = takesLabel,
-                        icon = Icons.Rounded.Tune,
+                        icon = StudioIcons.Tune,
                         enabled = !busy,
                         onClick = { onOpenTakes(shot) },
                     )
@@ -1298,7 +1276,7 @@ private fun PlanShotCard(
                 if (shot.run != null) {
                     ShotActionChip(
                         label = "打开结果",
-                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        icon = StudioIcons.OpenInNew,
                         enabled = true,
                         highlighted = shot.run?.status == "completed",
                         onClick = { onOpenRun(shot.preferredRunId ?: shot.run!!.id) },
@@ -1307,7 +1285,7 @@ private fun PlanShotCard(
                 if (editable) {
                     ShotActionChip(
                         label = "在创作台打开",
-                        icon = Icons.Rounded.PlayCircleOutline,
+                        icon = StudioIcons.PlayCircle,
                         enabled = canOpenDraft,
                         onClick = { onOpenShotInCreate(shot) },
                     )
@@ -1398,7 +1376,7 @@ private fun ShotReferenceTile(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.HourglassBottom,
+                    imageVector = StudioIcons.HourglassBottom,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                     tint = colors.warmInk,
@@ -1459,7 +1437,7 @@ private fun ShotReferenceTile(
                         },
                         error = {
                             Icon(
-                                imageVector = Icons.Outlined.Image,
+                                imageVector = StudioIcons.Image,
                                 contentDescription = null,
                                 tint = colors.muted,
                                 modifier = Modifier.size(18.dp),
@@ -1469,9 +1447,9 @@ private fun ShotReferenceTile(
                 } else {
                     Icon(
                         imageVector = when (reference.mediaType) {
-                            "video" -> Icons.Rounded.Videocam
-                            "audio" -> Icons.Rounded.GraphicEq
-                            else -> Icons.Outlined.Image
+                            "video" -> StudioIcons.Videocam
+                            "audio" -> StudioIcons.Audiotrack
+                            else -> StudioIcons.Image
                         },
                         contentDescription = null,
                         tint = colors.muted,
@@ -1578,7 +1556,7 @@ private fun FollowUpNoteSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SmartToy,
+                    imageVector = StudioIcons.Bot,
                     contentDescription = null,
                     tint = if (view.autoFollow) colors.brandInk else colors.muted,
                     modifier = Modifier.size(16.dp),
@@ -1668,7 +1646,7 @@ fun RunChangeActionCard(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (deleting) Icons.Outlined.DeleteOutline else Icons.Rounded.Block,
+                        imageVector = if (deleting) StudioIcons.DeleteOutline else StudioIcons.Block,
                         contentDescription = null,
                         tint = if (deleting) colors.dangerInk else colors.warmInk,
                         modifier = Modifier.size(18.dp),
@@ -1742,7 +1720,7 @@ fun RunChangeActionCard(
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        imageVector = StudioIcons.OpenInNew,
                                         contentDescription = "打开任务 ${run.runId}",
                                         modifier = Modifier.size(14.dp),
                                     )
@@ -1759,7 +1737,7 @@ fun RunChangeActionCard(
             ActionInfoNote(
                 text = "删除后记录和生成结果都无法恢复。",
                 tone = BadgeTone.Warm,
-                icon = Icons.Rounded.WarningAmber,
+                icon = StudioIcons.WarningAmber,
             )
         }
 
@@ -1768,7 +1746,7 @@ fun RunChangeActionCard(
             ActionInfoNote(
                 text = error,
                 tone = BadgeTone.Danger,
-                icon = Icons.Rounded.WarningAmber,
+                icon = StudioIcons.WarningAmber,
             )
         }
 
@@ -1792,7 +1770,7 @@ fun RunChangeActionCard(
                     modifier = Modifier.weight(0.6f),
                     leadingIcon = {
                         Icon(
-                            imageVector = if (deleting) Icons.Outlined.DeleteOutline else Icons.Rounded.Block,
+                            imageVector = if (deleting) StudioIcons.DeleteOutline else StudioIcons.Block,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1825,7 +1803,7 @@ private fun CollapsibleSectionHeader(
             color = colors.brandInk,
         )
         Icon(
-            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
             contentDescription = if (expanded) "收起" else "展开",
             tint = colors.brandInk,
             modifier = Modifier.size(18.dp),
@@ -1966,7 +1944,7 @@ internal fun FullscreenImagePreviewDialog(
                     .padding(16.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = StudioIcons.Close,
                     contentDescription = "关闭预览",
                     modifier = Modifier.size(20.dp),
                 )

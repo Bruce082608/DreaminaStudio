@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioPage
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,13 +29,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,10 +84,10 @@ private enum class MainTab(
     val label: String,
     val icon: ImageVector,
 ) {
-    CREATE("创作", Icons.Outlined.AutoAwesome),
-    TASKS("任务", Icons.Outlined.TaskAlt),
-    DIRECTOR("AI 导演", Icons.Outlined.MovieCreation),
-    PROFILE("我的", Icons.Outlined.Person),
+    CREATE("创作", StudioIcons.AutoAwesome),
+    TASKS("任务", StudioIcons.CheckCircle),
+    DIRECTOR("AI 导演", StudioIcons.MovieCreation),
+    PROFILE("我的", StudioIcons.Person),
 }
 
 private enum class ActiveModal {
@@ -472,7 +466,7 @@ private fun SiteAnnouncementBanner(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Campaign,
+                imageVector = StudioIcons.Campaign,
                 contentDescription = null,
                 tint = customHexColor ?: accentColor,
                 modifier = Modifier.size(18.dp),
@@ -524,7 +518,7 @@ private fun SiteAnnouncementBanner(
                 modifier = Modifier.size(32.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = StudioIcons.Close,
                     contentDescription = "关闭公告",
                     tint = colors.muted,
                     modifier = Modifier.size(16.dp),

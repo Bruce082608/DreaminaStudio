@@ -46,21 +46,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -107,6 +92,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.model.InspirationCandidate
 import xyz.dreaminastudio.core.model.InspirationIdea
@@ -200,7 +186,7 @@ fun InspirationScreen(
                     onDismiss = viewModel::dismissBanner,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = StudioIcons.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -245,7 +231,7 @@ private fun InspirationTopHeader(onBack: (() -> Unit)?) {
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = colors.ink)
+                Icon(StudioIcons.ArrowBack, "返回", tint = colors.ink)
             }
         }
         Text("找灵感", style = MaterialTheme.typography.headlineMedium, color = colors.ink)
@@ -362,7 +348,7 @@ private fun SearchSectionContent(
                         trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
                             {
                                 IconButton(onClick = { onQueryChange("") }) {
-                                    Icon(Icons.Rounded.Close, "清空搜索", tint = colors.muted)
+                                    Icon(StudioIcons.Close, "清空搜索", tint = colors.muted)
                                 }
                             }
                         } else null,
@@ -378,7 +364,7 @@ private fun SearchSectionContent(
                             if (uiState.isSearching) {
                                 CircularProgressIndicator(Modifier.size(22.dp), color = colors.onInk, strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.Rounded.Search, "搜索", tint = if (searchEnabled) colors.onInk else colors.faint)
+                                Icon(StudioIcons.Search, "搜索", tint = if (searchEnabled) colors.onInk else colors.faint)
                             }
                         }
                     }
@@ -446,7 +432,7 @@ private fun SearchSectionContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
+                            imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
                             tint = colors.danger,
                             modifier = Modifier.size(18.dp),
@@ -476,12 +462,12 @@ private fun SearchSectionContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Outlined.VideoFile, null, tint = colors.brandInk)
+                    Icon(StudioIcons.VideoFile, null, tint = colors.brandInk)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("拆解已有素材", style = MaterialTheme.typography.titleMedium, color = colors.ink)
                         Text("视频链接、本地视频或字幕稿", style = MaterialTheme.typography.bodySmall, color = colors.muted)
                     }
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = colors.muted)
+                    Icon(StudioIcons.ArrowForward, null, tint = colors.muted)
                 }
             }
         } else if (uiState.candidates.isEmpty()) {
@@ -489,7 +475,7 @@ private fun SearchSectionContent(
                 DreaminaEmptyState(
                     icon = {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = StudioIcons.Search,
                             contentDescription = null,
                             modifier = Modifier.size(26.dp),
                         )
@@ -557,12 +543,12 @@ private fun CandidateCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             TextButton(onClick = onOpenVideo) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = colors.muted, modifier = Modifier.size(18.dp))
+                Icon(StudioIcons.OpenInNew, null, tint = colors.muted, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("原视频", color = colors.ink)
             }
             TextButton(onClick = onAnalyze) {
-                Icon(Icons.Rounded.AutoAwesome, null, tint = colors.brandInk, modifier = Modifier.size(18.dp))
+                Icon(StudioIcons.AutoAwesome, null, tint = colors.brandInk, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("一键拆解", color = colors.brandInk)
             }
@@ -648,7 +634,7 @@ private fun AnalyzeSectionContent(
                     trailingIcon = if (uiState.sourceUrlInput.isNotEmpty()) {
                         {
                             IconButton(onClick = { onUpdateFields("", null, null, null, null, null) }) {
-                                Icon(Icons.Rounded.Close, "清空链接", tint = colors.muted)
+                                Icon(StudioIcons.Close, "清空链接", tint = colors.muted)
                             }
                         }
                     } else {
@@ -673,7 +659,7 @@ private fun AnalyzeSectionContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
+                                imageVector = StudioIcons.CheckCircle,
                                 contentDescription = null,
                                 tint = colors.success,
                                 modifier = Modifier.size(18.dp),
@@ -693,7 +679,7 @@ private fun AnalyzeSectionContent(
                                 )
                             }
                             IconButton(onClick = { onOpenUrl(previewUrl) }) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, "打开链接", tint = colors.success)
+                                Icon(StudioIcons.OpenInNew, "打开链接", tint = colors.success)
                             }
                         }
                     }
@@ -730,7 +716,7 @@ private fun AnalyzeSectionContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(Icons.Outlined.VideoFile, null, tint = if (videoEnabled) colors.ink else colors.faint)
+                            Icon(StudioIcons.VideoFile, null, tint = if (videoEnabled) colors.ink else colors.faint)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -897,7 +883,7 @@ private fun AnalyzeSectionContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
+                                imageVector = StudioIcons.ErrorOutline,
                                 contentDescription = null,
                                 tint = colors.danger,
                                 modifier = Modifier.size(16.dp),
@@ -923,7 +909,7 @@ private fun AnalyzeSectionContent(
                     modifier = Modifier.fillMaxWidth(),
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = StudioIcons.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -957,7 +943,7 @@ private fun UploadedVideoCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.VideoFile,
+                    imageVector = StudioIcons.VideoFile,
                     contentDescription = null,
                     tint = if (hasError) colors.danger else colors.brandInk,
                     modifier = Modifier.size(20.dp),
@@ -991,7 +977,7 @@ private fun UploadedVideoCard(
                     },
                 )
                 IconButton(onClick = onRemove) {
-                    Icon(Icons.Rounded.Close, "移除参考视频", tint = colors.muted)
+                    Icon(StudioIcons.Close, "移除参考视频", tint = colors.muted)
                 }
             }
 
@@ -1079,7 +1065,7 @@ private fun ReportsListView(
                     if (isLoading) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brand)
                     } else {
-                        Icon(Icons.Outlined.Refresh, "刷新报告", tint = colors.ink)
+                        Icon(StudioIcons.Refresh, "刷新报告", tint = colors.ink)
                     }
                 }
             }
@@ -1114,7 +1100,7 @@ private fun ReportsListView(
                 DreaminaEmptyState(
                     icon = {
                         Icon(
-                            imageVector = Icons.Outlined.Description,
+                            imageVector = StudioIcons.Description,
                             contentDescription = null,
                             modifier = Modifier.size(26.dp),
                         )
@@ -1240,18 +1226,18 @@ private fun ReportDetailView(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 TextButton(onClick = onBackToList, modifier = Modifier.weight(1f, fill = false)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = colors.ink)
+                    Icon(StudioIcons.ArrowBack, null, tint = colors.ink)
                     Spacer(Modifier.width(6.dp))
                     Text("报告列表", color = colors.ink)
                 }
                 Row {
                     if (record.sourceUrl.isNotBlank()) {
                         IconButton(onClick = { onOpenExternalUrl(record.sourceUrl) }) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, "打开原视频", tint = colors.ink)
+                            Icon(StudioIcons.OpenInNew, "打开原视频", tint = colors.ink)
                         }
                     }
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Outlined.Refresh, "刷新报告", tint = colors.ink)
+                        Icon(StudioIcons.Refresh, "刷新报告", tint = colors.ink)
                     }
                 }
             }
@@ -1321,7 +1307,7 @@ private fun ReportDetailView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
+                            imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
                             tint = colors.danger,
                             modifier = Modifier.size(20.dp),
@@ -1411,7 +1397,7 @@ private fun ReportDetailView(
                         DreaminaEmptyState(
                             icon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Lightbulb,
+                                    imageVector = StudioIcons.Lightbulb,
                                     contentDescription = null,
                                     modifier = Modifier.size(26.dp),
                                 )
@@ -1477,7 +1463,7 @@ private fun SummaryCard(content: InspirationReportContent) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Info,
+                                imageVector = StudioIcons.Info,
                                 contentDescription = null,
                                 tint = colors.warmInk,
                                 modifier = Modifier
@@ -1722,7 +1708,7 @@ private fun IdeaCard(
             modifier = Modifier.fillMaxWidth(),
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.EditNote,
+                    imageVector = StudioIcons.Edit,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )

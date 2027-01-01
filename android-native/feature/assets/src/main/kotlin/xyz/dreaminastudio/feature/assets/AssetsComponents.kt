@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -23,6 +21,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.ServerConfig
 
@@ -85,7 +84,7 @@ private fun AssetImageFallback(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.BrokenImage,
+                imageVector = StudioIcons.BrokenImage,
                 contentDescription = null,
                 tint = colors.faint,
                 modifier = Modifier.size(24.dp),

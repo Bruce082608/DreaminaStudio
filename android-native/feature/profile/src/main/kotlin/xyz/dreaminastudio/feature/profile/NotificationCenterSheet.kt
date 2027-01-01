@@ -10,13 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.NotificationRecord
 import java.util.Locale
 
@@ -70,7 +64,7 @@ fun NotificationCenterSheet(
 
         if (notifications.isEmpty()) {
             DreaminaEmptyState(
-                icon = { Icon(Icons.Outlined.NotificationsNone, null, Modifier.size(26.dp)) },
+                icon = { Icon(StudioIcons.Notifications, null, Modifier.size(26.dp)) },
                 title = "暂无通知",
                 subtitle = "任务提醒、积分变动和系统公告会显示在这里。",
             )
@@ -105,10 +99,10 @@ private fun NotificationRow(
     val isUnread = record.readAt == null
 
     val (icon, tint) = when (record.severity.trim().lowercase(Locale.US)) {
-        "error", "danger", "failed" -> Icons.Outlined.ErrorOutline to colors.dangerInk
-        "warning", "warn" -> Icons.Outlined.WarningAmber to colors.warmInk
-        "success", "completed" -> Icons.Outlined.CheckCircle to colors.success
-        else -> Icons.Outlined.Notifications to colors.muted
+        "error", "danger", "failed" -> StudioIcons.ErrorOutline to colors.dangerInk
+        "warning", "warn" -> StudioIcons.WarningAmber to colors.warmInk
+        "success", "completed" -> StudioIcons.CheckCircle to colors.success
+        else -> StudioIcons.Notifications to colors.muted
     }
     val hasAction = !record.actionPath.isNullOrBlank()
     Row(
@@ -145,7 +139,7 @@ private fun NotificationRow(
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.brandInk,
                     )
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(14.dp), tint = colors.brandInk)
+                    Icon(StudioIcons.ArrowForward, null, Modifier.size(14.dp), tint = colors.brandInk)
                 }
             }
         }

@@ -10,13 +10,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +21,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -68,8 +64,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
- * Editorial segmented tab control with a spring-animated sliding pill indicator
- * and subtle haptic feedback on tab switches.
+ * Two to four choices on one light track; the chosen one sits on a white capsule.
  */
 @Composable
 fun <T> DreaminaSegmentedControl(
@@ -85,71 +80,59 @@ fun <T> DreaminaSegmentedControl(
     val colors = DreaminaTheme.colors
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val motion = DreaminaTheme.appearance.enableMotionEffects
     var trackSize by remember { mutableStateOf(IntSize.Zero) }
+    val onSheet = LocalStudioFill.current != Color.Unspecified
+    val track = if (onSheet) colors.drawerCard else colors.surfaceSubtle
+    val pill = when {
+        onSheet -> colors.card
+        colors.isDark -> colors.lineHover
+        else -> colors.surfaceOpaque
+    }
 
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
     val segmentWidthPx = trackSize.width.toFloat() / options.size.coerceAtLeast(1)
     val indicatorOffsetPx by animateFloatAsState(
         targetValue = segmentWidthPx * selectedIndex,
-        animationSpec = if (DreaminaTheme.appearance.enableMotionEffects) spring(0.78f, 480f) else tween(0),
+        animationSpec = if (motion) spring(0.86f, 520f) else tween(0),
         label = "segmentedIndicatorOffset",
     )
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(15.dp))
-            .background(colors.surfaceSubtle.copy(alpha = 0.95f))
-            .padding(3.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onSizeChanged { trackSize = it },
-        ) {
-            if (trackSize.width > 0 && trackSize.height > 0) {
+    Box(modifier = modifier.background(track, CircleShape).padding(3.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().onSizeChanged { trackSize = it }) {
+            if (trackSize.width > 0) {
                 Box(
                     modifier = Modifier
                         .graphicsLayer { translationX = indicatorOffsetPx }
                         .width(with(density) { segmentWidthPx.toDp() })
                         .height(with(density) { trackSize.height.toDp() })
-                        .shadow(2.dp, RoundedCornerShape(12.dp))
-                        .background(
-                            if (colors.isDark) colors.brandSoft else colors.surfaceElevated.copy(alpha = 1f),
-                            RoundedCornerShape(12.dp),
-                        ),
+                        .background(pill, CircleShape),
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 options.forEach { option ->
                     val isSelected = option == selected
                     val contentColor by animateColorAsState(
-                        targetValue = if (isSelected) colors.brandInk else colors.muted,
-                        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
+                        targetValue = if (isSelected) colors.ink else colors.muted,
+                        animationSpec = tween(if (motion) 160 else 0),
                         label = "segmentContentColor",
                     )
-                    val interactionSource = remember { MutableInteractionSource() }
-
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(38.dp)
+                            .clip(CircleShape)
                             .selectable(
                                 selected = isSelected,
-                                interactionSource = interactionSource,
+                                interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 role = Role.Tab,
                                 onClick = {
-                                    if (!isSelected) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
+                                    if (!isSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelect(option)
                                 },
                             )
-                            .padding(horizontal = 5.dp, vertical = 11.dp),
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -160,8 +143,8 @@ fun <T> DreaminaSegmentedControl(
                             }
                             Text(
                                 text = label(option),
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                 ),
                                 color = contentColor,
                                 maxLines = 1,
@@ -176,7 +159,7 @@ fun <T> DreaminaSegmentedControl(
 }
 
 /**
- * Crisp editorial pill chip with smooth animated background, border, and content colors.
+ * A capsule choice: black when chosen, quiet otherwise.
  */
 @Composable
 fun DreaminaSelectablePill(
@@ -188,60 +171,40 @@ fun DreaminaSelectablePill(
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-
+    val fill = studioFill()
+    val duration = if (DreaminaTheme.appearance.enableMotionEffects) 160 else 0
     val containerColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> colors.surfaceSubtle.copy(alpha = 0.65f)
-            selected -> colors.ink
-            else -> colors.surface
-        },
-        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
+        targetValue = if (selected && enabled) colors.ink else fill,
+        animationSpec = tween(duration),
         label = "pillContainerColor",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            !enabled -> colors.lineSoft
-            selected -> colors.ink
-            else -> colors.line
-        },
-        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
-        label = "pillBorderColor",
     )
     val contentColor by animateColorAsState(
         targetValue = when {
-            !enabled -> colors.faint
+            !enabled -> colors.faint.copy(alpha = 0.6f)
             selected -> colors.onInk
-            else -> colors.muted
+            else -> colors.ink
         },
-        animationSpec = tween(if (DreaminaTheme.appearance.enableMotionEffects) 180 else 0),
+        animationSpec = tween(duration),
         label = "pillContentColor",
     )
-
     Surface(
         selected = selected,
         onClick = onClick,
-        modifier = modifier.tactilePress(enabled = enabled, interactionSource = interactionSource),
+        modifier = modifier,
         enabled = enabled,
         shape = CircleShape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
-        interactionSource = interactionSource,
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             ) {
-                if (leadingContent != null) {
-                    leadingContent()
-                }
+                leadingContent?.invoke()
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
                     color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -289,7 +252,7 @@ fun DreaminaRatioIcon(
         val topLeft = Offset(left, top)
 
         drawRoundRect(
-            color = color.copy(alpha = 0.10f),
+            color = color.copy(alpha = 0f),
             topLeft = topLeft,
             size = rectSize,
             cornerRadius = corner,
@@ -314,8 +277,7 @@ private fun parseAspectRatio(ratio: String): Float {
 }
 
 /**
- * Sleek animated progress bar with `brand` -> `brandInk` gradient fill and a subtle
- * flowing highlight sweep while [active].
+ * Thin progress bar; a light band moves along the filled part while [active].
  */
 @Composable
 fun DreaminaLiveProgressBar(
@@ -323,7 +285,7 @@ fun DreaminaLiveProgressBar(
     modifier: Modifier = Modifier,
     active: Boolean = progress in 0.001f..0.999f,
     trackColor: Color = DreaminaTheme.colors.surfaceSubtle,
-    height: Dp = 6.dp,
+    height: Dp = 4.dp,
 ) {
     val colors = DreaminaTheme.colors
     val clamped = progress.coerceIn(0f, 1f)
@@ -353,8 +315,7 @@ fun DreaminaLiveProgressBar(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(CircleShape)
-            .border(0.5.dp, colors.line, CircleShape),
+            .clip(CircleShape),
     ) {
         val radius = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(
@@ -365,7 +326,7 @@ fun DreaminaLiveProgressBar(
         val fillWidth = size.width * animatedProgress
         if (fillWidth > 0.5f) {
             val fillBrush = Brush.horizontalGradient(
-                colors = listOf(colors.brand, colors.brandInk),
+                colors = listOf(colors.brand, colors.brand),
                 startX = 0f,
                 endX = fillWidth.coerceAtLeast(1f),
             )
@@ -385,7 +346,7 @@ fun DreaminaLiveProgressBar(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = 0.36f),
+                                Color.White.copy(alpha = 0.28f),
                                 Color.Transparent,
                             ),
                             startX = sweepStart,
@@ -444,43 +405,33 @@ fun DreaminaShimmerBox(
 }
 
 /**
- * Frosted dark circular icon button for cinema fullscreen players and media overlays.
+ * Dark round button for controls that sit on a picture or video.
  */
 @Composable
 fun DreaminaGlassIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    size: Dp = 42.dp,
+    size: Dp = 44.dp,
     contentColor: Color = Color.White,
     content: @Composable () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
     val resolvedContentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.45f)
-
     Surface(
         onClick = onClick,
-        modifier = modifier
-            .size(size)
-            .tactilePress(enabled = enabled, interactionSource = interactionSource),
+        modifier = modifier.size(size),
         enabled = enabled,
         shape = CircleShape,
         color = colors.surfaceGlass,
         contentColor = resolvedContentColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        interactionSource = interactionSource,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
-                content()
-            }
-        }
+        Box(contentAlignment = Alignment.Center) { content() }
     }
 }
 
 /**
- * Clean editorial empty state with circular icon badge, title, subtitle, and optional CTA.
+ * A quiet empty state: thin icon, one line, a note and an optional action.
  */
 @Composable
 fun DreaminaEmptyState(
@@ -493,51 +444,24 @@ fun DreaminaEmptyState(
 ) {
     val colors = DreaminaTheme.colors
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 36.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            modifier = Modifier.size(56.dp),
-            shape = CircleShape,
-            color = colors.surfaceSubtle,
-            border = BorderStroke(1.dp, colors.line),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                CompositionLocalProvider(LocalContentColor provides colors.muted) {
-                    icon()
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.ink,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-            textAlign = TextAlign.Center,
-        )
+        CompositionLocalProvider(LocalContentColor provides colors.muted) { icon() }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(text = title, style = MaterialTheme.typography.titleMedium, color = colors.ink, textAlign = TextAlign.Center)
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(text = subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.muted, textAlign = TextAlign.Center)
         if (!actionLabel.isNullOrBlank() && onAction != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            DreaminaSecondaryButton(
-                text = actionLabel,
-                onClick = onAction,
-                borderColor = colors.lineHover,
-            )
+            Spacer(modifier = Modifier.height(18.dp))
+            DreaminaSecondaryButton(text = actionLabel, onClick = onAction)
         }
     }
 }
 
 /**
- * Elevated floating editorial pill banner for instant feedback and quick navigation actions
+ * Short black capsule message with an optional action
  * (for example `"已提交生成 · 查看进度 →"`).
  */
 @Composable
@@ -550,76 +474,45 @@ fun DreaminaFloatingBanner(
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val containerColor = if (colors.isDark) colors.surfaceElevated else colors.ink
-    val contentColor = if (colors.isDark) colors.ink else colors.onInk
-    val borderColor = if (colors.isDark) colors.lineHover else Color.White.copy(alpha = 0.12f)
-    val accentColor = if (colors.isDark) colors.brand else Color(0xFFB5B9FF)
-
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(24.dp),
+        color = colors.ink,
+        contentColor = colors.onInk,
+        shadowElevation = 4.dp,
     ) {
         Row(
-            modifier = Modifier.padding(
-                start = 16.dp,
-                end = if (onDismiss != null) 8.dp else 12.dp,
-                top = 10.dp,
-                bottom = 10.dp,
-            ),
+            modifier = Modifier.heightIn(min = 44.dp).padding(start = 16.dp, end = if (onDismiss != null) 8.dp else 14.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (leadingIcon != null) {
-                CompositionLocalProvider(LocalContentColor provides accentColor) {
-                    leadingIcon()
-                }
-            }
+            leadingIcon?.invoke()
             Text(
                 text = message,
                 modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = contentColor,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
+                color = colors.onInk,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!actionLabel.isNullOrBlank() && onAction != null) {
-                val actionInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .tactilePress(interactionSource = actionInteraction)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = actionInteraction,
-                            indication = null,
-                            onClick = onAction,
-                        )
+                        .clickable(onClick = onAction)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = accentColor,
-                        maxLines = 1,
-                    )
+                    Text(text = actionLabel, style = MaterialTheme.typography.titleSmall, color = colors.onInk, maxLines = 1)
                 }
             }
             if (onDismiss != null) {
                 Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
+                    modifier = Modifier.size(28.dp).clip(CircleShape).clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭",
-                        modifier = Modifier.size(16.dp),
-                        tint = contentColor.copy(alpha = 0.65f),
+                        imageVector = StudioIcons.Close, contentDescription = "关闭",
+                        modifier = Modifier.size(16.dp), tint = colors.onInk.copy(alpha = 0.65f),
                     )
                 }
             }

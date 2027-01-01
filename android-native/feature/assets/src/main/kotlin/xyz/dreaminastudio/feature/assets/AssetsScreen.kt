@@ -44,22 +44,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Landscape
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -107,6 +91,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.LibraryAsset
@@ -199,9 +184,9 @@ fun AssetsScreen(
                                 icon = {
                                     Icon(
                                         imageVector = when {
-                                            failed -> Icons.Outlined.ErrorOutline
-                                            isCharacter -> Icons.Outlined.PersonOutline
-                                            else -> Icons.Outlined.Landscape
+                                            failed -> StudioIcons.ErrorOutline
+                                            isCharacter -> StudioIcons.Person
+                                            else -> StudioIcons.Landscape
                                         },
                                         contentDescription = null,
                                         modifier = Modifier.size(28.dp),
@@ -293,7 +278,7 @@ fun AssetsScreen(
                     message = activeError,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.ErrorOutline,
+                            imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                             tint = colors.danger,
@@ -306,7 +291,7 @@ fun AssetsScreen(
                     message = activeBanner,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
+                            imageVector = StudioIcons.CheckCircle,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -386,7 +371,7 @@ private fun AssetsTopBar(
         ) {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = colors.ink)
+                    Icon(StudioIcons.ArrowBack, contentDescription = "返回", tint = colors.ink)
                 }
             }
             Text(
@@ -415,7 +400,7 @@ private fun AssetsTopBar(
                     if (isUploading) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onInk)
                     } else {
-                        Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(StudioIcons.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Text(if (isUploading) "上传中" else "上传", style = MaterialTheme.typography.labelLarge)
                 }
@@ -557,7 +542,7 @@ private fun AssetLibraryCard(
                 }
                 Box {
                     IconButton(onClick = { menuExpanded = true }, enabled = !isBusy) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作", tint = colors.muted)
+                        Icon(StudioIcons.MoreVert, contentDescription = "更多操作", tint = colors.muted)
                     }
 
                     DropdownMenu(
@@ -568,7 +553,7 @@ private fun AssetLibraryCard(
                         DropdownMenuItem(
                             text = { Text("重命名", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {
-                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(StudioIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -583,7 +568,7 @@ private fun AssetLibraryCard(
                                 )
                             },
                             leadingIcon = {
-                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(StudioIcons.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -593,7 +578,7 @@ private fun AssetLibraryCard(
                         DropdownMenuItem(
                             text = { Text("上移", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {
-                                Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(StudioIcons.ArrowUp, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             enabled = canMoveUp,
                             onClick = {
@@ -604,7 +589,7 @@ private fun AssetLibraryCard(
                         DropdownMenuItem(
                             text = { Text("下移", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {
-                                Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(StudioIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             enabled = canMoveDown,
                             onClick = {
@@ -623,7 +608,7 @@ private fun AssetLibraryCard(
                             },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Outlined.DeleteOutline,
+                                    StudioIcons.DeleteOutline,
                                     contentDescription = null,
                                     tint = colors.danger,
                                     modifier = Modifier.size(18.dp),
@@ -643,7 +628,7 @@ private fun AssetLibraryCard(
             ) {
                 AssetHandoffButton(
                     label = "创作",
-                    icon = Icons.Outlined.AutoAwesome,
+                    icon = StudioIcons.AutoAwesome,
                     containerColor = colors.brandSoft,
                     contentColor = colors.brandInk,
                     enabled = !isBusy,
@@ -652,7 +637,7 @@ private fun AssetLibraryCard(
                 )
                 AssetHandoffButton(
                     label = "导演",
-                    icon = Icons.Outlined.MovieCreation,
+                    icon = StudioIcons.MovieCreation,
                     containerColor = Color.Transparent,
                     contentColor = colors.ink,
                     enabled = !isBusy,
@@ -810,7 +795,7 @@ private fun AssetFullscreenPreviewDialog(
 
                     DreaminaGlassIconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = StudioIcons.Close,
                             contentDescription = "关闭预览",
                         )
                     }
@@ -850,7 +835,7 @@ private fun AssetFullscreenPreviewDialog(
                         borderColor = Color.White.copy(alpha = 0.22f),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.MovieCreation,
+                                imageVector = StudioIcons.MovieCreation,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -862,7 +847,7 @@ private fun AssetFullscreenPreviewDialog(
                         modifier = Modifier.weight(1f),
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
+                                imageVector = StudioIcons.AutoAwesome,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )

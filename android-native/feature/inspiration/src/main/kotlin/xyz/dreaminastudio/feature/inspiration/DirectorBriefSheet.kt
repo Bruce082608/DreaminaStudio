@@ -22,13 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BrokenImage
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +54,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.InspirationBriefDraft
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
@@ -208,7 +202,7 @@ fun DirectorBriefSheet(
                         borderColor = colors.lineHover,
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Collections,
+                                imageVector = StudioIcons.Collections,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -239,7 +233,7 @@ fun DirectorBriefSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Collections,
+                                imageVector = StudioIcons.Collections,
                                 contentDescription = null,
                                 tint = colors.muted,
                                 modifier = Modifier.size(18.dp),
@@ -297,9 +291,9 @@ fun DirectorBriefSheet(
                         }
                         Icon(
                             imageVector = if (previewExpanded) {
-                                Icons.Rounded.ExpandLess
+                                StudioIcons.ExpandLess
                             } else {
-                                Icons.Rounded.ExpandMore
+                                StudioIcons.ExpandMore
                             },
                             contentDescription = if (previewExpanded) "收起预览" else "展开预览",
                             tint = colors.muted,
@@ -348,7 +342,7 @@ fun DirectorBriefSheet(
                 modifier = Modifier.weight(1f),
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.MovieCreation,
+                        imageVector = StudioIcons.MovieCreation,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -467,7 +461,7 @@ private fun BriefAssetRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = StudioIcons.Close,
                         contentDescription = "移除 ${asset.name}",
                         tint = colors.muted,
                         modifier = Modifier.size(16.dp),
@@ -501,7 +495,7 @@ private fun BriefAssetThumbnail(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.BrokenImage,
+                imageVector = StudioIcons.BrokenImage,
                 contentDescription = null,
                 tint = colors.faint,
                 modifier = Modifier.size(20.dp),
@@ -527,7 +521,7 @@ private fun BriefAssetThumbnail(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.BrokenImage,
+                        imageVector = StudioIcons.BrokenImage,
                         contentDescription = null,
                         tint = colors.faint,
                         modifier = Modifier.size(20.dp),

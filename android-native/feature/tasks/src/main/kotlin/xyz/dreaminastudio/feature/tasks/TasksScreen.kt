@@ -41,16 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -99,6 +89,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.AgentRun
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -221,15 +212,15 @@ fun TasksScreen(
                     if (uiState.openedGroupKey == null) {
                         if (uiState.browseMode == GalleryBrowseMode.FOLDERS) {
                             IconButton(onClick = { showCreateFolderSheet = true }) {
-                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = "新建文件夹", tint = colors.brandInk)
+                                Icon(StudioIcons.CreateNewFolder, contentDescription = "新建文件夹", tint = colors.brandInk)
                             }
                         }
                         IconButton(onClick = { searching = true }) {
-                            Icon(Icons.Outlined.Search, contentDescription = "搜索作品", tint = colors.ink)
+                            Icon(StudioIcons.Search, contentDescription = "搜索作品", tint = colors.ink)
                         }
                     }
                     IconButton(onClick = viewModel::refresh) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "刷新", tint = colors.ink)
+                        Icon(StudioIcons.Refresh, contentDescription = "刷新", tint = colors.ink)
                     }
                 }
             }
@@ -281,7 +272,7 @@ fun TasksScreen(
                                         onClick = viewModel::dismissError,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Close,
+                                            imageVector = StudioIcons.Close,
                                             contentDescription = "关闭",
                                             modifier = Modifier.size(16.dp),
                                             tint = colors.dangerInk,
@@ -362,7 +353,7 @@ fun TasksScreen(
                                     DreaminaEmptyState(
                                         icon = {
                                             Icon(
-                                                imageVector = Icons.Outlined.Folder,
+                                                imageVector = StudioIcons.Folder,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(24.dp),
                                             )
@@ -403,7 +394,7 @@ fun TasksScreen(
                                 DreaminaEmptyState(
                                     icon = {
                                         Icon(
-                                            imageVector = if (hasFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
+                                            imageVector = if (hasFilter) StudioIcons.Search else StudioIcons.AutoAwesome,
                                             contentDescription = null,
                                             modifier = Modifier.size(24.dp),
                                         )
@@ -460,7 +451,7 @@ fun TasksScreen(
                                 DreaminaEmptyState(
                                     icon = {
                                         Icon(
-                                            imageVector = Icons.Outlined.Folder,
+                                            imageVector = StudioIcons.Folder,
                                             contentDescription = null,
                                             modifier = Modifier.size(24.dp),
                                         )
@@ -519,7 +510,7 @@ fun TasksScreen(
                 message = uiState.bannerMessage.orEmpty(),
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -637,7 +628,7 @@ private fun SearchFieldBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Search,
+                imageVector = StudioIcons.Search,
                 contentDescription = "搜索",
                 modifier = Modifier.size(18.dp),
                 tint = colors.muted,
@@ -665,7 +656,7 @@ private fun SearchFieldBar(
             }
             if (query.isNotEmpty()) {
                 IconButton(onClick = { onQueryChange("") }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "清空搜索", tint = colors.muted)
+                    Icon(StudioIcons.Close, contentDescription = "清空搜索", tint = colors.muted)
                 }
             }
         }
@@ -725,7 +716,7 @@ private fun GalleryControls(
         Box {
             val tint = if (current == GalleryCategory.ALL) colors.muted else colors.brandInk
             TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Icon(Icons.Outlined.FilterList, contentDescription = "筛选", tint = tint, modifier = Modifier.size(18.dp))
+                Icon(StudioIcons.FilterList, contentDescription = "筛选", tint = tint, modifier = Modifier.size(18.dp))
                 if (motion) {
                     AnimatedContent(
                         targetState = current.label,
@@ -756,7 +747,7 @@ private fun GalleryControls(
                         },
                         trailingIcon = {
                             if (category == current) {
-                                Icon(Icons.Outlined.Check, contentDescription = "已选中", tint = colors.brandInk)
+                                Icon(StudioIcons.Check, contentDescription = "已选中", tint = colors.brandInk)
                             }
                         },
                         onClick = {

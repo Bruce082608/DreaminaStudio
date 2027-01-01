@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.studioPulse
 import androidx.compose.animation.togetherWith
@@ -39,16 +40,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -172,7 +163,7 @@ fun AuthScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Info,
+                                    imageVector = if (isError) StudioIcons.ErrorOutline else StudioIcons.Info,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                     tint = if (isError) colors.dangerInk else colors.brandInk,
@@ -201,7 +192,7 @@ fun AuthScreen(
                             enabled = !uiState.isSubmitting,
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Person,
+                                    imageVector = StudioIcons.Person,
                                     contentDescription = null,
                                     tint = colors.muted,
                                 )
@@ -221,7 +212,7 @@ fun AuthScreen(
                     enabled = !uiState.isSubmitting && !uiState.isSendingCode,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.Email,
+                            imageVector = StudioIcons.Email,
                             contentDescription = null,
                             tint = colors.muted,
                         )
@@ -243,7 +234,7 @@ fun AuthScreen(
                     enabled = !uiState.isSubmitting,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.Lock,
+                            imageVector = StudioIcons.Lock,
                             contentDescription = null,
                             tint = colors.muted,
                         )
@@ -252,9 +243,9 @@ fun AuthScreen(
                         IconButton(onClick = viewModel::togglePasswordVisibility) {
                             Icon(
                                 imageVector = if (uiState.passwordVisible) {
-                                    Icons.Outlined.VisibilityOff
+                                    StudioIcons.VisibilityOff
                                 } else {
-                                    Icons.Outlined.Visibility
+                                    StudioIcons.Visibility
                                 },
                                 contentDescription = if (uiState.passwordVisible) "隐藏密码" else "显示密码",
                                 tint = colors.muted,
@@ -374,7 +365,7 @@ fun AuthScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Shield,
+                                            imageVector = StudioIcons.Shield,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
                                             tint = colors.warmInk,
@@ -404,7 +395,7 @@ fun AuthScreen(
                                 enabled = !uiState.isSubmitting,
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.Shield,
+                                        imageVector = StudioIcons.Shield,
                                         contentDescription = null,
                                         tint = colors.muted,
                                     )
@@ -451,7 +442,7 @@ fun AuthScreen(
                 onClick = { showServerSheet = true },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).studioEntrance(255),
             ) {
-                Icon(Icons.Outlined.Dns, contentDescription = "切换服务器", tint = colors.muted, modifier = Modifier.size(16.dp))
+                Icon(StudioIcons.Dns, contentDescription = "切换服务器", tint = colors.muted, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = serverConfig.apiBaseUrl,

@@ -29,20 +29,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Hd
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -72,6 +58,7 @@ import androidx.compose.ui.window.DialogProperties
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
 import xyz.dreaminastudio.core.media.MediaExportState
@@ -215,7 +202,7 @@ fun FullscreenMediaViewer(
                     ) {
                         DreaminaGlassIconButton(onClick = onClose) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                imageVector = StudioIcons.ArrowBack,
                                 contentDescription = "关闭",
                                 modifier = Modifier.size(20.dp),
                             )
@@ -269,7 +256,7 @@ fun FullscreenMediaViewer(
                         Box {
                             DreaminaGlassIconButton(onClick = { menuExpanded = true }) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = StudioIcons.MoreVert,
                                     contentDescription = "更多选项",
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -282,7 +269,7 @@ fun FullscreenMediaViewer(
                                 DropdownMenuItem(
                                     text = { Text("任务参数详情") },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.Info, contentDescription = null)
+                                        Icon(StudioIcons.Info, contentDescription = null)
                                     },
                                     onClick = {
                                         menuExpanded = false
@@ -292,7 +279,7 @@ fun FullscreenMediaViewer(
                                 DropdownMenuItem(
                                     text = { Text("移动到文件夹") },
                                     leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null)
+                                        Icon(StudioIcons.DriveFileMove, contentDescription = null)
                                     },
                                     onClick = {
                                         menuExpanded = false
@@ -303,7 +290,7 @@ fun FullscreenMediaViewer(
                                     text = { Text("删除记录", color = colors.dangerInk) },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Outlined.DeleteOutline,
+                                            StudioIcons.DeleteOutline,
                                             contentDescription = null,
                                             tint = colors.dangerInk,
                                         )
@@ -384,7 +371,7 @@ fun FullscreenMediaViewer(
                                 }
                                 DockActionButton(
                                     label = saveLabel,
-                                    icon = if (isSaved) Icons.Rounded.Check else Icons.Rounded.Download,
+                                    icon = if (isSaved) StudioIcons.Check else StudioIcons.Download,
                                     isLoading = isExporting,
                                     highlightColor = if (isSaved) Color(0xFF96D2A3) else Color.White,
                                     onClick = {
@@ -400,7 +387,7 @@ fun FullscreenMediaViewer(
 
                                 DockActionButton(
                                     label = "分享",
-                                    icon = Icons.Rounded.Share,
+                                    icon = StudioIcons.Share,
                                     onClick = {
                                         onShareMedia(
                                             context,
@@ -414,19 +401,19 @@ fun FullscreenMediaViewer(
 
                             when {
                                 viewerState.retryRequest != null -> DockActionButton(
-                                    label = "更新中", icon = Icons.Rounded.Refresh, isLoading = true, onClick = {},
+                                    label = "更新中", icon = StudioIcons.Refresh, isLoading = true, onClick = {},
                                 )
                                 viewerState.canStopRetry -> DockActionButton(
-                                    label = "停止自动重试", icon = Icons.Rounded.Refresh,
+                                    label = "停止自动重试", icon = StudioIcons.Refresh,
                                     onClick = { onToggleRetry(run, false) },
                                 )
                                 viewerState.canEnableRetry -> DockActionButton(
-                                    label = "开启自动重试", icon = Icons.Rounded.Refresh,
+                                    label = "开启自动重试", icon = StudioIcons.Refresh,
                                     onClick = { confirmRetry = true },
                                 )
                                 !viewerState.hasCurrentDetail && viewerState.remixSource != null &&
                                     (run.status == "failed" || run.autoRetryRootId != null) -> DockActionButton(
-                                        label = "刷新重试状态", icon = Icons.Rounded.Refresh,
+                                        label = "刷新重试状态", icon = StudioIcons.Refresh,
                                         isLoading = viewerState.isLoadingDetail, onClick = onRetryDetail,
                                     )
                             }
@@ -434,14 +421,14 @@ fun FullscreenMediaViewer(
                             if (source == null) {
                                 DockActionButton(
                                     label = if (viewerState.isLoadingDetail) "加载详情中" else "重试加载详情",
-                                    icon = Icons.Rounded.Refresh,
+                                    icon = StudioIcons.Refresh,
                                     isLoading = viewerState.isLoadingDetail,
                                     onClick = onRetryDetail,
                                 )
                             } else {
                                 DockActionButton(
                                     label = "做同款",
-                                    icon = Icons.Rounded.AutoAwesome,
+                                    icon = StudioIcons.AutoAwesome,
                                     highlightColor = Color(0xFFC5C8FF),
                                     onClick = {
                                         onRemix(source)
@@ -453,7 +440,7 @@ fun FullscreenMediaViewer(
                             if (canFinalize) {
                                 DockActionButton(
                                     label = "转正片",
-                                    icon = Icons.Outlined.AutoFixHigh,
+                                    icon = StudioIcons.AutoFixHigh,
                                     highlightColor = Color(0xFFFFE0A7),
                                     onClick = { onOpenFollowUp(run, FollowUpKind.FINALIZE) },
                                 )
@@ -462,7 +449,7 @@ fun FullscreenMediaViewer(
                             if (canUpscale) {
                                 DockActionButton(
                                     label = "视频超分",
-                                    icon = Icons.Outlined.Hd,
+                                    icon = StudioIcons.HighQuality,
                                     highlightColor = Color(0xFFFFE0A7),
                                     onClick = { onOpenFollowUp(run, FollowUpKind.UPSCALE) },
                                 )
@@ -638,7 +625,7 @@ private fun ViewerEmptyOrErrorContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
+                        imageVector = StudioIcons.ErrorOutline,
                         contentDescription = null,
                         modifier = Modifier.size(34.dp),
                         tint = colors.warm,

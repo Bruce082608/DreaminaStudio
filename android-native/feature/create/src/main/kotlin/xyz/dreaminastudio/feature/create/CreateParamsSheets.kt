@@ -19,14 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOff
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,6 +49,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.CustomSizeLimit
 import xyz.dreaminastudio.core.model.OutputFolder
@@ -322,7 +315,7 @@ fun ResolutionPickerSheet(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Check,
+                                        imageVector = StudioIcons.Check,
                                         contentDescription = "已选中",
                                         modifier = Modifier.size(14.dp),
                                         tint = colors.onBrand,
@@ -460,7 +453,7 @@ fun GenerateNumPickerSheet(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Remove,
+                            imageVector = StudioIcons.Remove,
                             contentDescription = "减少",
                             modifier = Modifier.size(18.dp),
                             tint = if (count > range.first) colors.ink else colors.faint,
@@ -482,7 +475,7 @@ fun GenerateNumPickerSheet(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Add,
+                            imageVector = StudioIcons.Add,
                             contentDescription = "增加",
                             modifier = Modifier.size(18.dp),
                             tint = if (count < range.last) colors.ink else colors.faint,
@@ -568,7 +561,7 @@ fun FolderPickerSheet(
                 loading = isCreating,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.CreateNewFolder,
+                        imageVector = StudioIcons.CreateNewFolder,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
@@ -597,7 +590,7 @@ fun FolderPickerSheet(
                 loading = isLoading,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.Refresh,
+                        imageVector = StudioIcons.Refresh,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
@@ -675,7 +668,7 @@ private fun FolderRowCard(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = if (isSystem) Icons.Outlined.FolderOff else Icons.Outlined.Folder,
+                    imageVector = if (isSystem) StudioIcons.FolderOff else StudioIcons.Folder,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = if (selected) colors.brandInk else colors.muted,

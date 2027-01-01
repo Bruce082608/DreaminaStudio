@@ -23,17 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Fullscreen
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +65,7 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import java.util.Locale
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 
 /**
  * Cinema-grade Media3 video player with hardware-accelerated [PlayerView],
@@ -345,9 +335,9 @@ fun DreaminaVideoPlayer(
                     ) {
                         Icon(
                             imageVector = when {
-                                hasEnded -> Icons.Rounded.Replay
-                                isPlaying -> Icons.Rounded.Pause
-                                else -> Icons.Rounded.PlayArrow
+                                hasEnded -> StudioIcons.Replay
+                                isPlaying -> StudioIcons.Pause
+                                else -> StudioIcons.PlayFilled
                             },
                             contentDescription = when {
                                 hasEnded -> "重播"
@@ -434,9 +424,9 @@ fun DreaminaVideoPlayer(
                                 ) {
                                     Icon(
                                         imageVector = if (isMuted) {
-                                            Icons.AutoMirrored.Rounded.VolumeOff
+                                            StudioIcons.VolumeOff
                                         } else {
-                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                            StudioIcons.VolumeUp
                                         },
                                         contentDescription = if (isMuted) "取消静音" else "静音",
                                         modifier = Modifier.size(18.dp),
@@ -450,9 +440,9 @@ fun DreaminaVideoPlayer(
                                 ) {
                                     Icon(
                                         imageVector = if (isLooping) {
-                                            Icons.Rounded.RepeatOne
+                                            StudioIcons.RepeatOne
                                         } else {
-                                            Icons.Rounded.Repeat
+                                            StudioIcons.Repeat
                                         },
                                         contentDescription = if (isLooping) "单曲循环已开启" else "单曲循环已关闭",
                                         modifier = Modifier.size(18.dp),
@@ -465,7 +455,7 @@ fun DreaminaVideoPlayer(
                                         size = 36.dp,
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Fullscreen,
+                                            imageVector = StudioIcons.Fullscreen,
                                             contentDescription = "全屏切换",
                                             modifier = Modifier.size(20.dp),
                                         )
@@ -498,7 +488,7 @@ fun DreaminaVideoPlayer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
+                            imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
                             tint = colors.warm,
                             modifier = Modifier.size(34.dp),
@@ -547,7 +537,7 @@ fun DreaminaVideoPlayer(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Refresh,
+                                    imageVector = StudioIcons.Refresh,
                                     contentDescription = null,
                                     tint = colors.cinemaBg,
                                     modifier = Modifier.size(16.dp),

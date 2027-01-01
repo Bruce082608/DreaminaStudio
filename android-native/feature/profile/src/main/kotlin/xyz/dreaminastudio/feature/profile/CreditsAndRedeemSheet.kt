@@ -20,16 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ConfirmationNumber
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +53,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.BillingOverview
 import xyz.dreaminastudio.core.model.CreditTransaction
@@ -133,7 +124,7 @@ fun CreditsAndRedeemSheet(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.AccountBalanceWallet,
+                                imageVector = StudioIcons.Wallet,
                                 contentDescription = null,
                                 tint = colors.goldWarm,
                             )
@@ -164,7 +155,7 @@ fun CreditsAndRedeemSheet(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Outlined.Refresh,
+                                imageVector = StudioIcons.Refresh,
                                 contentDescription = "刷新积分明细",
                                 tint = colors.warmInk,
                             )
@@ -209,7 +200,7 @@ fun CreditsAndRedeemSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.ConfirmationNumber,
+                        imageVector = StudioIcons.ConfirmationNumber,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = colors.brandInk,
@@ -316,7 +307,7 @@ fun CreditsAndRedeemSheet(
                     DreaminaEmptyState(
                         icon = {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+                                imageVector = StudioIcons.ReceiptLong,
                                 contentDescription = null,
                                 modifier = Modifier.size(24.dp),
                             )
@@ -368,7 +359,7 @@ private fun FirstTrialCard(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
+                    imageVector = StudioIcons.AutoAwesome,
                     contentDescription = null,
                     tint = colors.brandInk,
                 )
@@ -443,7 +434,7 @@ private fun FirstTrialCard(
                                 onClick = { onCopyPass(checkout.purchasePass) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
+                                        imageVector = StudioIcons.ContentCopy,
                                         contentDescription = null,
                                         modifier = Modifier.size(14.dp),
                                     )
@@ -553,7 +544,7 @@ private fun RechargePackageCard(
                 }
                 if (!resolvedUrl.isNullOrBlank()) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        imageVector = StudioIcons.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = colors.muted,
@@ -648,7 +639,7 @@ internal fun SheetInlineFeedback(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
+                    imageVector = StudioIcons.ErrorOutline,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = colors.dangerInk,
@@ -673,7 +664,7 @@ internal fun SheetInlineFeedback(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
+                    imageVector = StudioIcons.CheckCircle,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = colors.success,

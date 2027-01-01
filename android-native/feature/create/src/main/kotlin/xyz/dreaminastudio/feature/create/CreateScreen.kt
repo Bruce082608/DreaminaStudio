@@ -34,20 +34,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.HighQuality
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +63,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.studioPulse
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
@@ -278,9 +265,9 @@ fun CreateScreen(
                     icon = { kind ->
                         Icon(
                             imageVector = if (kind == MediaKind.VIDEO) {
-                                Icons.Outlined.Videocam
+                                StudioIcons.Videocam
                             } else {
-                                Icons.Outlined.Image
+                                StudioIcons.Image
                             },
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
@@ -427,7 +414,7 @@ fun CreateScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
+                                imageVector = StudioIcons.ErrorOutline,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                                 tint = colors.dangerInk,
@@ -444,7 +431,7 @@ fun CreateScreen(
                                 color = colors.danger.copy(alpha = 0.12f),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    imageVector = StudioIcons.Close,
                                     contentDescription = "关闭提示",
                                     modifier = Modifier
                                         .padding(4.dp)
@@ -490,7 +477,7 @@ fun CreateScreen(
                             leadingContent = {
                                 if (isCustomSize) {
                                     Icon(
-                                        imageVector = Icons.Outlined.AspectRatio,
+                                        imageVector = StudioIcons.AspectRatio,
                                         contentDescription = null,
                                         modifier = Modifier.size(15.dp),
                                         tint = colors.ink,
@@ -515,7 +502,7 @@ fun CreateScreen(
                     if (allowedResolutions.isNotEmpty()) {
                         ParamDockPill(
                             modifier = Modifier.weight(1f),
-                            leadingIcon = Icons.Outlined.HighQuality,
+                            leadingIcon = StudioIcons.HighQuality,
                             label = uiState.draft.resolution.uppercase().ifEmpty { "分辨率" },
                             onClick = { activeSheet = ActiveParamSheet.RESOLUTION },
                         )
@@ -524,7 +511,7 @@ fun CreateScreen(
                     if (durationRange != null) {
                         ParamDockPill(
                             modifier = Modifier.weight(1f),
-                            leadingIcon = Icons.Outlined.Schedule,
+                            leadingIcon = StudioIcons.Schedule,
                             label = "${uiState.draft.duration ?: 5}s",
                             onClick = { activeSheet = ActiveParamSheet.DURATION },
                         )
@@ -534,7 +521,7 @@ fun CreateScreen(
                         val totalSec = uiState.draft.transitionDurations.sum().roundToInt()
                         ParamDockPill(
                             modifier = Modifier.weight(1f),
-                            leadingIcon = Icons.Outlined.Schedule,
+                            leadingIcon = StudioIcons.Schedule,
                             label = "总 ${totalSec}s",
                             onClick = {},
                             enabled = false,
@@ -548,7 +535,7 @@ fun CreateScreen(
                     ) {
                         ParamDockPill(
                             modifier = Modifier.weight(1f),
-                            leadingIcon = Icons.Outlined.Collections,
+                            leadingIcon = StudioIcons.Collections,
                             label = "${uiState.draft.generateNum} 张",
                             onClick = { activeSheet = ActiveParamSheet.GENERATE_NUM },
                         )
@@ -632,7 +619,7 @@ fun CreateScreen(
                         loading = uiState.isSubmitting,
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = StudioIcons.AutoAwesome,
                                 contentDescription = null,
                                 modifier = Modifier.size(17.dp),
                             )
@@ -661,7 +648,7 @@ fun CreateScreen(
                 onDismiss = viewModel::dismissSuccessBanner,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -683,7 +670,7 @@ fun CreateScreen(
                 onDismiss = viewModel::dismissBanner,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
+                        imageVector = StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -797,7 +784,7 @@ private fun StudioHeaderRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        Icons.Outlined.Folder,
+                        StudioIcons.Folder,
                         if (compact) "选择文件夹，当前为$selectedFolderLabel" else "选择文件夹",
                         Modifier.size(if (compact) 22.dp else 18.dp),
                         tint = colors.muted,
@@ -808,17 +795,17 @@ private fun StudioHeaderRow(
                             style = MaterialTheme.typography.bodySmall, color = colors.muted,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.muted)
+                        Icon(StudioIcons.ExpandMore, null, Modifier.size(16.dp), tint = colors.muted)
                     }
                 }
             }
         }
         if (onOpenAssets != null) {
             IconButton(onClick = onOpenAssets) {
-                Icon(Icons.Outlined.Collections, "资产库", tint = colors.ink)
+                Icon(StudioIcons.Collections, "资产库", tint = colors.ink)
             }
         }
-        Icon(Icons.Rounded.Toll, "积分余额", Modifier.size(18.dp), tint = colors.goldWarm)
+        Icon(StudioIcons.Toll, "积分余额", Modifier.size(18.dp), tint = colors.goldWarm)
         Text("$creditBalance", style = MaterialTheme.typography.titleSmall, color = colors.ink)
     }
 }
@@ -966,7 +953,7 @@ private fun ParamDockPill(
             )
             if (enabled) {
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    imageVector = StudioIcons.ExpandMore,
                     contentDescription = null,
                     modifier = Modifier.size(14.dp),
                     tint = if (highlighted) colors.brandInk else colors.muted,

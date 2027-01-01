@@ -19,16 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +50,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorContextUsage
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
@@ -122,7 +113,7 @@ fun ConversationsDrawerContent(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
+                            imageVector = StudioIcons.MovieCreation,
                             contentDescription = null,
                             tint = colors.warmInk,
                             modifier = Modifier.size(17.dp),
@@ -164,7 +155,7 @@ fun ConversationsDrawerContent(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.AddComment,
+                    imageVector = StudioIcons.AddComment,
                     contentDescription = null,
                     modifier = Modifier.size(17.dp),
                 )
@@ -194,7 +185,7 @@ fun ConversationsDrawerContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Search,
+                    imageVector = StudioIcons.Search,
                     contentDescription = null,
                     tint = colors.muted,
                     modifier = Modifier.size(17.dp),
@@ -228,7 +219,7 @@ fun ConversationsDrawerContent(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = StudioIcons.Close,
                             contentDescription = "清除搜索",
                             tint = colors.muted,
                             modifier = Modifier.size(13.dp),
@@ -268,7 +259,7 @@ fun ConversationsDrawerContent(
                 DreaminaEmptyState(
                     icon = {
                         Icon(
-                            imageVector = Icons.Outlined.Forum,
+                            imageVector = StudioIcons.Forum,
                             contentDescription = null,
                             modifier = Modifier.size(26.dp),
                         )
@@ -479,7 +470,7 @@ private fun ConversationRowCard(
                 ) {
                     if (conversation.isPinned) {
                         Icon(
-                            imageVector = Icons.Rounded.Star,
+                            imageVector = StudioIcons.Star,
                             contentDescription = "已置顶",
                             tint = colors.warm,
                             modifier = Modifier.size(13.dp),
@@ -516,7 +507,7 @@ private fun ConversationRowCard(
                 modifier = Modifier.size(30.dp),
             ) {
                 Icon(
-                    imageVector = if (conversation.isPinned) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                    imageVector = if (conversation.isPinned) StudioIcons.Star else StudioIcons.Star,
                     contentDescription = if (conversation.isPinned) "取消置顶" else "置顶对话",
                     tint = if (conversation.isPinned) colors.warm else colors.muted,
                     modifier = Modifier.size(16.dp),
@@ -528,7 +519,7 @@ private fun ConversationRowCard(
                 modifier = Modifier.size(30.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Edit,
+                    imageVector = StudioIcons.Edit,
                     contentDescription = "重命名",
                     tint = colors.muted,
                     modifier = Modifier.size(16.dp),
@@ -540,7 +531,7 @@ private fun ConversationRowCard(
                 modifier = Modifier.size(30.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
+                    imageVector = StudioIcons.DeleteOutline,
                     contentDescription = "删除对话",
                     tint = colors.danger,
                     modifier = Modifier.size(16.dp),

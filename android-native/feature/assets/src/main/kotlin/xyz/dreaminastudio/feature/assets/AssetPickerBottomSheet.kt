@@ -36,10 +36,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +62,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryCategory
@@ -141,7 +138,7 @@ fun AssetPickerBottomSheet(
                 borderColor = colors.lineHover,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                        imageVector = StudioIcons.AddPhotoAlternate,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
@@ -161,7 +158,7 @@ fun AssetPickerBottomSheet(
                 DreaminaEmptyState(
                     icon = {
                         Icon(
-                            imageVector = Icons.Outlined.Collections,
+                            imageVector = StudioIcons.Collections,
                             contentDescription = null,
                             modifier = Modifier.size(26.dp),
                         )
@@ -315,7 +312,7 @@ private fun PickerAssetTile(
                     exit = if (motion) fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.5f) else ExitTransition.None,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Check,
+                        imageVector = StudioIcons.Check,
                         contentDescription = "已选中",
                         tint = colors.onBrand,
                         modifier = Modifier.size(14.dp),

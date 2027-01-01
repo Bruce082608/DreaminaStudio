@@ -23,25 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.ManageAccounts
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,6 +66,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.studioPulse
 import xyz.dreaminastudio.core.designsystem.tactilePress
@@ -227,8 +209,8 @@ fun ProfileCenterScreen(
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colors.lineSoft)
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        CreatorShortcut(Icons.Outlined.Collections, "资产库", onOpenAssets, Modifier.weight(1f))
-                        CreatorShortcut(Icons.Outlined.AutoAwesome, "找灵感", onOpenInspiration, Modifier.weight(1f))
+                        CreatorShortcut(StudioIcons.Collections, "资产库", onOpenAssets, Modifier.weight(1f))
+                        CreatorShortcut(StudioIcons.AutoAwesome, "找灵感", onOpenInspiration, Modifier.weight(1f))
                     }
                 }
 
@@ -249,13 +231,13 @@ fun ProfileCenterScreen(
                     effectiveAppearance.palette.label
                 }
                 SettingsListRow(
-                    icon = Icons.Outlined.Palette,
+                    icon = StudioIcons.Palette,
                     title = "外观与壁纸",
                     subtitle = "${themeMode.label} · $palette · ${effectiveAppearance.wallpaperPreset.label}",
                     onClick = { activeSheet = ProfileSheet.APPEARANCE_STUDIO },
                 )
                 SettingsListRow(
-                    icon = Icons.Outlined.Tune,
+                    icon = StudioIcons.Tune,
                     title = "创作预设与通知",
                     subtitle = uiState.settings?.creationDefaults?.let { defaults ->
                         "${CreationEngine.taskLabel(defaults.taskType)} · ${defaults.ratio} · ${defaults.resolution.uppercase()}"
@@ -265,25 +247,25 @@ fun ProfileCenterScreen(
 
                 ProfileSectionTitle("账号与安全")
                 SettingsListRow(
-                    icon = Icons.Outlined.ManageAccounts,
+                    icon = StudioIcons.ManageAccounts,
                     title = "昵称与密码",
                     onClick = { activeSheet = ProfileSheet.ACCOUNT_PASSWORD },
                 )
                 SettingsListRow(
-                    icon = Icons.Outlined.VerifiedUser,
+                    icon = StudioIcons.VerifiedUser,
                     title = "两步验证",
                     status = if (activeUser.totpEnabled) "已开启" else "未开启",
                     onClick = { activeSheet = ProfileSheet.TWO_FACTOR },
                 )
                 SettingsListRow(
-                    icon = Icons.Outlined.Devices,
+                    icon = StudioIcons.Devices,
                     title = "登录设备与会话",
                     onClick = { activeSheet = ProfileSheet.LOGIN_DEVICES },
                 )
 
                 ProfileSectionTitle("应用")
                 SettingsListRow(
-                    icon = Icons.Outlined.Dns,
+                    icon = StudioIcons.Dns,
                     title = "服务器配置",
                     subtitle = uiState.serverConfig.apiBaseUrl,
                     onClick = { activeSheet = ProfileSheet.SERVER_CONFIG },
@@ -313,9 +295,9 @@ fun ProfileCenterScreen(
                 )
                 if (activeUser.isAdmin) {
                     SettingsListRow(
-                        icon = Icons.Outlined.AdminPanelSettings,
+                        icon = StudioIcons.VerifiedUser,
                         title = "Web 管理后台",
-                        trailingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        trailingIcon = StudioIcons.OpenInNew,
                         onClick = {
                             val adminUrl = "${uiState.serverConfig.serverUrl.trimEnd('/')}/#/admin"
                             openExternalUrl(context, adminUrl)
@@ -332,7 +314,7 @@ fun ProfileCenterScreen(
                     contentColor = colors.dangerInk,
                     borderColor = colors.lineSoft,
                     leadingIcon = {
-                        Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(StudioIcons.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
                 )
             }
@@ -356,7 +338,7 @@ fun ProfileCenterScreen(
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = if (isError) Icons.Outlined.Notifications else Icons.Outlined.CheckCircle,
+                        imageVector = if (isError) StudioIcons.Notifications else StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -490,7 +472,7 @@ private fun ProfileTopBar(
             if (isRefreshing) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.brand)
             } else {
-                Icon(Icons.Outlined.Refresh, contentDescription = "刷新个人数据", tint = colors.muted)
+                Icon(StudioIcons.Refresh, contentDescription = "刷新个人数据", tint = colors.muted)
             }
         }
         IconButton(onClick = onNotifications) {
@@ -503,7 +485,7 @@ private fun ProfileTopBar(
                     }
                 },
             ) {
-                Icon(Icons.Outlined.Notifications, contentDescription = "通知中心", tint = colors.ink)
+                Icon(StudioIcons.Notifications, contentDescription = "通知中心", tint = colors.ink)
             }
         }
     }
@@ -560,7 +542,7 @@ private fun ProfileIdentity(
             }
             if (!isUploadingAvatar) {
                 Icon(
-                    imageVector = Icons.Outlined.CameraAlt,
+                    imageVector = StudioIcons.Camera,
                     contentDescription = "更换头像",
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -617,7 +599,7 @@ private fun CreditBalanceRow(balance: Int, firstRechargeAvailable: Boolean, onCl
                 Text("首充优惠", style = MaterialTheme.typography.labelSmall, color = colors.warmInk)
             }
         }
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = colors.faint)
+        Icon(StudioIcons.ChevronRight, null, Modifier.size(18.dp), tint = colors.faint)
     }
 }
 
@@ -692,7 +674,7 @@ private fun UsageStats(usage: AccountUsage) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Outlined.Storage, null, Modifier.size(16.dp), tint = colors.muted)
+            Icon(StudioIcons.Storage, null, Modifier.size(16.dp), tint = colors.muted)
             Text(
                 text = "资产库 $usedText$limitText · $countText",
                 style = MaterialTheme.typography.bodySmall,
@@ -764,7 +746,7 @@ private fun SettingsListRow(
     onClick: () -> Unit,
     subtitle: String? = null,
     status: String? = null,
-    trailingIcon: ImageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+    trailingIcon: ImageVector = StudioIcons.ChevronRight,
     enabled: Boolean = true,
 ) {
     val colors = DreaminaTheme.colors
@@ -825,7 +807,7 @@ private fun AppUpdateSectionRow(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         SettingsListRow(
-            icon = Icons.Outlined.SystemUpdate,
+            icon = StudioIcons.SystemUpdate,
             title = when {
                 isChecking -> "正在检查更新…"
                 availableUpdateRelease != null && onOpenGlobalUpdateSheet != null -> "升级至 v${availableUpdateRelease.versionName}"
@@ -851,7 +833,7 @@ private fun AppUpdateSectionRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.CheckCircle,
+                        imageVector = StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = colors.success,
@@ -924,7 +906,7 @@ private fun UpdateStatusPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.CheckCircle,
+                        imageVector = StudioIcons.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = colors.success,

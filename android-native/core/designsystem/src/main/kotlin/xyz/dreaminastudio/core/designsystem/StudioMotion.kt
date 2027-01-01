@@ -1,19 +1,14 @@
 package xyz.dreaminastudio.core.designsystem
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,26 +68,5 @@ fun Modifier.studioPage(index: Int): Modifier = composed {
         translationX = offset.value * 34.dp.toPx()
         scaleX = 1f - distance * 0.018f
         scaleY = scaleX
-    }
-}
-
-internal fun Modifier.readyHighlight(ready: Boolean): Modifier = composed {
-    if (!ready || !DreaminaTheme.appearance.enableMotionEffects) return@composed this
-    val sweep = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { sweep.animateTo(1f, tween(620, delayMillis = 180)) }
-    drawWithContent {
-        drawContent()
-        val p = sweep.value
-        if (p > 0f && p < 1f) {
-            val center = size.width * (1.8f * p - 0.4f)
-            val halfWidth = size.width * 0.28f
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.23f), Color.Transparent),
-                    start = Offset(center - halfWidth, 0f), end = Offset(center + halfWidth, size.height * 0.5f),
-                ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
-            )
-        }
     }
 }

@@ -18,18 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +55,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.AccountSettings
 import xyz.dreaminastudio.core.model.AccountSettingsUpdate
 import xyz.dreaminastudio.core.model.CreationContractState
@@ -322,7 +311,7 @@ fun CreationDefaultsSheet(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Remove,
+                                        imageVector = StudioIcons.Remove,
                                         contentDescription = "减少时长",
                                         modifier = Modifier.size(16.dp),
                                         tint = if (duration > durationRange.first) colors.ink else colors.faint,
@@ -349,7 +338,7 @@ fun CreationDefaultsSheet(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Add,
+                                        imageVector = StudioIcons.Add,
                                         contentDescription = "增加时长",
                                         modifier = Modifier.size(16.dp),
                                         tint = if (duration < durationRange.last) colors.ink else colors.faint,
@@ -472,7 +461,7 @@ fun AccountPasswordSheet(
                 placeholder = "至少 2 个字符",
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.Person,
+                        imageVector = StudioIcons.Person,
                         contentDescription = null,
                         tint = colors.muted,
                     )
@@ -503,7 +492,7 @@ fun AccountPasswordSheet(
                 visualTransformation = visualTransformation,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.Lock,
+                        imageVector = StudioIcons.Lock,
                         contentDescription = null,
                         tint = colors.muted,
                     )
@@ -511,7 +500,7 @@ fun AccountPasswordSheet(
                 trailingIcon = {
                     IconButton(onClick = { showPasswords = !showPasswords }) {
                         Icon(
-                            imageVector = if (showPasswords) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            imageVector = if (showPasswords) StudioIcons.VisibilityOff else StudioIcons.Visibility,
                             contentDescription = "切换密码可见性",
                             tint = colors.muted,
                         )
@@ -530,7 +519,7 @@ fun AccountPasswordSheet(
                 visualTransformation = visualTransformation,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.Lock,
+                        imageVector = StudioIcons.Lock,
                         contentDescription = null,
                         tint = colors.muted,
                     )
@@ -657,7 +646,7 @@ fun TwoFactorAuthSheet(
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.VerifiedUser,
+                            imageVector = StudioIcons.VerifiedUser,
                             contentDescription = null,
                             tint = if (isEnabled) colors.success else colors.muted,
                         )
@@ -732,7 +721,7 @@ fun TwoFactorAuthSheet(
                                     },
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
+                                        imageVector = StudioIcons.ContentCopy,
                                         contentDescription = "复制密钥",
                                         modifier = Modifier.size(18.dp),
                                         tint = colors.brandInk,
@@ -754,7 +743,7 @@ fun TwoFactorAuthSheet(
                                     modifier = Modifier.weight(1f),
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.Outlined.ContentCopy,
+                                            imageVector = StudioIcons.ContentCopy,
                                             contentDescription = null,
                                             modifier = Modifier.size(15.dp),
                                         )
@@ -770,7 +759,7 @@ fun TwoFactorAuthSheet(
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            imageVector = StudioIcons.OpenInNew,
                                             contentDescription = null,
                                             modifier = Modifier.size(15.dp),
                                         )
@@ -971,7 +960,7 @@ fun LoginDevicesSheet(
 
             if (!isLoading && loginEvents.isEmpty()) {
                 DreaminaEmptyState(
-                    icon = { Icon(Icons.Outlined.Devices, null, Modifier.size(24.dp)) },
+                    icon = { Icon(StudioIcons.Devices, null, Modifier.size(24.dp)) },
                     title = "暂无登录记录",
                     subtitle = "此处显示最近登录的设备和 IP 地址。",
                 )
@@ -993,7 +982,7 @@ private fun LoginEventRow(event: LoginEvent) {
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(
-            imageVector = if (isMobile) Icons.Outlined.PhoneAndroid else Icons.Outlined.Devices,
+            imageVector = if (isMobile) StudioIcons.SystemUpdate else StudioIcons.Devices,
             contentDescription = null,
             modifier = Modifier.size(20.dp),
             tint = colors.muted,

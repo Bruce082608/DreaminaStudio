@@ -12,10 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +35,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ServerPreset
 import xyz.dreaminastudio.core.model.ServerProbeResult
@@ -131,7 +128,7 @@ fun ServerConfigBottomSheet(
             placeholder = "例如 https://dreamer3.com 或 http://10.0.2.2:8000",
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Dns,
+                    imageVector = StudioIcons.Dns,
                     contentDescription = null,
                     tint = colors.muted,
                 )
@@ -159,7 +156,7 @@ fun ServerConfigBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = if (result.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                        imageVector = if (result.ok) StudioIcons.CheckCircle else StudioIcons.ErrorOutline,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = if (result.ok) colors.success else colors.dangerInk,

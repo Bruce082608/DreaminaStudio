@@ -20,10 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 
 sealed interface MarkdownBlock {
@@ -597,7 +594,7 @@ private fun PromptCodeCard(
                         colors = ButtonDefaults.textButtonColors(contentColor = copyColor),
                     ) {
                         Icon(
-                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            imageVector = if (copied) StudioIcons.Check else StudioIcons.ContentCopy,
                             contentDescription = null,
                             modifier = Modifier.size(13.dp),
                         )
@@ -634,7 +631,7 @@ private fun PromptCodeCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = if (filled) Icons.Rounded.Check else Icons.Rounded.AutoFixHigh,
+                                imageVector = if (filled) StudioIcons.Check else StudioIcons.AutoFixHigh,
                                 contentDescription = null,
                                 modifier = Modifier.size(13.dp),
                             )

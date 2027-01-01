@@ -44,26 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.outlined.Audiotrack
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -106,6 +86,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalFloatingDockPadding
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.studioEntrance
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
@@ -252,7 +233,7 @@ fun DirectorComposer(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showQuickToolbar = true
                 }) {
-                    Icon(Icons.Rounded.Tune, "快捷调参", tint = colors.ink, modifier = Modifier.size(22.dp))
+                    Icon(StudioIcons.Tune, "快捷调参", tint = colors.ink, modifier = Modifier.size(22.dp))
                 }
                 Row(
                     modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -307,7 +288,7 @@ fun DirectorComposer(
                             label = "attachmentPickerRotation",
                         )
                         Icon(
-                            imageVector = Icons.Rounded.Add,
+                            imageVector = StudioIcons.Add,
                             contentDescription = "添加参考素材",
                             tint = if (canAttach) colors.ink else colors.faint,
                             modifier = Modifier.graphicsLayer { rotationZ = rotation },
@@ -402,7 +383,7 @@ fun DirectorComposer(
                     ) {
                         val icon: @Composable (Boolean) -> Unit = { streaming ->
                             Icon(
-                                imageVector = if (streaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                                imageVector = if (streaming) StudioIcons.StopFilled else StudioIcons.ArrowUp,
                                 contentDescription = null,
                                 tint = btnFg,
                                 modifier = Modifier.size(24.dp).graphicsLayer {
@@ -469,7 +450,7 @@ fun DirectorComposer(
         ) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 AttachmentPickerOptionRow(
-                    icon = Icons.Outlined.Image,
+                    icon = StudioIcons.Image,
                     delayMillis = 0,
                     title = "选择参考图片",
                     subtitle = "角色形象、场景风格或首尾帧参考图",
@@ -481,7 +462,7 @@ fun DirectorComposer(
                     },
                 )
                 AttachmentPickerOptionRow(
-                    icon = Icons.Outlined.VideoFile,
+                    icon = StudioIcons.VideoFile,
                     delayMillis = 40,
                     title = "选择参考视频",
                     subtitle = "运镜、动作节奏或剪辑参考片段",
@@ -493,7 +474,7 @@ fun DirectorComposer(
                     },
                 )
                 AttachmentPickerOptionRow(
-                    icon = Icons.Outlined.Audiotrack,
+                    icon = StudioIcons.Audiotrack,
                     delayMillis = 80,
                     title = "选择参考音频",
                     subtitle = "配乐、人声或音效素材",
@@ -557,7 +538,7 @@ private fun QuickDirectorToolbar(
                     onClick = { onModelChoiceChange(choice) },
                     leadingContent = {
                         Icon(
-                            imageVector = if (locked) Icons.Outlined.Lock else Icons.Rounded.Shield,
+                            imageVector = if (locked) StudioIcons.Lock else StudioIcons.Shield,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -627,7 +608,7 @@ private fun ClarificationChipsCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                    imageVector = StudioIcons.HelpOutline,
                     contentDescription = null,
                     tint = colors.brandInk,
                     modifier = Modifier.size(16.dp),
@@ -671,7 +652,7 @@ private fun ClarificationChipsCard(
                                 }
                             }
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                imageVector = StudioIcons.ArrowForward,
                                 contentDescription = null,
                                 tint = colors.brandInk,
                                 modifier = Modifier.size(14.dp),
@@ -727,9 +708,9 @@ private fun ComposerAttachmentTile(
                     ) {
                         Icon(
                             imageVector = when (item.mediaType) {
-                                "video" -> Icons.Rounded.Videocam
-                                "audio" -> Icons.Rounded.GraphicEq
-                                else -> Icons.Outlined.Image
+                                "video" -> StudioIcons.Videocam
+                                "audio" -> StudioIcons.Audiotrack
+                                else -> StudioIcons.Image
                             },
                             contentDescription = null,
                             tint = colors.muted,
@@ -776,7 +757,7 @@ private fun ComposerAttachmentTile(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                imageVector = Icons.Rounded.Refresh,
+                                imageVector = StudioIcons.Refresh,
                                 contentDescription = "重试上传",
                                 tint = colors.dangerInk,
                                 modifier = Modifier.size(18.dp),
@@ -804,7 +785,7 @@ private fun ComposerAttachmentTile(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = StudioIcons.Close,
                     contentDescription = "移除 ${item.name}",
                     modifier = Modifier.size(16.dp),
                 )
@@ -872,7 +853,7 @@ private fun ReasoningEffortPill(
     var expanded by remember { mutableStateOf(false) }
     Box {
         CompactOptionPill(
-            icon = Icons.Rounded.Psychology,
+            icon = StudioIcons.Psychology,
             label = current.label,
             highlighted = current != DirectorReasoningEffort.HIGH,
             enabled = enabled,
@@ -904,7 +885,7 @@ private fun ReasoningEffortPill(
                     trailingIcon = if (selected) {
                         {
                             Icon(
-                                imageVector = Icons.Rounded.Check,
+                                imageVector = StudioIcons.Check,
                                 contentDescription = null,
                                 tint = DreaminaTheme.colors.brandInk,
                                 modifier = Modifier.size(16.dp),
@@ -932,7 +913,7 @@ private fun VideoModePill(
     var expanded by remember { mutableStateOf(false) }
     Box {
         CompactOptionPill(
-            icon = Icons.Rounded.MovieCreation,
+            icon = StudioIcons.MovieCreation,
             label = current.label,
             highlighted = current == DirectorVideoMode.FRAMES2VIDEO,
             enabled = enabled,
@@ -964,7 +945,7 @@ private fun VideoModePill(
                     trailingIcon = if (selected) {
                         {
                             Icon(
-                                imageVector = Icons.Rounded.Check,
+                                imageVector = StudioIcons.Check,
                                 contentDescription = null,
                                 tint = DreaminaTheme.colors.brandInk,
                                 modifier = Modifier.size(16.dp),
@@ -993,7 +974,7 @@ private fun ModelChoicePill(
     var expanded by remember { mutableStateOf(false) }
     Box {
         CompactOptionPill(
-            icon = Icons.Rounded.Shield,
+            icon = StudioIcons.Shield,
             label = current.label,
             highlighted = current == DirectorModelChoice.UNCENSORED,
             enabled = enabled,
@@ -1030,13 +1011,13 @@ private fun ModelChoicePill(
                     trailingIcon = {
                         when {
                             selected -> Icon(
-                                imageVector = Icons.Rounded.Check,
+                                imageVector = StudioIcons.Check,
                                 contentDescription = null,
                                 tint = DreaminaTheme.colors.brandInk,
                                 modifier = Modifier.size(16.dp),
                             )
                             locked -> Icon(
-                                imageVector = Icons.Outlined.Lock,
+                                imageVector = StudioIcons.Lock,
                                 contentDescription = null,
                                 tint = DreaminaTheme.colors.muted,
                                 modifier = Modifier.size(15.dp),
@@ -1108,8 +1089,8 @@ private fun CompactOptionPill(
             Icon(
                 imageVector = icon,
                 contentDescription = when (icon) {
-                    Icons.Rounded.Psychology -> "思考深度"
-                    Icons.Rounded.MovieCreation -> "分镜模式"
+                    StudioIcons.Psychology -> "思考深度"
+                    StudioIcons.MovieCreation -> "分镜模式"
                     else -> "对话模型"
                 },
                 tint = if (highlighted) colors.brandInk else colors.muted,
@@ -1126,7 +1107,7 @@ private fun CompactOptionPill(
                 maxLines = 1,
             )
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
+                imageVector = StudioIcons.ExpandMore,
                 contentDescription = null,
                 tint = if (highlighted) colors.brandInk else colors.muted,
                 modifier = Modifier.size(16.dp),

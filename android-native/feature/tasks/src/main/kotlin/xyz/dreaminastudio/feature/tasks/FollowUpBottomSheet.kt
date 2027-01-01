@@ -12,10 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.Hd
-import androidx.compose.material.icons.rounded.Toll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,6 +29,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
 import java.util.Locale
@@ -79,7 +76,7 @@ fun FollowUpBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.AutoFixHigh,
+                        imageVector = StudioIcons.AutoFixHigh,
                         contentDescription = null,
                         tint = colors.brandInk,
                         modifier = Modifier.size(20.dp),
@@ -152,7 +149,7 @@ fun FollowUpBottomSheet(
                             label = res.uppercase(Locale.US),
                             leadingContent = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Hd,
+                                    imageVector = StudioIcons.HighQuality,
                                     contentDescription = null,
                                     modifier = Modifier.size(14.dp),
                                 )
@@ -187,7 +184,7 @@ fun FollowUpBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Toll,
+                        imageVector = StudioIcons.Toll,
                         contentDescription = null,
                         tint = colors.goldWarm,
                         modifier = Modifier.size(18.dp),

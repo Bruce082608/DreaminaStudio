@@ -24,10 +24,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +60,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaHomeHeroRes
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.model.AppearanceSettings
 import xyz.dreaminastudio.core.model.StudioPalette
 import xyz.dreaminastudio.core.model.ThemeMode
@@ -221,7 +218,7 @@ fun AppearanceStudioSheet(
                         onUpdateAppearance(defaults)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    leadingIcon = { Icon(Icons.Outlined.RestartAlt, null, Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(StudioIcons.Replay, null, Modifier.size(18.dp)) },
                 )
             }
         }
@@ -264,7 +261,7 @@ private fun PaletteSwatch(
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
-                Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = colors.onBrand)
+                Icon(StudioIcons.Check, null, Modifier.size(18.dp), tint = colors.onBrand)
             }
         }
         Text(
@@ -315,7 +312,7 @@ private fun WallpaperOption(
                 )
                 WallpaperPreset.PURE_MINIMAL -> Box(Modifier.fillMaxSize().background(colors.bg))
                 WallpaperPreset.CUSTOM -> if (needsPhoto) {
-                    Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(20.dp), tint = colors.muted)
+                    Icon(StudioIcons.Collections, null, Modifier.size(20.dp), tint = colors.muted)
                 } else {
                     AsyncImage(
                         model = customWallpaperUri,

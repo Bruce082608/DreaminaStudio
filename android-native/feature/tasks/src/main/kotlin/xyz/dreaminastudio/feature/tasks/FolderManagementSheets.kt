@@ -20,18 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DriveFileRenameOutline
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +52,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
@@ -153,7 +142,7 @@ fun HistoryGroupCard(
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = StudioIcons.MoreVert,
                             contentDescription = "分组操作",
                             tint = colors.muted,
                         )
@@ -166,7 +155,7 @@ fun HistoryGroupCard(
                         DropdownMenuItem(
                             text = { Text("重命名") },
                             leadingIcon = {
-                                Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null)
+                                Icon(StudioIcons.Rename, contentDescription = null)
                             },
                             onClick = {
                                 menuExpanded = false
@@ -178,7 +167,7 @@ fun HistoryGroupCard(
                                 text = { Text("删除文件夹", color = colors.dangerInk) },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Outlined.DeleteOutline,
+                                        StudioIcons.DeleteOutline,
                                         contentDescription = null,
                                         tint = colors.dangerInk,
                                     )
@@ -218,7 +207,7 @@ private fun GroupCollageCover(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isDirector) Icons.Outlined.MovieCreation else Icons.Outlined.FolderOpen,
+                        imageVector = if (isDirector) StudioIcons.MovieCreation else StudioIcons.FolderOpen,
                         contentDescription = null,
                         modifier = Modifier.size(28.dp),
                         tint = colors.faint,
@@ -335,7 +324,7 @@ fun OpenedGroupHeaderBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回分组列表", tint = colors.ink)
+                Icon(StudioIcons.ArrowBack, contentDescription = "返回分组列表", tint = colors.ink)
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -355,14 +344,14 @@ fun OpenedGroupHeaderBar(
 
             if (kind == "director" && !conversationId.isNullOrBlank() && onOpenDirectorConversation != null) {
                 IconButton(onClick = { onOpenDirectorConversation(conversationId) }) {
-                    Icon(Icons.Outlined.Forum, contentDescription = "打开原对话", tint = colors.brandInk)
+                    Icon(StudioIcons.Forum, contentDescription = "打开原对话", tint = colors.brandInk)
                 }
             }
 
             if (!isSystem) {
                 IconButton(onClick = onRename) {
                     Icon(
-                        imageVector = Icons.Outlined.DriveFileRenameOutline,
+                        imageVector = StudioIcons.Rename,
                         contentDescription = "重命名",
                         tint = colors.muted,
                     )
@@ -370,7 +359,7 @@ fun OpenedGroupHeaderBar(
                 if (kind == "folder") {
                     IconButton(onClick = onDeleteFolder) {
                         Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
+                            imageVector = StudioIcons.DeleteOutline,
                             contentDescription = "删除文件夹",
                             tint = colors.dangerInk,
                         )
@@ -399,7 +388,7 @@ private fun OpenDirectorConversationChip(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Forum,
+                imageVector = StudioIcons.Forum,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = colors.brandInk,
@@ -538,7 +527,7 @@ fun MoveToFolderSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.CreateNewFolder,
+                    imageVector = StudioIcons.CreateNewFolder,
                     contentDescription = null,
                     tint = colors.brandInk,
                     modifier = Modifier.size(18.dp),
@@ -614,7 +603,7 @@ private fun FolderSelectRow(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Folder,
+                    imageVector = StudioIcons.Folder,
                     contentDescription = null,
                     tint = if (selected) colors.brandInk else colors.muted,
                     modifier = Modifier.size(18.dp),
@@ -643,7 +632,7 @@ private fun FolderSelectRow(
                 }
                 if (selected) {
                     Icon(
-                        imageVector = Icons.Outlined.Check,
+                        imageVector = StudioIcons.Check,
                         contentDescription = null,
                         tint = colors.brandInk,
                         modifier = Modifier.size(18.dp),
@@ -709,7 +698,7 @@ fun RunParamsDetailSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                        imageVector = if (copied) StudioIcons.Check else StudioIcons.ContentCopy,
                                         contentDescription = "复制提示词",
                                         modifier = Modifier.size(12.dp),
                                         tint = if (copied) colors.success else colors.ink,

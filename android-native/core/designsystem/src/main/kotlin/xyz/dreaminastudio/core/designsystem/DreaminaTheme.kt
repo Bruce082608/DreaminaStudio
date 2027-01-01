@@ -24,9 +24,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xyz.dreaminastudio.core.model.AppearanceSettings
+import xyz.dreaminastudio.core.model.StudioPalette
 import xyz.dreaminastudio.core.model.ThemeMode
 import xyz.dreaminastudio.core.model.WallpaperPreset
 
@@ -80,108 +82,147 @@ data class DreaminaColors(
     val ambientGlowSecondary: Color = brandLine,
     val dockBg: Color = surfaceElevated.copy(alpha = 0.88f),
     val dockIndicator: Color = brandSoft,
+    /** Round buttons that sit on the page, above the panel. */
+    val control: Color = surfaceOpaque,
+    /** Cards on the page or in a sheet. */
+    val card: Color = surfaceOpaque,
+    val sheet: Color = bg,
+    val drawer: Color = bg,
+    val drawerCard: Color = surfaceSubtle,
+    /** What shows behind the page while the drawer is open. */
+    val backstage: Color = Color(0xFF9D9D9D),
+    val composer: Color = surfaceOpaque,
+    val composerLine: Color = line,
+    val bubble: Color = brandSoft,
+    val scrim: Color = Color(0x52000000),
+    /** True when a wallpaper is drawn behind the page. */
+    val overWallpaper: Boolean = false,
 )
 
+/**
+ * Light values follow a neutral phone layout: a grey page, a white panel on top of it and
+ * near-black text. Colour is kept for selection, progress and status.
+ */
 val LightDreaminaColors = DreaminaColors(
     isDark = false,
-    bg = Color(0xFFF6F6F9),
-    surface = Color(0xCCFFFFFF),
-    surfaceSoft = Color(0xBDF3F4F8),
-    surfaceSubtle = Color(0xB3EEEEF4),
-    ink = Color(0xFF191B23),
-    inkHover = Color(0xFF0E0E10),
-    muted = Color(0xFF575C69),
-    faint = Color(0xFF6C7180),
+    bg = Color(0xFFEFEFEF),
+    surface = Color(0xFFFFFFFF),
+    surfaceSoft = Color(0xFFF6F6F6),
+    surfaceSubtle = Color(0xFFF2F2F2),
+    ink = Color(0xFF181818),
+    inkHover = Color(0xFF000000),
+    muted = Color(0xFF656565),
+    faint = Color(0xFF6A6A6A),
     onInk = Color(0xFFFFFFFF),
-    header = Color(0xE0F8F8FB),
-    line = Color(0xC7E2E3EC),
-    lineSoft = Color(0xA6EAEBF2),
-    lineHover = Color(0xFFD0D2DE),
-    lineStrong = Color(0xFF3D3D42),
-    brand = Color(0xFF565ED8),
-    brandInk = Color(0xFF373FA8),
-    brandSoft = Color(0xFFEEF0FE),
-    brandLine = Color(0xFFCFD3F8),
+    header = Color(0xFFEFEFEF),
+    line = Color(0xFFEBEBEB),
+    lineSoft = Color(0xFFF2F2F2),
+    lineHover = Color(0xFFDADADA),
+    lineStrong = Color(0xFF3D3D3D),
+    brand = Color(0xFF355590),
+    brandInk = Color(0xFF355590),
+    brandSoft = Color(0xFFE9EFF8),
+    brandLine = Color(0xFFC9D6EA),
     onBrand = Color(0xFFFFFFFF),
-    warm = Color(0xFF9A671B),
-    warmInk = Color(0xFF70460D),
-    warmSoft = Color(0xFFFFF7E8),
-    warmLine = Color(0xFFE5C789),
-    danger = Color(0xFFB0442F),
-    dangerInk = Color(0xFF8F3A2D),
-    dangerSoft = Color(0xFFFFF4F1),
-    dangerLine = Color(0xFFEFC4BB),
-    success = Color(0xFF3E7445),
-    successSoft = Color(0xFFF0F8F1),
-    successLine = Color(0xFFC3DFC7),
-    surfaceElevated = Color(0xE0FFFFFF),
+    warm = Color(0xFF96631A),
+    warmInk = Color(0xFF7A4F12),
+    warmSoft = Color(0xFFFAF3E7),
+    warmLine = Color(0xFFEAD9B9),
+    danger = Color(0xFFC0392B),
+    dangerInk = Color(0xFFA93226),
+    dangerSoft = Color(0xFFFBEFED),
+    dangerLine = Color(0xFFF0CFC9),
+    success = Color(0xFF2F7A45),
+    successSoft = Color(0xFFEEF6F0),
+    successLine = Color(0xFFCBE2D1),
+    surfaceElevated = Color(0xFFFFFFFF),
     surfaceOpaque = Color(0xFFFFFFFF),
-    surfaceGlass = Color(0xBF141417),
-    scrimDark = Color(0x9909090B),
-    cinemaBg = Color(0xFF09090B),
-    shimmerBase = Color(0xFFE9E9EE),
-    shimmerHighlight = Color(0xFFF9F9FC),
-    goldWarm = Color(0xFFB3791F),
-    goldSoft = Color(0xFFFCF3E1),
-    glassSurface = Color(0xC7FDFDFE),
-    glassSurfaceStrong = Color(0xE0FFFFFF),
-    glassBorder = Color(0xB8DFE1EC),
-    glassHighlight = Color(0xD6FFFFFF),
-    ambientGlowPrimary = Color(0xFF565ED8),
-    ambientGlowSecondary = Color(0xFF8B92F7),
-    dockBg = Color(0xDEFFFFFF),
-    dockIndicator = Color(0xEBEEF0FE),
+    surfaceGlass = Color(0xBF141414),
+    scrimDark = Color(0x99000000),
+    cinemaBg = Color(0xFF000000),
+    shimmerBase = Color(0xFFEDEDED),
+    shimmerHighlight = Color(0xFFF9F9F9),
+    goldWarm = Color(0xFF96631A),
+    goldSoft = Color(0xFFFAF3E7),
+    glassSurface = Color(0xFFFFFFFF),
+    glassSurfaceStrong = Color(0xFFFFFFFF),
+    glassBorder = Color(0xFFEBEBEB),
+    glassHighlight = Color(0xFFEBEBEB),
+    ambientGlowPrimary = Color(0xFF355590),
+    ambientGlowSecondary = Color(0xFF7C9CCB),
+    dockBg = Color(0xFFFFFFFF),
+    dockIndicator = Color(0xFFF2F2F2),
+    control = Color(0xFFFFFFFF),
+    card = Color(0xFFFFFFFF),
+    sheet = Color(0xFFEFEFEF),
+    drawer = Color(0xFFF3F3F3),
+    drawerCard = Color(0xFFE8E8E8),
+    backstage = Color(0xFF9D9D9D),
+    composer = Color(0xFFFEFEFE),
+    composerLine = Color(0xFFE6E6E6),
+    bubble = Color(0xFFE5EFF8),
+    scrim = Color(0x52000000),
 )
 
 val DarkDreaminaColors = DreaminaColors(
     isDark = true,
-    bg = Color(0xFF111114),
-    surface = Color(0xBD1D1D22),
-    surfaceSoft = Color(0xB32B2B32),
-    surfaceSubtle = Color(0xA624242A),
-    ink = Color(0xFFF5F5F7),
-    inkHover = Color(0xFFE4E1D7),
-    muted = Color(0xFFC1C3CE),
-    faint = Color(0xFFA7AAB8),
-    onInk = Color(0xFF18181A),
-    header = Color(0xDB17171B),
-    line = Color(0x1FFFFFFF),
-    lineSoft = Color(0x12FFFFFF),
-    lineHover = Color(0xFF4B4B52),
-    lineStrong = Color(0xFFD2CFC5),
-    brand = Color(0xFFA4A9FF),
-    brandInk = Color(0xFFC5C8FF),
-    brandSoft = Color(0xFF262947),
-    brandLine = Color(0xFF474C82),
-    onBrand = Color(0xFF141530),
-    warm = Color(0xFFEDBD72),
-    warmInk = Color(0xFFFFE0A7),
-    warmSoft = Color(0xFF372C1D),
-    warmLine = Color(0xFF695333),
-    danger = Color(0xFFFF9D89),
-    dangerInk = Color(0xFFFFB6A7),
-    dangerSoft = Color(0xFF382523),
-    dangerLine = Color(0xFF68413A),
-    success = Color(0xFF96D2A3),
-    successSoft = Color(0xFF24342A),
-    successLine = Color(0xFF3E5A47),
-    surfaceElevated = Color(0xD626262C),
-    surfaceOpaque = Color(0xFF1C1C22),
-    surfaceGlass = Color(0xBF1E1E22),
-    scrimDark = Color(0xB809090B),
-    cinemaBg = Color(0xFF09090B),
-    shimmerBase = Color(0xFF232328),
-    shimmerHighlight = Color(0xFF32323A),
-    goldWarm = Color(0xFFF0C273),
-    goldSoft = Color(0xFF332818),
-    glassSurface = Color(0xBD1D1D22),
-    glassSurfaceStrong = Color(0xD626262C),
-    glassBorder = Color(0x17FFFFFF),
-    glassHighlight = Color(0x2EFFFFFF),
-    ambientGlowPrimary = Color(0xFFA4A9FF),
-    ambientGlowSecondary = Color(0xFF8B92F7),
-    dockBg = Color(0xD6222228),
-    dockIndicator = Color(0xE6262947),
+    bg = Color(0xFF141414),
+    surface = Color(0xFF1F1F1F),
+    surfaceSoft = Color(0xFF2E2E2E),
+    surfaceSubtle = Color(0xFF2B2B2B),
+    ink = Color(0xFFEFEFEF),
+    inkHover = Color(0xFFFFFFFF),
+    muted = Color(0xFFA8A8A8),
+    faint = Color(0xFF9A9A9A),
+    onInk = Color(0xFF191919),
+    header = Color(0xFF141414),
+    line = Color(0xFF363636),
+    lineSoft = Color(0xFF2B2B2B),
+    lineHover = Color(0xFF4A4A4A),
+    lineStrong = Color(0xFFCFCFCF),
+    brand = Color(0xFF9DBDF2),
+    brandInk = Color(0xFFB4CDF6),
+    brandSoft = Color(0xFF263040),
+    brandLine = Color(0xFF3B4A63),
+    onBrand = Color(0xFF14213A),
+    warm = Color(0xFFE6B566),
+    warmInk = Color(0xFFF0CB8E),
+    warmSoft = Color(0xFF332A1B),
+    warmLine = Color(0xFF57472B),
+    danger = Color(0xFFF28B7D),
+    dangerInk = Color(0xFFF6A99E),
+    dangerSoft = Color(0xFF382321),
+    dangerLine = Color(0xFF5D3A35),
+    success = Color(0xFF7FCE94),
+    successSoft = Color(0xFF1F3125),
+    successLine = Color(0xFF38553F),
+    surfaceElevated = Color(0xFF262626),
+    surfaceOpaque = Color(0xFF1F1F1F),
+    surfaceGlass = Color(0xBF1E1E1E),
+    scrimDark = Color(0xB3000000),
+    cinemaBg = Color(0xFF000000),
+    shimmerBase = Color(0xFF282828),
+    shimmerHighlight = Color(0xFF343434),
+    goldWarm = Color(0xFFE6B566),
+    goldSoft = Color(0xFF332A1B),
+    glassSurface = Color(0xFF1F1F1F),
+    glassSurfaceStrong = Color(0xFF262626),
+    glassBorder = Color(0xFF363636),
+    glassHighlight = Color(0xFF363636),
+    ambientGlowPrimary = Color(0xFF9DBDF2),
+    ambientGlowSecondary = Color(0xFF7C9CCB),
+    dockBg = Color(0xFF1F1F1F),
+    dockIndicator = Color(0xFF303030),
+    control = Color(0xFF2A2A2A),
+    card = Color(0xFF262626),
+    sheet = Color(0xFF1A1A1A),
+    drawer = Color(0xFF1A1A1A),
+    drawerCard = Color(0xFF262626),
+    backstage = Color(0xFF050505),
+    composer = Color(0xFF262626),
+    composerLine = Color(0xFF3A3A3A),
+    bubble = Color(0xFF2B3340),
+    scrim = Color(0x8F000000),
 )
 
 val LocalDreaminaColors = staticCompositionLocalOf { LightDreaminaColors }
@@ -211,14 +252,14 @@ private fun harmonizeDreaminaColors(
             val palette = appearance.palette
             val accent = Color(if (isDark) palette.darkAccentHex else palette.lightAccentHex)
             val secondary = Color(palette.secondaryGlowHex)
-            val ink = if (isDark) lerp(accent, Color.White, 0.24f) else lerp(accent, Color.Black, 0.26f)
+            val ink = if (isDark) lerp(accent, Color.White, 0.24f) else lerp(accent, Color.Black, 0.10f)
             val soft = if (isDark) {
-                lerp(Color(0xFF232329), accent, 0.22f)
+                lerp(Color(0xFF232323), accent, 0.16f)
             } else {
                 lerp(Color.White, accent, 0.11f)
             }
             val line = if (isDark) {
-                lerp(Color(0xFF33333A), accent, 0.36f)
+                lerp(Color(0xFF333333), accent, 0.26f)
             } else {
                 lerp(Color.White, accent, 0.30f)
             }
@@ -235,101 +276,28 @@ private fun harmonizeDreaminaColors(
             )
         }
 
-    val isFrosted = appearance.wallpaperPreset != WallpaperPreset.PURE_MINIMAL
-    val opacity = appearance.glassOpacity.coerceIn(0.45f, 0.96f)
+    val accented = base.copy(
+        brand = brand,
+        brandInk = brandInk,
+        brandSoft = brandSoft,
+        brandLine = brandLine,
+        onBrand = onBrand,
+        bubble = if (appearance.palette == StudioPalette.SLATE && !appearance.useDynamicColor) base.bubble else brandSoft,
+        ambientGlowPrimary = glowPrimary,
+        ambientGlowSecondary = glowSecondary,
+    )
+    if (appearance.wallpaperPreset == WallpaperPreset.PURE_MINIMAL) return accented
 
-    return if (isFrosted) {
-        if (!isDark) {
-            val glassAlpha = opacity.coerceIn(0.72f, 0.90f)
-            val strongAlpha = (opacity + 0.16f).coerceIn(0.90f, 0.98f)
-            val glassSurface = Color.White.copy(alpha = glassAlpha)
-            val glassSurfaceStrong = Color.White.copy(alpha = strongAlpha)
-            base.copy(
-                bg = lerp(Color(0xFFF7F8FA), brand, 0.008f),
-                surface = glassSurface,
-                surfaceElevated = glassSurfaceStrong,
-                surfaceOpaque = lerp(Color(0xFFFFFFFF), brand, 0.015f),
-                surfaceSoft = lerp(Color(0xFFF2F3F8), brand, 0.04f).copy(alpha = (glassAlpha - 0.06f).coerceIn(0.62f, 0.86f)),
-                surfaceSubtle = lerp(Color(0xFFECEEF4), brand, 0.035f).copy(alpha = (glassAlpha - 0.11f).coerceIn(0.56f, 0.82f)),
-                header = glassSurfaceStrong,
-                line = Color(0xFFDDE0E8),
-                lineSoft = Color(0xFFE9EAF2).copy(alpha = 0.65f),
-                brand = brand,
-                brandInk = brandInk,
-                brandSoft = brandSoft,
-                brandLine = brandLine,
-                onBrand = onBrand,
-                glassSurface = glassSurface,
-                glassSurfaceStrong = glassSurfaceStrong,
-                glassBorder = lerp(Color(0xFFDCDEEB), brand, 0.10f).copy(alpha = 0.74f),
-                glassHighlight = Color.White.copy(alpha = 0.86f),
-                ambientGlowPrimary = glowPrimary,
-                ambientGlowSecondary = glowSecondary,
-                dockBg = Color.White.copy(alpha = (opacity + 0.08f).coerceIn(0.78f, 0.93f)),
-                dockIndicator = brandSoft.copy(alpha = 0.94f),
-            )
-        } else {
-            val darkAlpha = opacity.coerceIn(0.74f, 0.92f)
-            val strongAlpha = (darkAlpha + 0.16f).coerceIn(0.90f, 0.98f)
-            val glassSurface = Color(0xFF202125).copy(alpha = darkAlpha)
-            val glassSurfaceStrong = Color(0xFF292A30).copy(alpha = strongAlpha)
-            base.copy(
-                bg = Color(0xFF101114),
-                surface = glassSurface,
-                surfaceElevated = glassSurfaceStrong,
-                surfaceOpaque = lerp(Color(0xFF1C1C22), brand, 0.03f),
-                surfaceSoft = lerp(Color(0xFF2B2B33), brand, 0.05f).copy(alpha = (darkAlpha - 0.04f).coerceIn(0.60f, 0.82f)),
-                surfaceSubtle = lerp(Color(0xFF23232A), brand, 0.04f).copy(alpha = (darkAlpha - 0.08f).coerceIn(0.54f, 0.78f)),
-                header = glassSurfaceStrong,
-                line = Color.White.copy(alpha = 0.12f),
-                lineSoft = Color.White.copy(alpha = 0.07f),
-                brand = brand,
-                brandInk = brandInk,
-                brandSoft = brandSoft,
-                brandLine = brandLine,
-                onBrand = onBrand,
-                glassSurface = glassSurface,
-                glassSurfaceStrong = glassSurfaceStrong,
-                glassBorder = Color.White.copy(alpha = 0.09f),
-                glassHighlight = Color.White.copy(alpha = 0.18f),
-                ambientGlowPrimary = glowPrimary,
-                ambientGlowSecondary = glowSecondary,
-                dockBg = lerp(Color(0xFF212128), brand, 0.03f).copy(alpha = (darkAlpha + 0.10f).coerceIn(0.78f, 0.92f)),
-                dockIndicator = brandSoft.copy(alpha = 0.92f),
-            )
-        }
-    } else {
-        val opaqueSurface = if (isDark) Color(0xFF1B1B19) else Color(0xFFFFFFFF)
-        val opaqueElevated = if (isDark) Color(0xFF242421) else Color(0xFFFFFFFF)
-        val opaqueSoft = if (isDark) Color(0xFF2B2B28) else Color(0xFFF3F3F0)
-        val opaqueSubtle = if (isDark) Color(0xFF252522) else Color(0xFFEFEFEC)
-        val opaqueLine = if (isDark) Color(0xFF33322E) else Color(0xFFE6E6E3)
-        val opaqueLineSoft = if (isDark) Color(0xFF282724) else Color(0xFFEFEFEC)
-        base.copy(
-            bg = if (isDark) Color(0xFF121211) else Color(0xFFF6F6F4),
-            surface = opaqueSurface,
-            surfaceElevated = opaqueElevated,
-            surfaceOpaque = opaqueSurface,
-            surfaceSoft = opaqueSoft,
-            surfaceSubtle = opaqueSubtle,
-            header = if (isDark) Color(0xF0121211) else Color(0xEBF7F7F5),
-            line = opaqueLine,
-            lineSoft = opaqueLineSoft,
-            brand = brand,
-            brandInk = brandInk,
-            brandSoft = brandSoft,
-            brandLine = brandLine,
-            onBrand = onBrand,
-            glassSurface = opaqueSurface,
-            glassSurfaceStrong = opaqueElevated,
-            glassBorder = opaqueLine,
-            glassHighlight = opaqueLineSoft,
-            ambientGlowPrimary = glowPrimary,
-            ambientGlowSecondary = glowSecondary,
-            dockBg = opaqueElevated,
-            dockIndicator = brandSoft,
-        )
-    }
+    // A wallpaper shows around the panel, and faintly through it. Sheets and menus stay solid.
+    val panelAlpha = appearance.glassOpacity.coerceIn(0.45f, 0.96f).let { 0.72f + (it - 0.45f) * 0.44f }
+    val panel = accented.surface.copy(alpha = panelAlpha)
+    return accented.copy(
+        bg = if (isDark) Color(0xFF121316) else Color(0xFFF1F2F5),
+        surface = panel,
+        control = accented.control.copy(alpha = 0.90f),
+        glassSurface = panel,
+        overWallpaper = true,
+    )
 }
 
 private data class HarmonizedPaletteTokens(
@@ -367,7 +335,9 @@ private fun buildMaterialScheme(colors: DreaminaColors): ColorScheme =
             surfaceContainerLow = colors.surfaceOpaque,
             surfaceContainer = colors.surfaceOpaque,
             surfaceContainerHigh = colors.surfaceOpaque,
-            surfaceContainerHighest = Color(0xFF282830),
+            surfaceContainerHighest = colors.surfaceSubtle,
+            surfaceTint = Color.Transparent,
+            scrim = Color.Black,
             outline = colors.line,
             outlineVariant = colors.lineSoft,
             error = colors.danger,
@@ -399,7 +369,9 @@ private fun buildMaterialScheme(colors: DreaminaColors): ColorScheme =
             surfaceContainerLow = colors.surfaceOpaque,
             surfaceContainer = colors.surfaceOpaque,
             surfaceContainerHigh = colors.surfaceOpaque,
-            surfaceContainerHighest = Color(0xFFEFEFF5),
+            surfaceContainerHighest = colors.surfaceSubtle,
+            surfaceTint = Color.Transparent,
+            scrim = Color.Black,
             outline = colors.line,
             outlineVariant = colors.lineSoft,
             error = colors.danger,
@@ -409,90 +381,37 @@ private fun buildMaterialScheme(colors: DreaminaColors): ColorScheme =
         )
     }
 
+private fun textStyle(size: Int, line: Int, weight: FontWeight) = TextStyle(
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    fontWeight = weight,
+    letterSpacing = 0.sp,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+)
+
+/** System sans throughout. Size and weight carry the hierarchy, not extra colour or spacing. */
 val DreaminaTypography = Typography(
-    displaySmall = TextStyle(
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineLarge = TextStyle(
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineMedium = TextStyle(
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineSmall = TextStyle(
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    titleLarge = TextStyle(
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    titleMedium = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    titleSmall = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.SemiBold,
-        fontFeatureSettings = "tnum",
-    ),
-    bodyLarge = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.Normal,
-    ),
-    bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.Normal,
-    ),
-    bodySmall = TextStyle(
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        fontWeight = FontWeight.Normal,
-    ),
-    labelLarge = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.Medium,
-        fontFeatureSettings = "tnum",
-    ),
-    labelMedium = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontWeight = FontWeight.Medium,
-        fontFeatureSettings = "tnum",
-    ),
-    labelSmall = TextStyle(
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        fontWeight = FontWeight.Medium,
-        fontFeatureSettings = "tnum",
-    ),
+    displaySmall = textStyle(30, 37, FontWeight.Bold),
+    headlineLarge = textStyle(27, 34, FontWeight.Bold),
+    headlineMedium = textStyle(22, 30, FontWeight.SemiBold),
+    headlineSmall = textStyle(19, 26, FontWeight.SemiBold),
+    titleLarge = textStyle(17, 24, FontWeight.SemiBold),
+    titleMedium = textStyle(16, 23, FontWeight.Medium),
+    titleSmall = textStyle(14, 20, FontWeight.Medium),
+    bodyLarge = textStyle(16, 25, FontWeight.Normal),
+    bodyMedium = textStyle(15, 22, FontWeight.Normal),
+    bodySmall = textStyle(13, 18, FontWeight.Normal),
+    labelLarge = textStyle(15, 20, FontWeight.Medium),
+    labelMedium = textStyle(13, 18, FontWeight.Normal),
+    labelSmall = textStyle(11, 15, FontWeight.Normal),
 )
 
 val DreaminaShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(10.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(20.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 object DreaminaTheme {

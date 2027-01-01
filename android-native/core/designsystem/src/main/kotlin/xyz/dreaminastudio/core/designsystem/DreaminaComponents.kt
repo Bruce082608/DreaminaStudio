@@ -1,24 +1,24 @@
 package xyz.dreaminastudio.core.designsystem
 
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,29 +30,36 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 /**
  * Spring-animated tactile press micro-interaction (`0.97f` scale while pressed).
@@ -107,56 +114,20 @@ fun Modifier.tactilePress(
 @Composable
 fun DreaminaCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = DreaminaTheme.colors.surface,
-    borderColor: Color = DreaminaTheme.colors.line,
+    containerColor: Color = Color.Unspecified,
+    borderColor: Color = Color.Unspecified,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val colors = DreaminaTheme.colors
-    val appearance = LocalAppearanceSettings.current
-    val isFrosted = appearance.wallpaperPreset != xyz.dreaminastudio.core.model.WallpaperPreset.PURE_MINIMAL
-    val resolvedContainer = if (isFrosted && containerColor == colors.surface) {
-        colors.glassSurface
-    } else {
-        containerColor
-    }
-    val shape = RoundedCornerShape(16.dp)
-    val border = if (isFrosted && borderColor == colors.line) {
-        BorderStroke(
-            1.dp,
-            Brush.verticalGradient(listOf(colors.glassHighlight, colors.glassBorder)),
-        )
-    } else {
-        BorderStroke(1.dp, borderColor)
-    }
+    val fill = if (containerColor == Color.Unspecified) studioFill() else containerColor
+    val shape = RoundedCornerShape(StudioMetrics.CardCorner)
+    val border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor)
+    val body: @Composable () -> Unit = { Column(modifier = Modifier.padding(contentPadding), content = content) }
     if (onClick != null) {
-        val interactionSource = remember { MutableInteractionSource() }
-        Surface(
-            onClick = onClick,
-            modifier = modifier.tactilePress(enabled = true, interactionSource = interactionSource),
-            shape = shape,
-            color = resolvedContainer,
-            border = border,
-            interactionSource = interactionSource,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+        Surface(onClick = onClick, modifier = modifier, shape = shape, color = fill, border = border, content = body)
     } else {
-        Surface(
-            modifier = modifier,
-            shape = shape,
-            color = resolvedContainer,
-            border = border,
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
-        }
+        Surface(modifier = modifier, shape = shape, color = fill, border = border, content = body)
     }
 }
 
@@ -176,34 +147,26 @@ fun DreaminaPrimaryButton(
         onClick = onClick,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .readyHighlight(isInteractive)
             .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
         enabled = isInteractive,
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = colors.brand,
-            contentColor = colors.onBrand,
-            disabledContainerColor = colors.surfaceSubtle.copy(alpha = 1f),
-            disabledContentColor = colors.muted,
+            containerColor = colors.ink,
+            contentColor = colors.onInk,
+            disabledContainerColor = if (loading) colors.ink else colors.lineHover,
+            disabledContentColor = if (colors.isDark && !loading) colors.faint else colors.onInk,
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         interactionSource = interactionSource,
     ) {
         if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = colors.brandInk,
-            )
+            CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 1.8.dp, color = colors.onInk)
             Spacer(modifier = Modifier.width(8.dp))
         } else if (leadingIcon != null) {
             leadingIcon()
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(7.dp))
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-        )
+        Text(text = text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
@@ -214,44 +177,39 @@ fun DreaminaSecondaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
-    containerColor: Color = DreaminaTheme.colors.surface,
+    containerColor: Color = Color.Unspecified,
     contentColor: Color = DreaminaTheme.colors.ink,
-    borderColor: Color = DreaminaTheme.colors.line,
+    borderColor: Color = Color.Unspecified,
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val isInteractive = enabled && !loading
+    val fill = if (containerColor == Color.Unspecified) studioFill() else containerColor
     val interactionSource = remember { MutableInteractionSource() }
-    OutlinedButton(
+    Button(
         onClick = onClick,
         modifier = modifier
             .heightIn(min = 48.dp)
             .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
         enabled = isInteractive,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (enabled) borderColor else DreaminaTheme.colors.lineSoft),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = containerColor,
+        shape = CircleShape,
+        border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = fill,
             contentColor = contentColor,
+            disabledContainerColor = fill,
             disabledContentColor = DreaminaTheme.colors.faint,
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
         interactionSource = interactionSource,
     ) {
         if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = contentColor,
-            )
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = contentColor)
             Spacer(modifier = Modifier.width(8.dp))
         } else if (leadingIcon != null) {
             leadingIcon()
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(7.dp))
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-        )
+        Text(text = text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
@@ -273,39 +231,23 @@ fun DreaminaTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = DreaminaTheme.colors
-    val interactions = remember { MutableInteractionSource() }
-    val focused by interactions.collectIsFocusedAsState()
-    val lift by animateFloatAsState(
-        if (focused && DreaminaTheme.appearance.enableMotionEffects) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f), label = "fieldLift",
-    )
+    val fill = studioFill()
     Column(modifier = modifier) {
-        OutlinedTextField(
+        TextField(
             value = value,
             onValueChange = onValueChange,
-            interactionSource = interactions,
-            modifier = Modifier.fillMaxWidth().graphicsLayer {
-                translationY = -2.dp.toPx() * lift
-                scaleX = 1f + lift * 0.009f
-                scaleY = 1f + lift * 0.009f
-            },
+            modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
             singleLine = singleLine,
             isError = isError,
-            label = {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+            textStyle = MaterialTheme.typography.bodyLarge,
+            label = if (label.isNotEmpty()) {
+                { Text(text = label) }
+            } else {
+                null
             },
             placeholder = if (placeholder.isNotEmpty()) {
-                {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.faint,
-                    )
-                }
+                { Text(text = placeholder, style = MaterialTheme.typography.bodyLarge, color = colors.faint) }
             } else {
                 null
             },
@@ -314,28 +256,35 @@ fun DreaminaTextField(
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
-            shape = RoundedCornerShape(13.dp),
-            colors = OutlinedTextFieldDefaults.colors(
+            shape = RoundedCornerShape(StudioMetrics.CardCorner),
+            colors = TextFieldDefaults.colors(
                 focusedTextColor = colors.ink,
                 unfocusedTextColor = colors.ink,
                 disabledTextColor = colors.faint,
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surfaceSoft,
-                disabledContainerColor = colors.surfaceSoft,
-                focusedBorderColor = colors.brand,
-                unfocusedBorderColor = colors.line,
-                errorBorderColor = colors.danger,
-                focusedLabelColor = colors.brandInk,
+                errorTextColor = colors.ink,
+                focusedContainerColor = fill,
+                unfocusedContainerColor = fill,
+                disabledContainerColor = fill,
+                errorContainerColor = fill,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+                errorIndicatorColor = Color.Transparent,
+                focusedLabelColor = colors.muted,
                 unfocusedLabelColor = colors.muted,
                 errorLabelColor = colors.danger,
-                cursorColor = colors.brand,
+                cursorColor = colors.ink,
+                focusedLeadingIconColor = colors.muted,
+                unfocusedLeadingIconColor = colors.muted,
+                focusedTrailingIconColor = colors.muted,
+                unfocusedTrailingIconColor = colors.muted,
             ),
         )
         if (!supportingText.isNullOrBlank()) {
             Text(
                 text = supportingText,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 13.dp, top = 6.dp, end = 13.dp),
+                style = MaterialTheme.typography.bodySmall,
                 color = if (isError) colors.danger else colors.muted,
             )
         }
@@ -357,32 +306,20 @@ fun DreaminaStatusBadge(
     tone: BadgeTone = BadgeTone.Neutral,
 ) {
     val colors = DreaminaTheme.colors
-    val (bg, fg, border) = when (tone) {
-        BadgeTone.Neutral -> Triple(colors.surfaceSoft, colors.muted, colors.line)
-        BadgeTone.Brand -> Triple(colors.brandSoft, colors.brandInk, colors.brandLine)
-        BadgeTone.Warm -> Triple(colors.warmSoft, colors.warmInk, colors.warmLine)
-        BadgeTone.Danger -> Triple(colors.dangerSoft, colors.dangerInk, colors.dangerLine)
-        BadgeTone.Success -> Triple(colors.successSoft, colors.success, colors.successLine)
+    val (bg, fg) = when (tone) {
+        BadgeTone.Neutral -> colors.surfaceSubtle to colors.muted
+        BadgeTone.Brand -> colors.brandSoft to colors.brandInk
+        BadgeTone.Warm -> colors.warmSoft to colors.warmInk
+        BadgeTone.Danger -> colors.dangerSoft to colors.dangerInk
+        BadgeTone.Success -> colors.successSoft to colors.success
     }
-
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = bg,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = fg,
-            )
-        }
-    }
+    Text(
+        text = text,
+        modifier = modifier.background(bg, CircleShape).padding(horizontal = 8.dp, vertical = 2.5.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = fg,
+        maxLines = 1,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -393,40 +330,71 @@ fun DreaminaBottomSheet(
     title: String? = null,
     subtitle: String? = null,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    horizontalPadding: Dp = StudioMetrics.CardMargin,
+    action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        containerColor = colors.surfaceOpaque,
+        shape = RoundedCornerShape(topStart = 44.dp, topEnd = 44.dp),
+        containerColor = colors.sheet,
         contentColor = colors.ink,
+        tonalElevation = 0.dp,
+        scrimColor = colors.scrim,
+        dragHandle = null,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-        ) {
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.ink,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 16.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
+                        }
+                        .semantics { contentDescription = "关闭" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(StudioIcons.Close, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.ink)
+                }
+                if (!title.isNullOrBlank()) {
                     Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
+                        text = title,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 72.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                if (action != null) {
+                    Box(Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)) { action() }
+                }
             }
-            content()
+            CompositionLocalProvider(LocalStudioFill provides colors.card) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPadding)
+                        .padding(bottom = 20.dp),
+                ) {
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            modifier = Modifier.padding(start = 13.dp, end = 13.dp, bottom = 14.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                    }
+                    content()
+                }
+            }
         }
     }
 }

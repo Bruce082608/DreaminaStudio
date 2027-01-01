@@ -3,8 +3,6 @@ package xyz.dreaminastudio.core.designsystem
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -36,7 +34,7 @@ fun DreaminaProviderIcon(
         )
     } else {
         Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
+            imageVector = StudioIcons.AutoAwesome,
             contentDescription = provider,
             tint = DreaminaTheme.colors.brand,
             modifier = modifier.size(size),
