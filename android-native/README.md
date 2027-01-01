@@ -8,8 +8,8 @@
 
 | 模块 | 类型 | 核心职责 |
 | --- | --- | --- |
-| `:app` | Application | 应用入口（`DreaminaApplication`、`MainActivity`）、全局依赖容器（`AppContainer`）、会话与主导航壳层（`DreaminaNavHost`、`MainShellScreen`）、全站公告条、未读角标、资产库/找灵感全屏浮层、系统通知推送（`DreaminaSystemNotifier`）与外部分享意图解析（`PendingShareAction`）。 |
-| `:core:designsystem` | Library | Dreamina 浅色（`#F6F6F4`）/ 深色（`#121211`）语义配色与排版规范（`DreaminaTheme`），以及卡片、胶囊切换、流光骨架、浮动提示条、底部抽屉等通用 UI 组件。 |
+| `:app` | Application | 应用入口（`DreaminaApplication`、`MainActivity`）、全局依赖容器（`AppContainer`）、会话与主导航壳层（`DreaminaNavHost`、`MainShellScreen`：底部四个标签、侧边栏 `StudioDrawerContent`、设置/找灵感/搜索子页）、全站公告条、未读角标、系统通知推送（`DreaminaSystemNotifier`）与外部分享意图解析（`PendingShareAction`）。 |
+| `:core:designsystem` | Library | 浅色（页面 `#EFEFEF`、白色面板）/ 深色（页面 `#141414`）语义配色与排版规范（`DreaminaTheme`），页面骨架、侧边栏、标签栏、底部弹层、菜单、列表等通用 UI 组件，全 app 共用的动效（`StudioMotion`、`StudioStage`），以及一套单色细线图标（`StudioIcons`）。 |
 | `:core:model` | Library | 强类型 Kotlin Serialization 协议模型与纯 Kotlin 业务引擎（`CreationEngine`、`ShareLinkExtractor`、`StudioContextEstimator`、`AgentModels`、`DirectorModels`、`EcosystemModels`、`AppUpdateModels`）。 |
 | `:core:network` | Library | Retrofit `DreaminaApi`、动态域名与前缀拦截器（`DynamicBaseUrlInterceptor`）、Keystore 加密凭证存储（`AndroidKeystoreTokenStore`）、3 条 SSE 长连接客户端（任务进度、AI 导演流、通知与公告流）及各业务 Repository。 |
 | `:core:media` | Library | Coil 3 鉴权图片加载、Media3 ExoPlayer 视频播放、双指缩放预览（`ZoomableImageViewer`）、基于 MediaStore / FileProvider 的图片视频导出与系统分享（`MediaExportManager`）。 |

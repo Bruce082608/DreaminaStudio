@@ -20,8 +20,8 @@ demo -e command battery -e level 100 -e plugged false
 demo -e command network -e wifi show -e level 4 -e fully true
 demo -e command notifications -e visible false
 sleep 4
-# "Only: tasks motion" in the commit message limits the walks, for a quick look at a few pages.
-only=$(printf '%s' "${TOUR_NOTE:-}" | sed -n 's/^Only: //p' | head -1)
+# WALKS="tasks motion" limits the round, for a quick look at a few pages.
+only=${WALKS:-}
 walk() {
   if [ -n "$only" ]; then case " $only " in *" $1 "*) ;; *) return 0 ;; esac; fi
   adb shell am instrument -w -e tour "$1" -e theme "$2" -e guest "${3:-false}" \

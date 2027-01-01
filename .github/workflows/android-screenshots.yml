@@ -1,14 +1,16 @@
 name: Android screenshots
 
 # Pictures of the real Android app on an emulator, in light and dark, against a made-up in-process server.
-# Nothing is signed, released or published; pictures go to the android-ui-screenshots branch.
+# Runs only when started by hand. Nothing is signed, released or published; pictures go to the
+# android-ui-screenshots branch, which each run replaces.
 on:
   workflow_dispatch:
-  push:
-    branches: [android-ui-redesign]
-    paths:
-      - "android-native/**"
-      - ".github/workflows/android-screenshots.yml"
+    inputs:
+      walks:
+        description: "Only these walks, such as: tasks motion (leave empty for all)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -56,7 +58,7 @@ jobs:
         if: always() && steps.build.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          TOUR_NOTE: ${{ github.event.head_commit.message }}
+          WALKS: ${{ inputs.walks }}
         with:
           api-level: 35
           target: google_apis
