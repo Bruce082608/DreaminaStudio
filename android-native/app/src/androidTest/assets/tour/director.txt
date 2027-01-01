@@ -5,7 +5,7 @@ desc 打开菜单
 text 茶饮品牌 30 秒广告
 wait 1500
 shot 21-conversation
-swipe 200,600,200,250
+swipe 200,300,200,620
 wait 800
 shot 22-conversation-plan
 desc 生成前先确认积分

@@ -55,6 +55,8 @@ jobs:
       - name: Take the pictures
         if: always() && steps.build.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TOUR_NOTE: ${{ github.event.head_commit.message }}
         with:
           api-level: 35
           target: google_apis

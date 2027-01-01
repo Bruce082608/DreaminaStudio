@@ -153,6 +153,7 @@ fun StudioStage(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         StudioStageMotion()
+        StudioStageWindow()
         PredictiveBackHandler { events ->
             try {
                 events.collect { if (motion.on) pull.snapTo(it.progress) }

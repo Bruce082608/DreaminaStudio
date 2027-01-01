@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.core.designsystem
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
@@ -24,5 +26,26 @@ fun StudioStageMotion() {
     SideEffect {
         window.setWindowAnimations(style)
         window.setDimAmount(0f)
+    }
+}
+
+/**
+ * Lets the window of a full-screen dialog reach every edge. Left alone, it stops at the system
+ * bars on phones with a camera cutout, and the page behind shows in a strip above and below.
+ */
+@Composable
+internal fun StudioStageWindow() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        window.attributes = window.attributes.apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                fitInsetsTypes = 0
+                fitInsetsSides = 0
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
     }
 }

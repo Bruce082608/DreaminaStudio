@@ -127,9 +127,12 @@ fun StudioPage(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val fade = LocalStudioPageFade.current
+    val inside = fade?.inside ?: Modifier
     Column(
         modifier = modifier
             .fillMaxSize()
+            .then(fade?.frame ?: Modifier)
             .background(if (colors.overWallpaper) Color.Transparent else colors.bg)
             .statusBarsPadding(),
     ) {
@@ -144,10 +147,10 @@ fun StudioPage(
                 .height(StudioMetrics.RoundButton),
         ) {
             if (leading != null) Box(Modifier.align(Alignment.CenterStart)) { leading() }
-            center?.invoke(this)
+            if (center != null) Box(Modifier.matchParentSize().then(inside)) { center() }
             if (trailing != null) {
                 Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                    modifier = Modifier.align(Alignment.CenterEnd).then(inside),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     content = trailing,
@@ -160,7 +163,7 @@ fun StudioPage(
             if (bigTitle != null) StudioMetrics.BigTitleHeight else StudioMetrics.TopBarBelow, motion.morph(), label = "titleRoom",
         )
         Box(
-            modifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+            modifier = inside.fillMaxWidth().layout { measurable, constraints ->
                 val height = titleRoom.roundToPx()
                 val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = StudioMetrics.BigTitleHeight.roundToPx()))
                 layout(constraints.maxWidth, height) { placeable.place(0, height - placeable.height) }
@@ -190,11 +193,11 @@ fun StudioPage(
         }
         if (panel) {
             Box(
-                modifier = Modifier.fillMaxSize().clip(StudioPanelShape).background(colors.surface),
+                modifier = Modifier.fillMaxSize().clip(StudioPanelShape).background(colors.surface).then(inside),
                 content = content,
             )
         } else {
-            Box(modifier = Modifier.fillMaxSize(), content = content)
+            Box(modifier = Modifier.fillMaxSize().then(inside), content = content)
         }
     }
 }

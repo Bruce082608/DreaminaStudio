@@ -1,6 +1,5 @@
 package xyz.dreaminastudio.app
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,6 +54,7 @@ import xyz.dreaminastudio.core.designsystem.StudioPushHost
 import xyz.dreaminastudio.core.designsystem.StudioShell
 import xyz.dreaminastudio.core.designsystem.StudioTab
 import xyz.dreaminastudio.core.designsystem.StudioTabBar
+import xyz.dreaminastudio.core.designsystem.StudioTabs
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.AndroidReleaseInfo
 import xyz.dreaminastudio.core.model.AppearanceSettings
@@ -283,12 +283,7 @@ fun MainShellScreen(
                             .then(if (activeBanner != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
                     ) {
                         CompositionLocalProvider(LocalStudioShell provides shell) {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                modifier = Modifier.fillMaxSize(),
-                                transitionSpec = { motion.sideways(targetState.ordinal > initialState.ordinal) },
-                                label = "tab",
-                            ) { tab ->
+                            StudioTabs(selectedTab, Modifier.fillMaxSize()) { tab ->
                                 tabStates.SaveableStateProvider(tab.name) {
                                     when (tab) {
                                         MainTab.CREATE -> CreateScreen(

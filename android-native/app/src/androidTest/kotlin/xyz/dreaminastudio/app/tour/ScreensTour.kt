@@ -58,6 +58,7 @@ class ScreensTour {
                 .map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
             steps.forEach { step(it, folder) }
         } finally {
+            if (film != null) stopFilm()
             server.stop()
         }
         shell("sh -c 'true'")
@@ -102,7 +103,12 @@ class ScreensTour {
     }
 
     private fun find(selector: BySelector, line: String) = device.wait(Until.findObject(selector), 5000)
-        ?: null.also { problems += "not found: $line" }
+        ?: null.also {
+            problems += "not found: $line"
+            // What the screen offers to a screen reader at this moment.
+            shell("mkdir -p $PICTURES/missing")
+            shell("uiautomator dump $PICTURES/missing/${args.getString("tour")}-${problems.size}.xml")
+        }
 
     private fun tap(selector: BySelector, line: String) {
         find(selector, line)?.visibleCenter?.let { point: Point -> device.click(point.x, point.y) }
@@ -115,8 +121,18 @@ class ScreensTour {
     }
 
     private fun tapNow(argument: String, line: String) {
-        val target = device.findObject(By.desc(argument)) ?: device.findObject(By.text(argument))
-        if (target == null) problems += "not found: $line" else target.visibleCenter.let { device.click(it.x, it.y) }
+        // Mid-animation a node can be gone by the time it is asked where it is.
+        repeat(10) {
+            val point = runCatching {
+                (device.findObject(By.desc(argument)) ?: device.findObject(By.text(argument)))?.visibleCenter
+            }.getOrNull()
+            if (point != null) {
+                device.click(point.x, point.y)
+                return
+            }
+            SystemClock.sleep(60)
+        }
+        problems += "not found: $line"
     }
 
     private var film: ParcelFileDescriptor? = null

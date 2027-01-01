@@ -3,6 +3,7 @@ package xyz.dreaminastudio.core.designsystem
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -52,10 +54,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -160,6 +165,63 @@ class StudioMotion private constructor(val on: Boolean) {
     internal companion object {
         val On = StudioMotion(true)
         val Off = StudioMotion(false)
+    }
+}
+
+/**
+ * Where a tab page stands while it comes or goes. Its grey page and white panel stay put, so
+ * nothing flashes; only what is on them fades and slides.
+ */
+@Stable
+class StudioPageFade internal constructor(
+    private val backdrop: State<Float>,
+    private val content: State<Float>,
+    private val shift: State<Float>,
+) {
+    internal val frame = Modifier.graphicsLayer { alpha = backdrop.value }
+    internal val inside = Modifier.graphicsLayer {
+        alpha = content.value
+        translationX = shift.value * density
+    }
+}
+
+internal val LocalStudioPageFade = staticCompositionLocalOf<StudioPageFade?> { null }
+
+/** The pages behind the tab bar. The new one comes from the side its tab is on. */
+@Composable
+fun <T : Comparable<T>> StudioTabs(selected: T, modifier: Modifier = Modifier, content: @Composable (T) -> Unit) {
+    val motion = DreaminaTheme.motion
+    val seeThrough = DreaminaTheme.colors.overWallpaper
+    // The tab shown last and the side the new one lies on.
+    val last = remember { arrayOf<Any?>(selected) }
+    val side = remember { intArrayOf(1) }
+    @Suppress("UNCHECKED_CAST")
+    if (last[0] != selected) {
+        side[0] = if (selected > last[0] as T) 1 else -1
+        last[0] = selected
+    }
+    AnimatedContent(
+        targetState = selected, modifier = modifier,
+        // The pages do their own fading, see StudioPage. The old one waits underneath until that is done.
+        transitionSpec = { ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null) },
+        label = "tab",
+    ) { page ->
+        val way = side[0]
+        val backdrop = transition.animateFloat({ if (motion.on) tween(120) else snap() }, label = "backdrop") { state ->
+            if (state == EnterExitState.Visible || (state == EnterExitState.PostExit && !seeThrough)) 1f else 0f
+        }
+        val inside = transition.animateFloat(
+            { if (targetState == EnterExitState.Visible) motion.appear(50) else if (motion.on) tween(80) else snap() }, label = "inside",
+        ) { if (it == EnterExitState.Visible) 1f else 0f }
+        val shift = transition.animateFloat({ motion.page(0.1f) }, label = "shift") { state ->
+            when (state) {
+                EnterExitState.PreEnter -> way * 36f
+                EnterExitState.Visible -> 0f
+                EnterExitState.PostExit -> way * -16f
+            }
+        }
+        val fade = remember(backdrop, inside, shift) { StudioPageFade(backdrop, inside, shift) }
+        CompositionLocalProvider(LocalStudioPageFade provides fade) { content(page) }
     }
 }
 
