@@ -1,0 +1,20 @@
+text 任务
+wait 1500
+shot 10-tasks
+desc 筛选
+shot 11-filter
+back
+has 巨大的鲸鱼
+wait 1500
+shot 12-viewer
+desc 更多选项
+shot 13-viewer-menu
+text 任务详情
+shot 14-task-details
+desc 关闭
+desc 关闭
+text 文件夹
+shot 15-folders
+text 海边短片
+wait 1000
+shot 16-folder

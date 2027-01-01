@@ -12,6 +12,7 @@ adb shell wm density 520
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put global sysui_demo_allowed 1
+adb shell settings put secure show_ime_with_hard_keyboard 1
 demo() { adb shell am broadcast -a com.android.systemui.demo "$@" >/dev/null; }
 demo -e command enter
 demo -e command clock -e hhmm 0941
@@ -24,7 +25,7 @@ walk() {
     xyz.dreaminastudio.app.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee -a out/tour.log
 }
 for theme in light dark; do
-  walk signed_in "$theme"
+  for tour in create tasks director assets inspiration settings; do walk "$tour" "$theme"; done
   walk guest "$theme" true
 done
 adb logcat -d -b crash | tail -200 > out/crash.log

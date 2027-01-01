@@ -30,12 +30,12 @@ class ScreensTour {
 
     @Test
     fun walk() {
-        val tour = args.getString("tour") ?: "signed_in"
+        val tour = args.getString("tour") ?: "create"
         val theme = args.getString("theme") ?: "light"
         val samples = instrumentation.context.assets
         val server = SampleServer { name -> samples.open("sample/$name").use { it.readBytes() } }
         server.start()
-        val folder = "$PICTURES/$tour-$theme"
+        val folder = "$PICTURES/$theme"
         shell("mkdir -p $folder")
         shell("pm grant ${instrumentation.targetContext.packageName} android.permission.POST_NOTIFICATIONS")
         try {

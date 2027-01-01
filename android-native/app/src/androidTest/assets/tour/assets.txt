@@ -1,0 +1,7 @@
+text 资产库
+wait 1500
+shot 30-assets
+desc 更多操作
+shot 31-asset-menu
+text 重命名
+shot 32-rename

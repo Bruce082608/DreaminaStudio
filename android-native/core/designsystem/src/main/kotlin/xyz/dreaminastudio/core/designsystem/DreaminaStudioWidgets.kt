@@ -82,13 +82,8 @@ fun <T> DreaminaSegmentedControl(
     val density = LocalDensity.current
     val motion = DreaminaTheme.appearance.enableMotionEffects
     var trackSize by remember { mutableStateOf(IntSize.Zero) }
-    val onSheet = LocalStudioFill.current != Color.Unspecified
-    val track = if (onSheet) colors.drawerCard else colors.surfaceSubtle
-    val pill = when {
-        onSheet -> colors.card
-        colors.isDark -> colors.lineHover
-        else -> colors.surfaceOpaque
-    }
+    val track = if (colors.isDark) colors.surfaceSubtle else colors.drawerCard
+    val pill = if (colors.isDark) colors.lineHover else colors.surfaceOpaque
 
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
     val segmentWidthPx = trackSize.width.toFloat() / options.size.coerceAtLeast(1)
