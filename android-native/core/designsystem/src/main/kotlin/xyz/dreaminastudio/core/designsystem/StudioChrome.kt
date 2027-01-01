@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -87,6 +88,8 @@ object StudioMetrics {
     val CardCorner = 16.dp
     val CardInnerCorner = 2.dp
     val GroupGap = 24.dp
+    /** Space between the wide floating button and the tab bar. */
+    val FabAbove = 31.dp
     val TabPillWidth = 74.6.dp
     val TabPillHeight = 48.dp
     val TabPitch = 78.7.dp
@@ -385,6 +388,56 @@ class StudioGroupScope internal constructor() {
                 badge, subtitleLines, leading, trailing, onClick,
             )
         }
+    }
+}
+
+/** A row with a switch; the whole row takes the tap. */
+fun StudioGroupScope.switchRow(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) = item {
+    val colors = DreaminaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .heightIn(min = StudioMetrics.CardRow)
+            .padding(start = if (icon != null) 16.dp else 12.6.dp, end = 13.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.ink)
+            Spacer(Modifier.width(13.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) colors.ink else colors.faint)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        StudioSwitch(checked, enabled = enabled)
+    }
+}
+
+/** Black when on. Drawn only: the row around it takes the tap. */
+@Composable
+fun StudioSwitch(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val at by animateFloatAsState(if (checked) 1f else 0f, if (motion) spring(0.82f, 700f) else tween(0), label = "switch")
+    val off = if (colors.isDark) colors.lineHover else Color(0xFFD9D9D9)
+    Box(
+        modifier.size(width = 46.dp, height = 28.dp).graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .background(androidx.compose.ui.graphics.lerp(off, colors.ink, at), CircleShape),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.padding(start = 3.dp).graphicsLayer { translationX = 18.dp.toPx() * at }.size(22.dp)
+                .background(if (colors.isDark && !checked) colors.muted else colors.onInk, CircleShape),
+        )
     }
 }
 

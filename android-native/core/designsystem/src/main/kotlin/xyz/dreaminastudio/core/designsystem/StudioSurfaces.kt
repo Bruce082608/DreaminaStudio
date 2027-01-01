@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -323,6 +324,44 @@ fun StudioInnerButton(
     )
 }
 
+// ---------- On pictures and video ----------
+
+/** 44dp capsule on media. The main action is white, the rest are dark glass. */
+@Composable
+fun StudioMediaAction(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    loading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = DreaminaTheme.colors
+    val ink = if (primary) Color(0xFF181818) else Color.White
+    val interactions = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        enabled = !loading,
+        modifier = modifier.height(44.dp).tactilePress(!loading, interactions),
+        shape = CircleShape,
+        color = if (primary) Color.White else colors.surfaceGlass,
+        interactionSource = interactions,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 17.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = ink)
+            } else {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = ink)
+            }
+            Text(label, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
+        }
+    }
+}
+
 // ---------- Composer ----------
 
 /**
@@ -606,6 +645,20 @@ fun StudioInitial(name: String, size: Dp, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.titleMedium.copy(fontSize = (size.value * 0.42f).roundToInt().sp, lineHeight = (size.value * 0.5f).roundToInt().sp),
             color = colors.brandInk, textAlign = TextAlign.Center,
         )
+    }
+}
+
+/** A round tick, drawn only: the row around it takes the tap. */
+@Composable
+fun StudioCheck(checked: Boolean, modifier: Modifier = Modifier) {
+    val colors = DreaminaTheme.colors
+    Box(
+        modifier.size(20.dp).then(
+            if (checked) Modifier.background(colors.ink, CircleShape) else Modifier.studioOutline(colors.faint, 10.dp, 1.5.dp),
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) Icon(StudioIcons.Check, contentDescription = null, modifier = Modifier.size(13.dp), tint = colors.onInk)
     }
 }
 

@@ -4,24 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,12 +19,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,16 +38,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.tactilePress
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryCategory
@@ -111,59 +97,37 @@ fun AssetPickerBottomSheet(
     DreaminaBottomSheet(
         onDismissRequest = onDismiss,
         title = "从资产库选择",
-        subtitle = "已选 ${selectedIds.size} / $maxSelection 项 · 可跨分类混选参考图",
+        action = {
+            if (isUploading) {
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp, color = colors.muted)
+                }
+            } else {
+                StudioRoundButton(StudioIcons.Add, "上传新图", launchPhotoPicker)
+            }
+        },
     ) {
-        Row(
+        DreaminaSegmentedControl(
+            options = LibraryCategory.entries,
+            selected = selectedCategory,
+            label = { category ->
+                val count = categoryCounts[category] ?: 0
+                if (count > 0) "${category.label} $count" else category.label
+            },
+            onSelect = { selectedCategory = it },
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DreaminaSegmentedControl(
-                options = LibraryCategory.entries,
-                selected = selectedCategory,
-                label = { category ->
-                    val count = categoryCounts[category] ?: 0
-                    if (count > 0) "${category.label} ($count)" else category.label
-                },
-                onSelect = { selectedCategory = it },
-                modifier = Modifier.weight(1f),
-            )
-
-            DreaminaSecondaryButton(
-                text = if (isUploading) "上传中" else "上传新图",
-                onClick = launchPhotoPicker,
-                enabled = !isUploading,
-                loading = isUploading,
-                borderColor = colors.lineHover,
-                leadingIcon = {
-                    Icon(
-                        imageVector = StudioIcons.AddPhotoAlternate,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
+        )
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (filteredAssets.isEmpty()) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 220.dp, max = 340.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 400.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 DreaminaEmptyState(
-                    icon = {
-                        Icon(
-                            imageVector = StudioIcons.Collections,
-                            contentDescription = null,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    },
-                    title = "暂无${selectedCategory.label}素材",
-                    subtitle = "上传图片将自动存入当前分类并可直接勾选使用",
+                    icon = { Icon(StudioIcons.Image, contentDescription = null, modifier = Modifier.size(24.dp)) },
+                    title = "还没有${selectedCategory.label}素材",
+                    subtitle = "上传的图片会存入这一类，并可直接选用。",
                     actionLabel = "上传新图",
                     onAction = launchPhotoPicker,
                 )
@@ -171,25 +135,18 @@ fun AssetPickerBottomSheet(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 220.dp, max = 380.dp),
-                contentPadding = PaddingValues(vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 400.dp).clip(MaterialTheme.shapes.medium),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(
-                    items = filteredAssets,
-                    key = { it.id },
-                ) { asset ->
+                items(items = filteredAssets, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
-                    val isSelectable = isSelected || selectedIds.size < maxSelection
                     PickerAssetTile(
                         asset = asset,
                         modifier = assetItemMotion(motion),
                         serverConfig = serverConfig,
                         selected = isSelected,
-                        enabled = isSelectable,
+                        enabled = isSelected || selectedIds.size < maxSelection,
                         onClick = { onToggleSelect(asset) },
                     )
                 }
@@ -197,25 +154,12 @@ fun AssetPickerBottomSheet(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
+        DreaminaPrimaryButton(
+            text = if (selectedIds.isEmpty()) "完成" else "使用所选 ${selectedIds.size}/$maxSelection",
+            onClick = onConfirm,
+            enabled = !isUploading,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DreaminaSecondaryButton(
-                text = "取消",
-                onClick = onDismiss,
-                modifier = Modifier.height(48.dp),
-                borderColor = colors.lineHover,
-            )
-            DreaminaPrimaryButton(
-                text = "确认选择 (${selectedIds.size})",
-                onClick = onConfirm,
-                enabled = !isUploading,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        )
     }
 }
 
@@ -229,95 +173,40 @@ private fun PickerAssetTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
-    val targetColor = if (selected) colors.brand else colors.line
-    val borderColor = if (motion) {
-        animateColorAsState(targetColor, tween(160), label = "pickerTileBorder").value
-    } else targetColor
-    val targetAlpha = if (enabled) 1f else 0.45f
-    val opacity = if (motion) animateFloatAsState(targetAlpha, tween(150), label = "pickerLimit") else null
-    val tileShape = RoundedCornerShape(12.dp)
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
+    val shape = MaterialTheme.shapes.medium
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
             .tactilePress(enabled = enabled)
-            .graphicsLayer { alpha = opacity?.value ?: targetAlpha },
-        shape = tileShape,
-        color = colors.surfaceSubtle,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .clip(shape)
+            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
+            .then(if (selected) Modifier.border(2.dp, colors.ink, shape) else Modifier),
     ) {
+        AssetThumbnailImage(asset = asset, serverConfig = serverConfig, modifier = Modifier.fillMaxSize())
+        Text(
+            text = asset.name,
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+                .padding(start = 9.dp, end = 9.dp, top = 14.dp, bottom = 7.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(tileShape),
+                .align(Alignment.TopEnd)
+                .padding(7.dp)
+                .size(22.dp)
+                .background(if (selected) colors.ink else Color.Black.copy(alpha = 0.28f), CircleShape)
+                .then(if (selected) Modifier else Modifier.border(1.5.dp, Color.White, CircleShape)),
+            contentAlignment = Alignment.Center,
         ) {
-            AssetThumbnailImage(
-                asset = asset,
-                serverConfig = serverConfig,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            // Bottom editorial caption scrim
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.68f),
-                            ),
-                        ),
-                    )
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = asset.name,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Indigo checkmark ring indicator
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) colors.brand else Color.Black.copy(alpha = 0.42f),
-                    )
-                    .border(
-                        width = 1.5.dp,
-                        color = if (selected) colors.onBrand.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.85f),
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                AnimatedVisibility(
-                    visible = selected,
-                    enter = if (motion) fadeIn(tween(100)) + scaleIn(
-                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 700f),
-                        initialScale = 0.4f,
-                    ) else EnterTransition.None,
-                    exit = if (motion) fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.5f) else ExitTransition.None,
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.Check,
-                        contentDescription = "已选中",
-                        tint = colors.onBrand,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
+            if (selected) Icon(StudioIcons.Check, contentDescription = null, tint = colors.onInk, modifier = Modifier.size(14.dp))
         }
     }
 }

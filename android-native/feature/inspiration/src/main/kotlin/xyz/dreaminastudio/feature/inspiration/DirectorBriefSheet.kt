@@ -1,8 +1,6 @@
 package xyz.dreaminastudio.feature.inspiration
 
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,16 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,9 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
@@ -48,12 +47,12 @@ import coil3.request.crossfade
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
-import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.model.InspirationBriefDraft
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
@@ -85,7 +84,7 @@ fun DirectorBriefSheet(
 ) {
     val colors = DreaminaTheme.colors
     var showAssetPicker by rememberSaveable { mutableStateOf(false) }
-    var previewExpanded by rememberSaveable { mutableStateOf(true) }
+    var previewExpanded by rememberSaveable { mutableStateOf(false) }
 
     val selectedAssetIds = remember(selectedAssets) {
         selectedAssets.map { it.id }.toSet()
@@ -113,61 +112,31 @@ fun DirectorBriefSheet(
         )
     }
 
-    DreaminaBottomSheet(
-        onDismissRequest = onDismiss,
-        title = "编辑制作简报",
-        subtitle = "所选点子 · ${idea.title}",
-    ) {
+    DreaminaBottomSheet(onDismissRequest = onDismiss, title = "制作简报") {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Selected idea summary pill card
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.brandSoft.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, colors.brandLine),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = idea.premise,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.ink,
-                    )
-                    if (idea.borrow.isNotBlank()) {
-                        Text(
-                            text = "叙事借法 · ${idea.borrow}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.brandInk,
-                        )
-                    }
-                }
+            StudioGroup {
+                row(
+                    idea.title,
+                    subtitle = listOf(idea.premise, idea.borrow).filter { it.isNotBlank() }.joinToString("\n"),
+                    subtitleLines = 6,
+                )
             }
-
             DreaminaTextField(
                 value = draft.direction,
                 onValueChange = { if (it.length <= 200) onUpdateFields(it, null, null) },
-                label = "给导演的创作方向",
+                label = "创作方向",
                 placeholder = "如：甜蜜互动、俏皮反差、轻松调情",
                 singleLine = false,
             )
-
             DreaminaTextField(
                 value = draft.characters,
                 onValueChange = { if (it.length <= 100) onUpdateFields(null, it, null) },
                 label = "出演角色",
                 placeholder = "如：星见雅 × 哲，可写角色关系",
-                singleLine = true,
             )
-
             DreaminaTextField(
                 value = draft.notes,
                 onValueChange = { if (it.length <= 300) onUpdateFields(null, null, it) },
@@ -176,178 +145,58 @@ fun DirectorBriefSheet(
                 singleLine = false,
             )
 
-            // Reference assets section
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "参考资产 (${selectedAssets.size} / ${InspirationBriefBuilder.MAX_BRIEF_ASSETS})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.ink,
+            StudioGroup {
+                row(
+                    "参考资产",
+                    subtitle = "角色图可以写明对应的角色",
+                    value = "${selectedAssets.size}/${InspirationBriefBuilder.MAX_BRIEF_ASSETS}",
+                    chevron = true,
+                ) { showAssetPicker = true }
+                selectedAssets.forEach { asset ->
+                    item {
+                        BriefAssetRow(
+                            asset = asset,
+                            serverConfig = serverConfig,
+                            roleValue = assetRoleAnnotations[asset.id].orEmpty(),
+                            onRoleChange = { onUpdateRoleAnnotation(asset.id, it) },
+                            onRemove = { onToggleAsset(asset) },
                         )
+                    }
+                }
+            }
+            if (!assetError.isNullOrBlank()) StudioNote(assetError, tone = BadgeTone.Danger)
+
+            StudioGroup {
+                row(
+                    "发送给 AI 导演的内容",
+                    trailing = {
+                        Icon(
+                            if (previewExpanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
+                            contentDescription = if (previewExpanded) "收起预览" else "展开预览",
+                            modifier = Modifier.size(18.dp), tint = colors.muted,
+                        )
+                    },
+                ) { previewExpanded = !previewExpanded }
+                if (previewExpanded) {
+                    item {
                         Text(
-                            text = "角色图可标注对应角色，将随简报一并交给导演",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = liveBriefPreview,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )
                     }
-                    DreaminaSecondaryButton(
-                        text = "从资产库选择",
-                        onClick = { showAssetPicker = true },
-                        borderColor = colors.lineHover,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = StudioIcons.Collections,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
-                }
-
-                if (!assetError.isNullOrBlank()) {
-                    Text(
-                        text = assetError,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.danger,
-                    )
-                }
-
-                if (selectedAssets.isEmpty()) {
-                    Surface(
-                        onClick = { showAssetPicker = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.line),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = StudioIcons.Collections,
-                                contentDescription = null,
-                                tint = colors.muted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "暂未关联角色或场景参考图，点击从资产库选取",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        selectedAssets.forEach { asset ->
-                            BriefAssetRow(
-                                asset = asset,
-                                serverConfig = serverConfig,
-                                roleValue = assetRoleAnnotations[asset.id].orEmpty(),
-                                onRoleChange = { onUpdateRoleAnnotation(asset.id, it) },
-                                onRemove = { onToggleAsset(asset) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Live Director Brief Preview
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceSubtle,
-                border = BorderStroke(1.dp, colors.line),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { previewExpanded = !previewExpanded }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "实时简报预览",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.ink,
-                            )
-                            DreaminaStatusBadge(
-                                text = "将发送给 AI 导演",
-                                tone = BadgeTone.Brand,
-                            )
-                        }
-                        Icon(
-                            imageVector = if (previewExpanded) {
-                                StudioIcons.ExpandLess
-                            } else {
-                                StudioIcons.ExpandMore
-                            },
-                            contentDescription = if (previewExpanded) "收起预览" else "展开预览",
-                            tint = colors.muted,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = previewExpanded) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.lineSoft),
-                        ) {
-                            Text(
-                                text = liveBriefPreview,
-                                modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
                 }
             }
         }
-
         Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
+        DreaminaPrimaryButton(
+            text = "交给 AI 导演",
+            onClick = onSubmitToDirector,
+            enabled = !isUploadingAsset,
+            loading = isUploadingAsset,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DreaminaSecondaryButton(
-                text = "取消",
-                onClick = onDismiss,
-                modifier = Modifier.height(48.dp),
-                borderColor = colors.lineHover,
-            )
-            DreaminaPrimaryButton(
-                text = "交给 AI 导演",
-                onClick = onSubmitToDirector,
-                enabled = !isUploadingAsset,
-                loading = isUploadingAsset,
-                modifier = Modifier.weight(1f),
-                leadingIcon = {
-                    Icon(
-                        imageVector = StudioIcons.MovieCreation,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-            )
-        }
+        )
     }
 
     if (showAssetPicker) {
@@ -374,100 +223,46 @@ private fun BriefAssetRow(
     onRemove: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.line),
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            BriefAssetThumbnail(
-                asset = asset,
-                serverConfig = serverConfig,
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+        BriefAssetThumbnail(
+            asset = asset,
+            serverConfig = serverConfig,
+            modifier = Modifier.size(44.dp).clip(MaterialTheme.shapes.small),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = asset.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = asset.name,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    DreaminaStatusBadge(
-                        text = asset.category.label,
-                        tone = if (asset.category == LibraryCategory.CHARACTER) {
-                            BadgeTone.Brand
-                        } else {
-                            BadgeTone.Warm
-                        },
-                    )
-                }
-
-                if (asset.category == LibraryCategory.CHARACTER) {
-                    OutlinedTextField(
+            if (asset.category == LibraryCategory.CHARACTER) {
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (roleValue.isEmpty()) {
+                        Text("写上对应的角色，如：星见雅", style = MaterialTheme.typography.bodySmall, color = colors.faint, maxLines = 1)
+                    }
+                    BasicTextField(
                         value = roleValue,
                         onValueChange = { if (it.length <= 40) onRoleChange(it) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${asset.name}对应的角色" },
                         singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = "对应角色（如：星见雅）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.faint,
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = colors.ink,
-                            unfocusedTextColor = colors.ink,
-                            focusedContainerColor = colors.surfaceSubtle,
-                            unfocusedContainerColor = colors.surfaceSubtle,
-                            focusedBorderColor = colors.brand,
-                            unfocusedBorderColor = colors.lineSoft,
-                            cursorColor = colors.brand,
-                        ),
-                    )
-                } else {
-                    Text(
-                        text = "场景参考 · 作为环境与氛围基调",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.ink),
+                        cursorBrush = SolidColor(colors.ink),
                     )
                 }
-            }
-            Surface(
-                onClick = onRemove,
-                shape = CircleShape,
-                color = colors.surfaceSubtle,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = StudioIcons.Close,
-                        contentDescription = "移除 ${asset.name}",
-                        tint = colors.muted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            } else {
+                Text("场景参考", style = MaterialTheme.typography.bodySmall, color = colors.muted)
             }
         }
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onRemove).semantics { contentDescription = "移除${asset.name}" },
+            contentAlignment = Alignment.Center,
+        ) { Icon(StudioIcons.Close, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) }
     }
 }
 

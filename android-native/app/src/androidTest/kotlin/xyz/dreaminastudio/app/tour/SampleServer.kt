@@ -147,6 +147,14 @@ class SampleServer(private val picture: (String) -> ByteArray) {
             ),
         )
         path == "auth/me/mfa" -> ok(MfaStatusResponse.serializer(), MfaStatusResponse())
+        path == "auth/me/mfa/setup" -> ok(
+            MfaSetupResponse.serializer(),
+            MfaSetupResponse(
+                secret = "EXAMPLE2SAMPLE3KEY",
+                otpauthUri = "otpauth://totp/sample",
+                recoveryCodes = List(8) { "sample-%02d".format(it + 1) },
+            ),
+        )
         else -> MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json")
             .setBody("""{"detail":"not found"}""")
     }
