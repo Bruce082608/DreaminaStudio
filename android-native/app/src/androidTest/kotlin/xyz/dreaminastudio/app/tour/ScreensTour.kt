@@ -29,13 +29,14 @@ class ScreensTour {
     private val device = UiDevice.getInstance(instrumentation)
     private val args = InstrumentationRegistry.getArguments()
     private val problems = mutableListOf<String>()
+    private lateinit var server: SampleServer
 
     @Test
     fun walk() {
         val tour = args.getString("tour") ?: "create"
         val theme = args.getString("theme") ?: "light"
         val samples = instrumentation.context.assets
-        val server = SampleServer { name -> samples.open("sample/$name").use { it.readBytes() } }
+        server = SampleServer { name -> samples.open("sample/$name").use { it.readBytes() } }
         server.start()
         val folder = "$PICTURES/$theme"
         shell("mkdir -p $folder")
@@ -85,8 +86,11 @@ class ScreensTour {
             // Taps, drags and holds that don't wait for the screen to settle, for clips.
             "quick" -> tapNow(argument, line)
             "drag" -> argument.split(' ').let { (points, ms) -> at(points).let { (x, y, toX, toY) -> shell("input swipe $x $y $toX $toY $ms") } }
-            "speed" -> listOf("animator_duration_scale", "window_animation_scale", "transition_animation_scale")
-                .forEach { shell("settings put global $it $argument") }
+            "speed" -> {
+                listOf("animator_duration_scale", "window_animation_scale", "transition_animation_scale")
+                    .forEach { shell("settings put global $it $argument") }
+                server.replyPace = 90L * argument.toLong()
+            }
             "film" -> startFilm(argument)
             "cut" -> stopFilm()
             "type" -> find(By.clazz("android.widget.EditText"), line)?.text = argument

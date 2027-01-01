@@ -22,7 +22,7 @@ import xyz.dreaminastudio.core.network.DreaminaJson
  * An in-process server with made-up content, so that every screen can be opened
  * and photographed without an account, a network or a real person's data.
  */
-class SampleServer(private val replyPace: Long = 90, private val picture: (String) -> ByteArray) {
+class SampleServer(var replyPace: Long = 90, private val picture: (String) -> ByteArray) {
     private val server = MockWebServer()
     private val json = DreaminaJson.instance
     private val now = System.currentTimeMillis() / 1000.0

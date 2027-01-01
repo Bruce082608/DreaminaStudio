@@ -230,7 +230,7 @@ fun StudioStage(
             ) { content(stage) }
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
-                    alpha = (((at.value - 0.55f) / 0.45f) * (1f - 2.5f * away())).coerceIn(0f, 1f)
+                    alpha = (((at.value - 0.55f) / 0.45f) * (1f - 2.5f * away())).coerceIn(0.01f, 1f)
                 },
             ) { chrome(stage) }
         }

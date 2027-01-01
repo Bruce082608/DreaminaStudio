@@ -111,35 +111,38 @@ class StudioMotion private constructor(val on: Boolean) {
     /** For text making way for other text in the same spot: gone before the new one can be read. */
     private fun <T> clear(): FiniteAnimationSpec<T> = tween(80)
 
+    /** Starts just above nothing: a screen reader would take a page that begins at zero for hidden, and keep doing so. */
+    fun come(delay: Int = 0): EnterTransition = fadeIn(appear(delay), initialAlpha = Barely)
+
     private fun enter(make: () -> EnterTransition) = if (on) make() else EnterTransition.None
     private fun exit(make: () -> ExitTransition) = if (on) make() else ExitTransition.None
     private val offset = IntOffset.VisibilityThreshold
     private val size = IntSize.VisibilityThreshold
 
     /** From below and back down: floating buttons, notes at the bottom. */
-    val rise = enter { fadeIn(appear()) + slideInVertically(slide(offset)) { it / 2 } }
+    val rise = enter { come() + slideInVertically(slide(offset)) { it / 2 } }
     val sink = exit { fadeOut(vanish()) + slideOutVertically(page(offset)) { it / 2 } }
 
     /** From above and back up: banners. */
-    val drop = enter { fadeIn(appear()) + slideInVertically(slide(offset)) { -it / 2 } }
+    val drop = enter { come() + slideInVertically(slide(offset)) { -it / 2 } }
     val lift = exit { fadeOut(vanish()) + slideOutVertically(page(offset)) { -it / 2 } }
 
     /** In place, for small round things. */
-    val pop = enter { fadeIn(appear()) + scaleIn(slide(), initialScale = 0.7f) }
+    val pop = enter { come() + scaleIn(slide(), initialScale = 0.7f) }
     val unpop = exit { fadeOut(vanish()) + scaleOut(vanish(), targetScale = 0.8f) }
 
     /** Pushes what is below it down, and gives the room back. */
-    val unfold = enter { expandVertically(morph(size), Alignment.Top) + fadeIn(appear(40)) }
+    val unfold = enter { expandVertically(morph(size), Alignment.Top) + come(40) }
     val fold = exit { shrinkVertically(morph(size), Alignment.Top) + fadeOut(vanish()) }
 
-    val show = enter { fadeIn(appear()) }
+    val show = enter { come() }
     val hide = exit { fadeOut(vanish()) }
 
     /** Between neighbours, such as the tabs: the old page goes at once, the new one comes from its side. */
     fun sideways(forward: Boolean): ContentTransform {
         val way = if (forward) 1 else -1
         return ContentTransform(
-            enter { fadeIn(appear(50)) + slideInHorizontally(page(offset)) { way * it / 10 } },
+            enter { come(50) + slideInHorizontally(page(offset)) { way * it / 10 } },
             exit { fadeOut(clear()) + slideOutHorizontally(page(offset)) { -way * it / 24 } },
             sizeTransform = null,
         )
@@ -149,7 +152,7 @@ class StudioMotion private constructor(val on: Boolean) {
     fun deeper(inwards: Boolean): ContentTransform {
         val way = if (inwards) 1 else -1
         return ContentTransform(
-            enter { fadeIn(appear(50)) + slideInHorizontally(page(offset)) { way * it / 4 } },
+            enter { come(50) + slideInHorizontally(page(offset)) { way * it / 4 } },
             exit { fadeOut(clear()) + slideOutHorizontally(page(offset)) { -way * it / 6 } },
             targetContentZIndex = if (inwards) 1f else 0f,
             sizeTransform = null,
@@ -159,7 +162,7 @@ class StudioMotion private constructor(val on: Boolean) {
     /** One state for another in the same place. */
     fun through(): ContentTransform =
         ContentTransform(
-            enter { fadeIn(appear(60)) + scaleIn(appear(60), initialScale = 0.97f) }, exit { fadeOut(clear()) }, sizeTransform = null,
+            enter { come(60) + scaleIn(appear(60), initialScale = 0.97f) }, exit { fadeOut(clear()) }, sizeTransform = null,
         )
 
     internal companion object {
@@ -178,9 +181,9 @@ class StudioPageFade internal constructor(
     private val content: State<Float>,
     private val shift: State<Float>,
 ) {
-    internal val frame = Modifier.graphicsLayer { alpha = backdrop.value }
+    internal val frame = Modifier.graphicsLayer { alpha = backdrop.value.coerceAtLeast(Barely) }
     internal val inside = Modifier.graphicsLayer {
-        alpha = content.value
+        alpha = content.value.coerceAtLeast(Barely)
         translationX = shift.value * density
     }
 }
@@ -225,6 +228,8 @@ fun <T : Comparable<T>> StudioTabs(selected: T, modifier: Modifier = Modifier, c
     }
 }
 
+private const val Barely = 0.01f
+
 /** Swaps one state of a page for another with a quiet cross-fade. */
 @Composable
 fun <T> StudioSwap(
@@ -253,7 +258,7 @@ fun <T> StudioMorph(
     AnimatedContent(
         targetState = state, modifier = modifier,
         transitionSpec = {
-            (if (motion.on) fadeIn(motion.appear(40)) togetherWith fadeOut(motion.vanish()) else EnterTransition.None togetherWith ExitTransition.None)
+            (if (motion.on) motion.come(40) togetherWith fadeOut(motion.vanish()) else EnterTransition.None togetherWith ExitTransition.None)
                 .using(SizeTransform(clip = false) { _, _ -> motion.morph(IntSize.VisibilityThreshold) })
         },
         contentAlignment = contentAlignment, label = "morph",
@@ -318,7 +323,7 @@ fun Modifier.studioResize(): Modifier {
 // ---------- Lists ----------
 
 private fun studioItemSpecs(motion: StudioMotion) = Triple(
-    motion.appear<Float>(), spring(0.9f, 420f, IntOffset.VisibilityThreshold), motion.vanish<Float>(),
+    motion.appear<Float>(60), spring(0.9f, 420f, IntOffset.VisibilityThreshold), motion.vanish<Float>(),
 )
 
 /** Rows fade in, make room for each other and close the gap they leave. */
@@ -353,7 +358,7 @@ fun Modifier.studioArrive(enabled: Boolean = true, rise: Dp = 10.dp): Modifier {
     val at = remember { Animatable(if (enabled && motion.on) 0f else 1f) }
     LaunchedEffect(Unit) { if (at.value < 1f) at.animateTo(1f, spring(1f, 300f)) }
     return graphicsLayer {
-        alpha = at.value
+        alpha = at.value.coerceAtLeast(Barely)
         translationY = (1f - at.value) * rise.toPx()
     }
 }

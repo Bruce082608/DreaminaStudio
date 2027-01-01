@@ -179,10 +179,12 @@ fun StudioMenu(
                 transformOrigin = origin
                 // Fades each part by itself, so the shadow is not cut off at the edge of a layer.
                 compositingStrategy = CompositingStrategy.ModulateAlpha
+                // Only once the menu is solid: a shadow shows through anything lighter.
+                shadowElevation = 8.dp.toPx() * ((v - 0.5f) / 0.5f).coerceIn(0f, 1f)
+                this.shape = shape
             },
             shape = shape,
             color = colors.surfaceElevated,
-            shadowElevation = 8.dp,
             border = BorderStroke(1.2.dp, colors.line),
         ) {
             Column(modifier.width(width).verticalScroll(rememberScrollState()).padding(vertical = 8.dp), content = content)

@@ -12,8 +12,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import kotlin.math.exp
 import kotlin.math.max
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.model.DirectorUiMessage
@@ -84,6 +86,7 @@ internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMes
     }
     LaunchedEffect(follow, follow.atEnd, motion) {
         if (!follow.atEnd) return@LaunchedEffect
+        val slow = systemSlowness()
         var before = 0L
         while (true) {
             val info = list.layoutInfo
@@ -97,7 +100,7 @@ internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMes
                 }
                 gap > 0.5f -> {
                     val now = withFrameNanos { it }
-                    val seconds = if (before == 0L) 1f / 60f else ((now - before) / 1e9f).coerceIn(0f, 0.05f)
+                    val seconds = (if (before == 0L) 1f / 60f else ((now - before) / 1e9f).coerceIn(0f, 0.05f)) / slow
                     before = now
                     // Close the gap by the same share in the same time, whatever the frame rate.
                     val share = if (motion.on && placed[0]) 1f - exp(-11f * seconds) else 1f
@@ -130,6 +133,7 @@ internal fun rememberFlowingLength(text: String, streaming: Boolean): Int {
             shown = latest.value.length
             return@LaunchedEffect
         }
+        val slow = systemSlowness()
         var at = shown.toFloat()
         var before = withFrameNanos { it }
         while (true) {
@@ -142,7 +146,7 @@ internal fun rememberFlowingLength(text: String, streaming: Boolean): Int {
                 continue
             }
             val now = withFrameNanos { it }
-            val seconds = ((now - before) / 1e9f).coerceIn(0f, 0.05f)
+            val seconds = ((now - before) / 1e9f).coerceIn(0f, 0.05f) / slow
             before = now
             at += max(left * 5.5f, 24f) * seconds
             shown = at.toInt().coerceAtMost(latest.value.length)
@@ -150,3 +154,7 @@ internal fun rememberFlowingLength(text: String, streaming: Boolean): Int {
     }
     return if (on) shown.coerceAtMost(text.length) else text.length
 }
+
+/** The animator speed from the system's developer settings, which these two loops follow like any other animation. */
+private suspend fun systemSlowness(): Float =
+    (currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f).coerceAtLeast(0.05f)

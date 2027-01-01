@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -197,7 +196,7 @@ fun TasksScreen(
         center = {
             AnimatedVisibility(
                 visible = showSearch,
-                enter = if (motion.on) fadeIn(motion.appear()) + slideInHorizontally(motion.page(IntOffset.VisibilityThreshold)) { it / 6 } else EnterTransition.None,
+                enter = if (motion.on) motion.come() + slideInHorizontally(motion.page(IntOffset.VisibilityThreshold)) { it / 6 } else EnterTransition.None,
                 exit = motion.hide,
             ) {
                 val focus = LocalFocusManager.current

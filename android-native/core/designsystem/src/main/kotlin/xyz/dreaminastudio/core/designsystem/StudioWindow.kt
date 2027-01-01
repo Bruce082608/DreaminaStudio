@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.core.designsystem
 
+import android.graphics.Color
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
@@ -37,6 +38,12 @@ fun StudioStageMotion() {
 internal fun StudioStageWindow() {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     SideEffect {
+        // Otherwise the system paints its bars black before the picture has started to grow.
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
         window.attributes = window.attributes.apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

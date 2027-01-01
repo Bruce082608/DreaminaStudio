@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -621,7 +620,7 @@ private fun DirectorMessageItem(
         AnimatedVisibility(
             visible = settled && reply.isNotEmpty(),
             // Waits for the last words to surface.
-            enter = fadeIn(DreaminaTheme.motion.appear(320)), exit = DreaminaTheme.motion.hide,
+            enter = DreaminaTheme.motion.come(320), exit = DreaminaTheme.motion.hide,
         ) { CopyReplyButton(reply) }
     }
 }

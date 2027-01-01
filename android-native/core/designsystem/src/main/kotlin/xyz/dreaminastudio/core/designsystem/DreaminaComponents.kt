@@ -5,7 +5,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
@@ -145,7 +144,7 @@ private fun ButtonBody(text: String, loading: Boolean, leadingIcon: (@Composable
     ) {
         AnimatedVisibility(
             visible = loading || leadingIcon != null,
-            enter = if (motion.on) fadeIn(motion.appear()) + expandHorizontally(motion.morph(IntSize.VisibilityThreshold)) else EnterTransition.None,
+            enter = if (motion.on) motion.come() + expandHorizontally(motion.morph(IntSize.VisibilityThreshold)) else EnterTransition.None,
             exit = if (motion.on) fadeOut(motion.vanish()) + shrinkHorizontally(motion.morph(IntSize.VisibilityThreshold)) else ExitTransition.None,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
