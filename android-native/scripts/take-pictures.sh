@@ -25,7 +25,7 @@ walk() {
     xyz.dreaminastudio.app.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee -a out/tour.log
 }
 for theme in light dark; do
-  for tour in create tasks director assets inspiration settings; do walk "$tour" "$theme"; done
+  for tour in create tasks director assets inspiration settings wallpaper; do walk "$tour" "$theme"; done
   walk guest "$theme" true
 done
 adb logcat -d -b crash | tail -200 > out/crash.log

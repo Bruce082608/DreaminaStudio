@@ -418,7 +418,7 @@ fun DreaminaVideoPlayer(
                                 DreaminaGlassIconButton(
                                     onClick = { isMuted = !isMuted },
                                     size = 36.dp,
-                                    contentColor = if (isMuted) Color.White else Color.White,
+                                    contentColor = Color.White,
                                 ) {
                                     Icon(
                                         imageVector = if (isMuted) {

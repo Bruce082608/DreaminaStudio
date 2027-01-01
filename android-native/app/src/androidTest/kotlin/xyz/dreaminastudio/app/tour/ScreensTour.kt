@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import xyz.dreaminastudio.app.DreaminaApplication
 import xyz.dreaminastudio.app.MainActivity
+import xyz.dreaminastudio.core.model.AppearanceSettings
 import xyz.dreaminastudio.core.model.ThemeMode
 
 /**
@@ -42,7 +43,9 @@ class ScreensTour {
             val container = (instrumentation.targetContext.applicationContext as DreaminaApplication).container
             instrumentation.runOnMainSync {
                 container.serverConfigStore.saveConfig(server.url, "")
-                container.themePreferenceStore.setThemeMode(if (theme == "dark") ThemeMode.DARK else ThemeMode.LIGHT)
+                container.themePreferenceStore.updateAppearance(
+                    AppearanceSettings(themeMode = if (theme == "dark") ThemeMode.DARK else ThemeMode.LIGHT),
+                )
             }
             if (args.getString("guest") == "true") container.tokenStore.clearToken() else container.tokenStore.saveToken("sample-token")
             instrumentation.targetContext.startActivity(
