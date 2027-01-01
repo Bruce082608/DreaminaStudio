@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,7 +132,7 @@ fun StudioStage(
                     scope.launch { drag.animateTo(Offset.Zero, motion.page(Offset(0.5f, 0.5f))) }
                     scope.launch { pull.animateTo(0f, motion.page(0.001f)) }
                     scope.launch {
-                        at.animateTo(0f, motion.page(0.002f))
+                        at.animateTo(0f, motion.page(0.004f))
                         currentClosed()
                     }
                 }
@@ -152,8 +153,10 @@ fun StudioStage(
         onDismissRequest = stage.close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        val onBlack by remember { derivedStateOf { at.value > 0.45f } }
+        val gone by remember { derivedStateOf { leaving && at.value < 0.12f } }
         StudioStageMotion()
-        StudioStageWindow()
+        StudioStageWindow(onBlack, gone)
         PredictiveBackHandler { events ->
             try {
                 events.collect { if (motion.on) pull.snapTo(it.progress) }

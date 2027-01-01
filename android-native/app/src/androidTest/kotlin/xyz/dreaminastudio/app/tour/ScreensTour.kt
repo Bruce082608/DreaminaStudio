@@ -10,6 +10,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -108,11 +109,19 @@ class ScreensTour {
 
     private fun find(selector: BySelector, line: String) = device.wait(Until.findObject(selector), 5000)
         ?: null.also {
-            problems += "not found: $line"
-            // What the screen offers to a screen reader at this moment.
-            shell("mkdir -p $PICTURES/missing")
-            shell("uiautomator dump $PICTURES/missing/${args.getString("tour")}-${problems.size}.xml")
+            problems += "not found: $line\non offer: ${onOffer()}"
         }
+
+    /** What the screen offers to a screen reader at this moment, in short. */
+    private fun onOffer(): String {
+        val dump = ByteArrayOutputStream().also { runCatching { device.dumpWindowHierarchy(it) } }.toString()
+        return Regex("<node [^>]*>").findAll(dump).mapNotNull { node ->
+            fun of(name: String) = Regex(" $name=\"([^\"]*)\"").find(node.value)?.groupValues?.get(1).orEmpty()
+            val words = listOf(of("text"), of("content-desc")).filter { it.isNotEmpty() }.joinToString("/")
+            val tap = if (of("clickable") == "true") "*" else ""
+            if (words.isEmpty() && tap.isEmpty()) null else "$tap$words${of("bounds")}"
+        }.joinToString(" | ")
+    }
 
     private fun tap(selector: BySelector, line: String) {
         find(selector, line)?.visibleCenter?.let { point: Point -> device.click(point.x, point.y) }
