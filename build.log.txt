@@ -1,0 +1,384 @@
+
+Welcome to Gradle 9.8.2!
+
+Here are the highlights of this release:
+ - Java 27 support
+ - Maven mirror settings reuse
+ - Linked problem locations in build output
+
+For more details see https://docs.gradle.org/9.8.2/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.8.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :core:media:preBuild UP-TO-DATE
+> Task :core:designsystem:preBuild UP-TO-DATE
+> Task :core:media:preDebugBuild UP-TO-DATE
+> Task :core:designsystem:preDebugBuild UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :core:model:preBuild UP-TO-DATE
+> Task :app:preDebugBuild UP-TO-DATE
+> Task :core:model:preDebugBuild UP-TO-DATE
+> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
+> Task :core:media:processDebugNavigationResources FROM-CACHE
+> Task :core:model:processDebugNavigationResources FROM-CACHE
+> Task :app:generateDebugBuildConfig FROM-CACHE
+> Task :core:updater:preBuild UP-TO-DATE
+> Task :core:network:preBuild UP-TO-DATE
+> Task :core:updater:preDebugBuild UP-TO-DATE
+> Task :core:network:preDebugBuild UP-TO-DATE
+> Task :core:network:processDebugNavigationResources FROM-CACHE
+> Task :feature:assets:preBuild UP-TO-DATE
+> Task :feature:assets:preDebugBuild UP-TO-DATE
+> Task :core:updater:processDebugNavigationResources FROM-CACHE
+> Task :feature:auth:preBuild UP-TO-DATE
+> Task :feature:auth:preDebugBuild UP-TO-DATE
+> Task :app:generateDebugResources FROM-CACHE
+> Task :feature:assets:processDebugNavigationResources FROM-CACHE
+> Task :feature:auth:processDebugNavigationResources FROM-CACHE
+> Task :core:designsystem:processDebugNavigationResources
+> Task :feature:create:preBuild UP-TO-DATE
+> Task :feature:create:preDebugBuild UP-TO-DATE
+> Task :feature:director:preBuild UP-TO-DATE
+> Task :feature:director:preDebugBuild UP-TO-DATE
+> Task :feature:inspiration:preBuild UP-TO-DATE
+> Task :feature:inspiration:preDebugBuild UP-TO-DATE
+> Task :feature:director:processDebugNavigationResources FROM-CACHE
+> Task :feature:inspiration:processDebugNavigationResources FROM-CACHE
+> Task :feature:create:processDebugNavigationResources FROM-CACHE
+> Task :feature:profile:preBuild UP-TO-DATE
+> Task :feature:profile:preDebugBuild UP-TO-DATE
+> Task :feature:tasks:preBuild UP-TO-DATE
+> Task :feature:tasks:preDebugBuild UP-TO-DATE
+> Task :feature:profile:processDebugNavigationResources FROM-CACHE
+> Task :feature:tasks:processDebugNavigationResources FROM-CACHE
+> Task :core:model:generateDebugResources FROM-CACHE
+> Task :core:designsystem:generateDebugResources
+> Task :app:packageDebugResources FROM-CACHE
+> Task :core:media:generateDebugResources FROM-CACHE
+> Task :core:model:packageDebugResources FROM-CACHE
+> Task :core:media:packageDebugResources FROM-CACHE
+> Task :core:designsystem:packageDebugResources
+> Task :app:processDebugNavigationResources FROM-CACHE
+> Task :core:media:parseDebugLocalResources FROM-CACHE
+> Task :core:media:generateDebugRFile FROM-CACHE
+> Task :core:network:generateDebugResources FROM-CACHE
+> Task :core:model:parseDebugLocalResources FROM-CACHE
+> Task :core:network:packageDebugResources FROM-CACHE
+> Task :core:network:parseDebugLocalResources FROM-CACHE
+> Task :core:model:generateDebugRFile FROM-CACHE
+> Task :core:network:generateDebugRFile FROM-CACHE
+> Task :core:network:javaPreCompileDebug FROM-CACHE
+> Task :core:media:javaPreCompileDebug FROM-CACHE
+> Task :core:updater:generateDebugResources FROM-CACHE
+> Task :core:updater:packageDebugResources FROM-CACHE
+> Task :core:updater:parseDebugLocalResources FROM-CACHE
+> Task :core:updater:generateDebugRFile FROM-CACHE
+> Task :core:updater:javaPreCompileDebug FROM-CACHE
+> Task :feature:assets:generateDebugResources FROM-CACHE
+> Task :feature:assets:packageDebugResources FROM-CACHE
+> Task :feature:assets:parseDebugLocalResources FROM-CACHE
+> Task :feature:assets:generateDebugRFile FROM-CACHE
+> Task :feature:assets:javaPreCompileDebug FROM-CACHE
+> Task :feature:auth:generateDebugResources FROM-CACHE
+> Task :feature:auth:packageDebugResources FROM-CACHE
+> Task :core:designsystem:javaPreCompileDebug FROM-CACHE
+> Task :feature:auth:parseDebugLocalResources FROM-CACHE
+> Task :feature:auth:generateDebugRFile FROM-CACHE
+> Task :feature:auth:javaPreCompileDebug FROM-CACHE
+> Task :feature:create:generateDebugResources FROM-CACHE
+> Task :feature:create:packageDebugResources FROM-CACHE
+> Task :feature:create:parseDebugLocalResources FROM-CACHE
+> Task :feature:create:generateDebugRFile FROM-CACHE
+> Task :feature:create:javaPreCompileDebug FROM-CACHE
+> Task :app:parseDebugLocalResources FROM-CACHE
+> Task :feature:director:generateDebugResources FROM-CACHE
+> Task :app:generateDebugRFile FROM-CACHE
+> Task :feature:director:packageDebugResources FROM-CACHE
+> Task :feature:inspiration:generateDebugResources FROM-CACHE
+> Task :feature:director:parseDebugLocalResources FROM-CACHE
+> Task :feature:inspiration:packageDebugResources FROM-CACHE
+> Task :feature:director:generateDebugRFile FROM-CACHE
+> Task :feature:inspiration:parseDebugLocalResources FROM-CACHE
+> Task :feature:director:javaPreCompileDebug FROM-CACHE
+> Task :feature:inspiration:generateDebugRFile FROM-CACHE
+> Task :core:designsystem:parseDebugLocalResources
+> Task :core:model:compileDebugKotlin FROM-CACHE
+> Task :feature:inspiration:javaPreCompileDebug FROM-CACHE
+> Task :feature:profile:generateDebugResources FROM-CACHE
+> Task :core:model:javaPreCompileDebug FROM-CACHE
+> Task :feature:tasks:generateDebugResources FROM-CACHE
+> Task :core:model:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:profile:packageDebugResources FROM-CACHE
+> Task :feature:tasks:packageDebugResources FROM-CACHE
+> Task :feature:profile:parseDebugLocalResources FROM-CACHE
+> Task :feature:tasks:parseDebugLocalResources FROM-CACHE
+> Task :feature:profile:generateDebugRFile FROM-CACHE
+> Task :feature:tasks:generateDebugRFile FROM-CACHE
+> Task :feature:profile:javaPreCompileDebug FROM-CACHE
+> Task :feature:tasks:javaPreCompileDebug FROM-CACHE
+> Task :core:designsystem:generateDebugAssets UP-TO-DATE
+> Task :app:javaPreCompileDebug FROM-CACHE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :core:media:generateDebugAssets UP-TO-DATE
+> Task :core:designsystem:generateDebugRFile
+> Task :core:model:generateDebugAssets UP-TO-DATE
+> Task :core:designsystem:mergeDebugAssets
+> Task :core:network:generateDebugAssets UP-TO-DATE
+> Task :core:model:mergeDebugAssets
+> Task :core:updater:generateDebugAssets UP-TO-DATE
+> Task :core:media:mergeDebugAssets
+> Task :feature:assets:generateDebugAssets UP-TO-DATE
+> Task :core:updater:mergeDebugAssets
+> Task :feature:auth:generateDebugAssets UP-TO-DATE
+> Task :feature:assets:mergeDebugAssets
+> Task :feature:create:generateDebugAssets UP-TO-DATE
+> Task :feature:auth:mergeDebugAssets
+> Task :feature:director:generateDebugAssets UP-TO-DATE
+> Task :core:network:mergeDebugAssets
+> Task :feature:create:mergeDebugAssets
+> Task :feature:inspiration:generateDebugAssets UP-TO-DATE
+> Task :feature:profile:generateDebugAssets UP-TO-DATE
+> Task :feature:director:mergeDebugAssets
+> Task :feature:tasks:generateDebugAssets UP-TO-DATE
+> Task :feature:inspiration:mergeDebugAssets
+> Task :feature:profile:mergeDebugAssets
+> Task :core:model:bundleLibCompileToJarDebug
+> Task :feature:tasks:mergeDebugAssets
+> Task :app:generateDebugGlobalSynthetics FROM-CACHE
+> Task :core:designsystem:writeDebugAarMetadata
+> Task :core:model:processDebugJavaRes
+> Task :app:mergeDebugAssets
+> Task :app:compressDebugAssets FROM-CACHE
+> Task :core:network:compileDebugKotlin FROM-CACHE
+> Task :core:model:bundleLibRuntimeToDirDebug
+> Task :core:network:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:network:processDebugJavaRes
+> Task :core:network:bundleLibCompileToJarDebug
+> Task :app:checkDebugDuplicateClasses
+> Task :app:desugarDebugFileDependencies FROM-CACHE
+> Task :core:network:bundleLibRuntimeToDirDebug
+> Task :core:updater:compileDebugKotlin FROM-CACHE
+> Task :core:updater:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:updater:processDebugJavaRes
+> Task :core:updater:bundleLibCompileToJarDebug
+> Task :core:updater:bundleLibRuntimeToDirDebug
+> Task :core:media:writeDebugAarMetadata
+> Task :core:network:writeDebugAarMetadata
+> Task :core:model:writeDebugAarMetadata
+> Task :core:updater:writeDebugAarMetadata
+> Task :feature:assets:writeDebugAarMetadata
+> Task :feature:auth:writeDebugAarMetadata
+> Task :feature:create:writeDebugAarMetadata
+> Task :feature:director:writeDebugAarMetadata
+> Task :feature:inspiration:writeDebugAarMetadata
+> Task :feature:tasks:writeDebugAarMetadata
+> Task :feature:profile:writeDebugAarMetadata
+> Task :core:media:extractDeepLinksDebug FROM-CACHE
+> Task :core:model:extractDeepLinksDebug FROM-CACHE
+> Task :core:media:processDebugManifest FROM-CACHE
+> Task :core:network:extractDeepLinksDebug FROM-CACHE
+> Task :core:model:processDebugManifest FROM-CACHE
+> Task :core:updater:extractDeepLinksDebug FROM-CACHE
+> Task :core:network:processDebugManifest FROM-CACHE
+> Task :feature:assets:extractDeepLinksDebug FROM-CACHE
+> Task :feature:assets:processDebugManifest FROM-CACHE
+> Task :feature:auth:extractDeepLinksDebug FROM-CACHE
+> Task :feature:auth:processDebugManifest FROM-CACHE
+> Task :core:updater:processDebugManifest FROM-CACHE
+> Task :feature:create:extractDeepLinksDebug FROM-CACHE
+> Task :feature:create:processDebugManifest FROM-CACHE
+> Task :feature:director:extractDeepLinksDebug FROM-CACHE
+> Task :feature:inspiration:extractDeepLinksDebug FROM-CACHE
+> Task :feature:director:processDebugManifest FROM-CACHE
+> Task :feature:profile:extractDeepLinksDebug FROM-CACHE
+> Task :feature:inspiration:processDebugManifest FROM-CACHE
+> Task :feature:tasks:extractDeepLinksDebug FROM-CACHE
+> Task :feature:profile:processDebugManifest FROM-CACHE
+> Task :feature:tasks:processDebugManifest FROM-CACHE
+> Task :core:media:mapDebugSourceSetPaths
+> Task :core:model:mapDebugSourceSetPaths
+> Task :core:media:compileDebugLibraryResources FROM-CACHE
+> Task :core:model:compileDebugLibraryResources FROM-CACHE
+> Task :core:updater:mapDebugSourceSetPaths
+> Task :core:network:mapDebugSourceSetPaths
+> Task :core:network:compileDebugLibraryResources FROM-CACHE
+> Task :core:updater:compileDebugLibraryResources FROM-CACHE
+> Task :feature:auth:mapDebugSourceSetPaths
+> Task :feature:assets:mapDebugSourceSetPaths
+> Task :feature:auth:compileDebugLibraryResources FROM-CACHE
+> Task :feature:assets:compileDebugLibraryResources FROM-CACHE
+> Task :feature:create:mapDebugSourceSetPaths
+> Task :feature:director:mapDebugSourceSetPaths
+> Task :feature:create:compileDebugLibraryResources FROM-CACHE
+> Task :feature:director:compileDebugLibraryResources FROM-CACHE
+> Task :feature:inspiration:mapDebugSourceSetPaths
+> Task :feature:profile:mapDebugSourceSetPaths
+> Task :feature:profile:compileDebugLibraryResources FROM-CACHE
+> Task :feature:inspiration:compileDebugLibraryResources FROM-CACHE
+> Task :feature:tasks:mapDebugSourceSetPaths
+> Task :feature:tasks:compileDebugLibraryResources FROM-CACHE
+> Task :core:media:mergeDebugJniLibFolders
+> Task :core:media:mergeDebugNativeLibs NO-SOURCE
+> Task :core:model:mergeDebugJniLibFolders
+> Task :core:model:mergeDebugNativeLibs NO-SOURCE
+> Task :core:media:copyDebugJniLibsProjectOnly
+> Task :core:model:copyDebugJniLibsProjectOnly
+> Task :core:network:mergeDebugJniLibFolders
+> Task :core:updater:mergeDebugJniLibFolders
+> Task :core:network:mergeDebugNativeLibs NO-SOURCE
+> Task :core:updater:mergeDebugNativeLibs NO-SOURCE
+> Task :core:network:copyDebugJniLibsProjectOnly
+> Task :core:updater:copyDebugJniLibsProjectOnly
+> Task :feature:assets:mergeDebugJniLibFolders
+> Task :feature:auth:mergeDebugJniLibFolders
+> Task :feature:auth:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:assets:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:auth:copyDebugJniLibsProjectOnly
+> Task :feature:assets:copyDebugJniLibsProjectOnly
+> Task :feature:director:mergeDebugJniLibFolders
+> Task :feature:director:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:create:mergeDebugJniLibFolders
+> Task :feature:create:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:director:copyDebugJniLibsProjectOnly
+> Task :feature:create:copyDebugJniLibsProjectOnly
+> Task :feature:inspiration:mergeDebugJniLibFolders
+> Task :feature:inspiration:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:profile:mergeDebugJniLibFolders
+> Task :feature:inspiration:copyDebugJniLibsProjectOnly
+> Task :feature:profile:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:profile:copyDebugJniLibsProjectOnly
+> Task :feature:tasks:mergeDebugJniLibFolders
+> Task :feature:tasks:mergeDebugNativeLibs NO-SOURCE
+> Task :feature:tasks:copyDebugJniLibsProjectOnly
+> Task :app:mergeExtDexDebug FROM-CACHE
+> Task :app:mapDebugSourceSetPaths
+> Task :app:compileDebugNavigationResources FROM-CACHE
+> Task :app:checkDebugAarMetadata
+> Task :core:designsystem:extractDeepLinksDebug FROM-CACHE
+> Task :core:designsystem:processDebugManifest FROM-CACHE
+> Task :core:designsystem:mapDebugSourceSetPaths
+> Task :core:designsystem:mergeDebugJniLibFolders
+> Task :core:designsystem:mergeDebugNativeLibs NO-SOURCE
+> Task :core:designsystem:copyDebugJniLibsProjectOnly
+> Task :core:designsystem:compileDebugLibraryResources
+> Task :app:createDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksDebug FROM-CACHE
+> Task :app:processDebugMainManifest
+> Task :app:processDebugManifest
+> Task :app:mergeDebugJniLibFolders
+> Task :app:processDebugManifestForPackage
+> Task :app:mergeDebugNativeLibs
+> Task :app:mergeDebugResources
+> Task :app:validateSigningDebug
+> Task :app:writeDebugAppMetadata
+> Task :app:writeDebugSigningConfigVersions
+> Task :app:preDebugAndroidTestBuild SKIPPED
+
+> Task :app:stripDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so. Run with --info option to learn more.
+
+> Task :app:mergeDebugAndroidTestManifest
+> Task :app:processDebugAndroidTestManifest
+> Task :app:generateDebugAndroidTestBuildConfig FROM-CACHE
+> Task :app:generateDebugAndroidTestResources FROM-CACHE
+> Task :app:packageDebugAndroidTestResources FROM-CACHE
+> Task :app:processDebugAndroidTestNavigationResources FROM-CACHE
+> Task :app:parseDebugAndroidTestLocalResources FROM-CACHE
+> Task :app:generateDebugAndroidTestRFile FROM-CACHE
+> Task :app:javaPreCompileDebugAndroidTest FROM-CACHE
+> Task :app:generateDebugAndroidTestAssets UP-TO-DATE
+> Task :app:mergeDebugAndroidTestAssets
+> Task :app:generateDebugAndroidTestGlobalSynthetics FROM-CACHE
+> Task :app:compressDebugAndroidTestAssets
+> Task :app:checkDebugAndroidTestDuplicateClasses
+> Task :app:desugarDebugAndroidTestFileDependencies FROM-CACHE
+> Task :app:mergeExtDexDebugAndroidTest FROM-CACHE
+> Task :app:checkDebugAndroidTestAarMetadata
+> Task :app:mapDebugAndroidTestSourceSetPaths
+> Task :app:compileDebugAndroidTestNavigationResources FROM-CACHE
+> Task :app:mergeDebugAndroidTestResources FROM-CACHE
+> Task :app:processDebugAndroidTestResources FROM-CACHE
+> Task :app:mergeDebugAndroidTestJniLibFolders
+> Task :app:processDebugResources
+> Task :app:mergeDebugAndroidTestNativeLibs NO-SOURCE
+> Task :app:stripDebugAndroidTestDebugSymbols NO-SOURCE
+> Task :app:validateSigningDebugAndroidTest
+> Task :app:writeDebugAndroidTestSigningConfigVersions
+> Task :core:designsystem:compileDebugKotlin
+> Task :core:designsystem:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:designsystem:bundleLibCompileToJarDebug
+> Task :core:designsystem:processDebugJavaRes
+> Task :core:designsystem:bundleLibRuntimeToDirDebug
+> Task :feature:auth:compileDebugKotlin
+> Task :feature:auth:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:auth:bundleLibCompileToJarDebug
+> Task :feature:auth:processDebugJavaRes
+> Task :feature:auth:bundleLibRuntimeToDirDebug
+> Task :core:media:compileDebugKotlin
+> Task :core:media:compileDebugJavaWithJavac NO-SOURCE
+> Task :core:media:bundleLibCompileToJarDebug
+> Task :core:media:processDebugJavaRes
+> Task :feature:assets:compileDebugKotlin
+> Task :feature:assets:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:assets:bundleLibCompileToJarDebug
+> Task :feature:profile:compileDebugKotlin
+> Task :feature:profile:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:profile:bundleLibCompileToJarDebug
+> Task :feature:create:compileDebugKotlin
+> Task :feature:create:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:create:bundleLibCompileToJarDebug
+> Task :feature:assets:processDebugJavaRes
+> Task :feature:create:processDebugJavaRes
+> Task :feature:profile:processDebugJavaRes
+> Task :feature:assets:bundleLibRuntimeToDirDebug
+> Task :feature:create:bundleLibRuntimeToDirDebug
+> Task :feature:inspiration:compileDebugKotlin
+> Task :feature:inspiration:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:inspiration:bundleLibCompileToJarDebug
+> Task :feature:inspiration:processDebugJavaRes
+> Task :feature:inspiration:bundleLibRuntimeToDirDebug
+> Task :core:media:bundleLibRuntimeToDirDebug
+> Task :feature:tasks:compileDebugKotlin
+> Task :feature:tasks:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:profile:bundleLibRuntimeToDirDebug
+> Task :feature:tasks:bundleLibCompileToJarDebug
+> Task :feature:tasks:processDebugJavaRes
+> Task :feature:tasks:bundleLibRuntimeToDirDebug
+> Task :feature:director:compileDebugKotlin
+> Task :feature:director:compileDebugJavaWithJavac NO-SOURCE
+> Task :feature:director:bundleLibCompileToJarDebug
+> Task :feature:director:processDebugJavaRes
+> Task :feature:director:bundleLibRuntimeToDirDebug
+> Task :app:mergeLibDexDebugAndroidTest FROM-CACHE
+> Task :app:mergeLibDexDebug
+> Task :app:compileDebugKotlin
+> Task :app:compileDebugJavaWithJavac
+> Task :app:processDebugJavaRes
+> Task :app:dexBuilderDebug
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:mergeProjectDexDebug
+> Task :app:mergeDebugJavaResource
+> Task :app:packageDebug
+> Task :app:createDebugApkListingFileRedirect
+> Task :app:assembleDebug
+> Task :app:compileDebugAndroidTestKotlin
+> Task :app:compileDebugAndroidTestJavaWithJavac
+> Task :app:processDebugAndroidTestJavaRes
+> Task :app:mergeDebugAndroidTestJavaResource
+> Task :app:dexBuilderDebugAndroidTest
+> Task :app:mergeProjectDexDebugAndroidTest
+> Task :app:packageDebugAndroidTest
+> Task :app:createDebugAndroidTestApkListingFileRedirect
+> Task :app:assembleDebugAndroidTest
+
+[Incubating] Problems report is available at: file:///home/runner/work/DreaminaStudio/DreaminaStudio/android-native/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.8.2/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 1m 12s
+287 actionable tasks: 155 executed, 132 from cache
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.8.2/userguide/configuration_cache_enabling.html

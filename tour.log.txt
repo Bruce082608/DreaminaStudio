@@ -1,0 +1,56 @@
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 59.817
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 31.112
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 32.511
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 56.27
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 30.197
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 32.703
+
+OK (1 test)
+
+
+
+xyz.dreaminastudio.app.tour.ScreensTour:.
+
+Time: 285.23
+
+OK (1 test)
+
+
