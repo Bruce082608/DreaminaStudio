@@ -72,15 +72,8 @@ data class DreaminaColors(
     val cinemaBg: Color = Color(0xFF09090B),
     val shimmerBase: Color = surfaceSubtle,
     val shimmerHighlight: Color = surface,
-    val goldWarm: Color = warm,
-    val goldSoft: Color = warmSoft,
-    val glassSurface: Color = surface.copy(alpha = 0.80f),
-    val glassSurfaceStrong: Color = surfaceElevated.copy(alpha = 0.90f),
-    val glassBorder: Color = line,
-    val glassHighlight: Color = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.82f),
     val ambientGlowPrimary: Color = brand,
     val ambientGlowSecondary: Color = brandLine,
-    val dockBg: Color = surfaceElevated.copy(alpha = 0.88f),
     val dockIndicator: Color = brandSoft,
     /** Round buttons that sit on the page, above the panel. */
     val control: Color = surfaceOpaque,
@@ -142,15 +135,8 @@ val LightDreaminaColors = DreaminaColors(
     cinemaBg = Color(0xFF000000),
     shimmerBase = Color(0xFFEDEDED),
     shimmerHighlight = Color(0xFFF9F9F9),
-    goldWarm = Color(0xFF96631A),
-    goldSoft = Color(0xFFFAF3E7),
-    glassSurface = Color(0xFFFFFFFF),
-    glassSurfaceStrong = Color(0xFFFFFFFF),
-    glassBorder = Color(0xFFEBEBEB),
-    glassHighlight = Color(0xFFEBEBEB),
     ambientGlowPrimary = Color(0xFF355590),
     ambientGlowSecondary = Color(0xFF7C9CCB),
-    dockBg = Color(0xFFFFFFFF),
     dockIndicator = Color(0xFFF2F2F2),
     control = Color(0xFFFFFFFF),
     card = Color(0xFFFFFFFF),
@@ -203,15 +189,8 @@ val DarkDreaminaColors = DreaminaColors(
     cinemaBg = Color(0xFF000000),
     shimmerBase = Color(0xFF282828),
     shimmerHighlight = Color(0xFF343434),
-    goldWarm = Color(0xFFE6B566),
-    goldSoft = Color(0xFF332A1B),
-    glassSurface = Color(0xFF1F1F1F),
-    glassSurfaceStrong = Color(0xFF262626),
-    glassBorder = Color(0xFF363636),
-    glassHighlight = Color(0xFF363636),
     ambientGlowPrimary = Color(0xFF9DBDF2),
     ambientGlowSecondary = Color(0xFF7C9CCB),
-    dockBg = Color(0xFF1F1F1F),
     dockIndicator = Color(0xFF303030),
     control = Color(0xFF2A2A2A),
     card = Color(0xFF262626),
@@ -227,8 +206,6 @@ val DarkDreaminaColors = DreaminaColors(
 
 val LocalDreaminaColors = staticCompositionLocalOf { LightDreaminaColors }
 val LocalAppearanceSettings = staticCompositionLocalOf { AppearanceSettings() }
-val LocalFloatingDockPadding = staticCompositionLocalOf { 0.dp }
-
 private fun harmonizeDreaminaColors(
     isDark: Boolean,
     appearance: AppearanceSettings,
@@ -295,7 +272,6 @@ private fun harmonizeDreaminaColors(
         bg = if (isDark) Color(0xFF121316) else Color(0xFFF1F2F5),
         surface = panel,
         control = accented.control.copy(alpha = 0.90f),
-        glassSurface = panel,
         overWallpaper = true,
     )
 }

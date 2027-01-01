@@ -299,29 +299,6 @@ enum class BadgeTone {
     Success,
 }
 
-@Composable
-fun DreaminaStatusBadge(
-    text: String,
-    modifier: Modifier = Modifier,
-    tone: BadgeTone = BadgeTone.Neutral,
-) {
-    val colors = DreaminaTheme.colors
-    val (bg, fg) = when (tone) {
-        BadgeTone.Neutral -> colors.surfaceSubtle to colors.muted
-        BadgeTone.Brand -> colors.brandSoft to colors.brandInk
-        BadgeTone.Warm -> colors.warmSoft to colors.warmInk
-        BadgeTone.Danger -> colors.dangerSoft to colors.dangerInk
-        BadgeTone.Success -> colors.successSoft to colors.success
-    }
-    Text(
-        text = text,
-        modifier = modifier.background(bg, CircleShape).padding(horizontal = 8.dp, vertical = 2.5.dp),
-        style = MaterialTheme.typography.labelSmall,
-        color = fg,
-        maxLines = 1,
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DreaminaBottomSheet(

@@ -180,6 +180,8 @@ fun MoveToFolderSheet(
     onRequestCreateFolder: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // The server lists 未归档 as a system folder too; it already has its own first row.
+    val others = remember(folders, unfiledKey) { folders.filter { it.key != unfiledKey } }
     val choose: (String) -> Unit = { key ->
         onSelectFolder(key)
         onDismiss()
@@ -199,15 +201,15 @@ fun MoveToFolderSheet(
             item(key = unfiledKey) {
                 StudioCardRow(
                     title = "未归档",
-                    shape = studioRowShape(0, folders.size + 1),
+                    shape = studioRowShape(0, others.size + 1),
                     selected = currentFolderKey.isNullOrBlank() || currentFolderKey == unfiledKey,
                     onClick = { choose(unfiledKey) },
                 )
             }
-            itemsIndexed(folders, key = { _, folder -> folder.key }) { index, folder ->
+            itemsIndexed(others, key = { _, folder -> folder.key }) { index, folder ->
                 StudioCardRow(
                     title = folder.name,
-                    shape = studioRowShape(index + 1, folders.size + 1),
+                    shape = studioRowShape(index + 1, others.size + 1),
                     value = "${folder.runCount} 件",
                     selected = currentFolderKey == folder.key,
                     onClick = { choose(folder.key) },

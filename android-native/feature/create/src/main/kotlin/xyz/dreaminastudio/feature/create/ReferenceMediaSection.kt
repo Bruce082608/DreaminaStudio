@@ -1,14 +1,15 @@
 package xyz.dreaminastudio.feature.create
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,32 +19,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import java.util.Locale
 import kotlin.math.roundToInt
-import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaCard
-import xyz.dreaminastudio.core.designsystem.DreaminaStatusBadge
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.tactilePress
+import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioRoundButton
+import xyz.dreaminastudio.core.designsystem.studioFill
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.ReferenceLimits
 import xyz.dreaminastudio.core.model.UploadedReferenceItem
@@ -152,6 +156,8 @@ fun ReferenceMediaSection(
     }
 }
 
+// ---------- One layout per kind of task ----------
+
 @Composable
 private fun SingleImageReferenceCard(
     item: UploadedReferenceItem?,
@@ -161,107 +167,17 @@ private fun SingleImageReferenceCard(
     onRetry: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DreaminaTheme.colors
-    val shape = RoundedCornerShape(18.dp)
-
-    Surface(
-        onClick = onPick,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(176.dp)
-            .tactilePress(),
-        shape = shape,
-        color = colors.glassSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (item != null) colors.brandLine else colors.glassBorder,
-        ),
-    ) {
-        if (item == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Surface(
-                    modifier = Modifier.size(48.dp),
-                    shape = CircleShape,
-                    color = colors.brandSoft,
-                    border = BorderStroke(1.dp, colors.brandLine),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isUpscale) {
-                                StudioIcons.HighQuality
-                            } else {
-                                StudioIcons.AddPhotoAlternate
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp),
-                            tint = colors.brandInk,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = if (isUpscale) "选择需要高清放大的原图" else "选择参考起始图片",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.ink,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = if (isUpscale) {
-                        "一键智能超分至 2K / 4K / 8K 细节画质"
-                    } else {
-                        "支持 JPG / PNG / WebP，点击从相册选取"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                ReferencePreviewVisual(
-                    item = item,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                UploadOverlayScrim(
-                    item = item,
-                    onRetry = { onRetry(item.localKey) },
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FrostedActionChip(
-                        label = "更换",
-                        onClick = onPick,
-                    )
-                    FrostedCloseButton(
-                        onClick = { onRemove(item.localKey) },
-                    )
-                }
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(10.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceGlass,
-                ) {
-                    Text(
-                        text = item.name,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+    val size = modifier.fillMaxWidth().height(196.dp)
+    if (item == null) {
+        AddTile(
+            label = if (isUpscale) "选择要放大的图片" else "选择起始图片",
+            note = if (isUpscale) "放大到 2K、4K 或 8K" else "JPG、PNG 或 WebP",
+            onClick = onPick,
+            modifier = size,
+        )
+    } else {
+        MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size, onClick = onPick) {
+            TileLabel("更换", Modifier.align(Alignment.BottomStart))
         }
     }
 }
@@ -278,153 +194,25 @@ private fun FramesPairSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-
-    DreaminaCard(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "首尾帧关键画面",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.ink,
-            )
-            DreaminaStatusBadge(
-                text = "${listOfNotNull(firstFrame, lastFrame).size} / 2 帧",
-                tone = if (firstFrame != null && lastFrame != null) {
-                    BadgeTone.Brand
+    val canSwap = firstFrame != null || lastFrame != null
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Triple("首帧", firstFrame, onPickFirst), Triple("尾帧", lastFrame, onPickLast)).forEach { (label, item, pick) ->
+                val size = Modifier.weight(1f).height(164.dp)
+                if (item == null) {
+                    AddTile(label, pick, size)
                 } else {
-                    BadgeTone.Neutral
-                },
+                    MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size, onClick = pick) {
+                        TileLabel(label, Modifier.align(Alignment.BottomStart))
+                    }
+                }
+            }
+        }
+        if (canSwap) {
+            StudioRoundButton(
+                StudioIcons.SwapHoriz, "交换首尾帧", onSwap,
+                modifier = Modifier.align(Alignment.Center), container = colors.surfaceOpaque, outlined = true, size = 40.dp, iconSize = 18.dp,
             )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FrameSlotCard(
-                    slotLabel = "首帧",
-                    item = firstFrame,
-                    onPick = onPickFirst,
-                    onRemove = { firstFrame?.let { onRemove(it.localKey) } },
-                    onRetry = { firstFrame?.let { onRetry(it.localKey) } },
-                    modifier = Modifier.weight(1f),
-                )
-                FrameSlotCard(
-                    slotLabel = "尾帧",
-                    item = lastFrame,
-                    onPick = onPickLast,
-                    onRemove = { lastFrame?.let { onRemove(it.localKey) } },
-                    onRetry = { lastFrame?.let { onRetry(it.localKey) } },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Surface(
-                onClick = onSwap,
-                enabled = firstFrame != null || lastFrame != null,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(36.dp)
-                    .tactilePress(enabled = firstFrame != null || lastFrame != null),
-                shape = CircleShape,
-                color = colors.surfaceElevated,
-                border = BorderStroke(1.dp, colors.lineHover),
-                shadowElevation = 4.dp,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = StudioIcons.SwapHoriz,
-                        contentDescription = "交换首尾帧",
-                        modifier = Modifier.size(18.dp),
-                        tint = if (firstFrame != null || lastFrame != null) {
-                            colors.brandInk
-                        } else {
-                            colors.faint
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FrameSlotCard(
-    slotLabel: String,
-    item: UploadedReferenceItem?,
-    onPick: () -> Unit,
-    onRemove: () -> Unit,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onPick,
-        modifier = modifier
-            .height(144.dp)
-            .tactilePress(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, if (item != null) colors.brandLine else colors.line),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (item == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.AddPhotoAlternate,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = colors.brandInk,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "添加$slotLabel",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                    )
-                }
-            } else {
-                ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
-                UploadOverlayScrim(item = item, onRetry = onRetry)
-                FrostedCloseButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp),
-                )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
-                shape = CircleShape,
-                color = if (item != null) colors.surfaceGlass else colors.surface,
-                border = if (item == null) BorderStroke(1.dp, colors.line) else null,
-            ) {
-                Text(
-                    text = slotLabel,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (item != null) Color.White else colors.muted,
-                )
-            }
         }
     }
 }
@@ -443,175 +231,37 @@ private fun MultimodalTraySection(
     onInsertMention: (tag: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DreaminaTheme.colors
     val totalCount = imageRefs.size + videoRefs.size + audioRefs.size
+    val items = imageRefs.map { Triple("image", it, "@" + it.imageRole) } +
+        videoRefs.mapIndexed { index, item -> Triple("video", item, CreateDraftReducer.buildMentionTag("video", index + 1)) } +
+        audioRefs.mapIndexed { index, item -> Triple("audio", item, CreateDraftReducer.buildMentionTag("audio", index + 1)) }
 
-    val limitSummary = buildString {
-        append("图 ${imageRefs.size}/${limits.imageMax}")
-        if (limits.videoMax > 0) append(" · 视频 ${videoRefs.size}/${limits.videoMax}")
-        if (limits.audioMax > 0) append(" · 音频 ${audioRefs.size}/${limits.audioMax}")
-    }
-
-    DreaminaCard(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "全能参考素材",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.ink,
-            )
-            DreaminaStatusBadge(
-                text = limitSummary,
-                tone = if (totalCount > 0) BadgeTone.Brand else BadgeTone.Neutral,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (limits.imageMax > 0) {
-                AddMediaPill(
-                    icon = StudioIcons.AddPhotoAlternate,
-                    label = "+ 图片",
-                    enabled = imageRefs.size < limits.imageMax && totalCount < limits.totalMax,
-                    onClick = onAddImages,
-                )
-            }
-            if (limits.videoMax > 0) {
-                AddMediaPill(
-                    icon = StudioIcons.Movie,
-                    label = "+ 视频",
-                    enabled = videoRefs.size < limits.videoMax && totalCount < limits.totalMax,
-                    onClick = onAddVideos,
-                )
-            }
-            if (limits.audioMax > 0) {
-                AddMediaPill(
-                    icon = StudioIcons.Audiotrack,
-                    label = "+ 音频",
-                    enabled = audioRefs.size < limits.audioMax && totalCount < limits.totalMax,
-                    onClick = onAddAudios,
-                )
-            }
-        }
-
-        if (totalCount > 0) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                imageRefs.forEach { item ->
-                    val tag = "@" + item.imageRole
-                    MultimodalRefTile(
-                        item = item,
-                        mentionTag = tag,
-                        onTapMention = { onInsertMention(tag) },
-                        onRemove = { onRemove("image", item.localKey) },
-                        onRetry = { onRetry("image", item.localKey) },
-                    )
-                }
-                videoRefs.forEachIndexed { idx, item ->
-                    val tag = CreateDraftReducer.buildMentionTag("video", idx + 1)
-                    MultimodalRefTile(
-                        item = item,
-                        mentionTag = tag,
-                        onTapMention = { onInsertMention(tag) },
-                        onRemove = { onRemove("video", item.localKey) },
-                        onRetry = { onRetry("video", item.localKey) },
-                    )
-                }
-                audioRefs.forEachIndexed { idx, item ->
-                    val tag = CreateDraftReducer.buildMentionTag("audio", idx + 1)
-                    MultimodalRefTile(
-                        item = item,
-                        mentionTag = tag,
-                        onTapMention = { onInsertMention(tag) },
-                        onRemove = { onRemove("audio", item.localKey) },
-                        onRetry = { onRetry("audio", item.localKey) },
-                    )
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHead(
+            "参考素材",
+            listOfNotNull(
+                "图 ${imageRefs.size}/${limits.imageMax}",
+                if (limits.videoMax > 0) "视频 ${videoRefs.size}/${limits.videoMax}" else null,
+                if (limits.audioMax > 0) "音频 ${audioRefs.size}/${limits.audioMax}" else null,
+            ).joinToString(" · "),
+        )
+        if (items.isNotEmpty()) {
+            TileRow {
+                items.forEach { (kind, item, tag) ->
+                    MediaTile(item, { onRemove(kind, item.localKey) }, { onRetry(kind, item.localKey) }, StripTile) {
+                        item.durationSeconds?.takeIf { it > 0.0 }?.let { seconds ->
+                            TileLabel(String.format(Locale.US, "%.1f 秒", seconds), Modifier.align(Alignment.TopStart))
+                        }
+                        TileLabel(tag, Modifier.align(Alignment.BottomStart), description = "在提示词里引用 $tag") { onInsertMention(tag) }
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MultimodalRefTile(
-    item: UploadedReferenceItem,
-    mentionTag: String,
-    onTapMention: () -> Unit,
-    onRemove: () -> Unit,
-    onRetry: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        modifier = Modifier
-            .width(96.dp)
-            .height(114.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, if (item.error != null) colors.dangerLine else colors.line),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
-            UploadOverlayScrim(item = item, onRetry = onRetry)
-
-            FrostedCloseButton(
-                onClick = onRemove,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp),
-            )
-
-            item.durationSeconds?.takeIf { it > 0.0 }?.let { sec ->
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(5.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceGlass,
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1fs", sec),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                    )
-                }
-            }
-
-            Surface(
-                onClick = onTapMention,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(5.dp)
-                    .tactilePress(),
-                shape = CircleShape,
-                color = colors.brandSoft,
-                border = BorderStroke(1.dp, colors.brandLine),
-            ) {
-                Text(
-                    text = mentionTag,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandInk,
-                    maxLines = 1,
-                )
-            }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val room = totalCount < limits.totalMax
+            if (limits.imageMax > 0) AddPill("图片", room && imageRefs.size < limits.imageMax, onAddImages)
+            if (limits.videoMax > 0) AddPill("视频", room && videoRefs.size < limits.videoMax, onAddVideos)
+            if (limits.audioMax > 0) AddPill("音频", room && audioRefs.size < limits.audioMax, onAddAudios)
         }
     }
 }
@@ -631,203 +281,88 @@ private fun MultiframeSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val totalDuration = transitionDurations.sum()
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        DreaminaCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = "智能多帧序列",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "上传 2-${limits.imageMax} 张关键帧，按顺序生成连贯故事",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.muted,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DreaminaStatusBadge(
-                        text = "${imageRefs.size}/${limits.imageMax} 帧",
-                        tone = if (imageRefs.size >= 2) BadgeTone.Brand else BadgeTone.Neutral,
-                    )
-                    if (transitionDurations.isNotEmpty()) {
-                        DreaminaStatusBadge(
-                            text = "总 ${totalDuration.roundToInt()}s",
-                            tone = if (totalDuration >= 2.0) BadgeTone.Success else BadgeTone.Warm,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                imageRefs.forEachIndexed { idx, item ->
-                    Surface(
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(122.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.line),
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
-                            UploadOverlayScrim(item = item, onRetry = { onRetry(item.localKey) })
-
-                            Surface(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(5.dp),
-                                shape = CircleShape,
-                                color = colors.surfaceGlass,
-                            ) {
-                                Text(
-                                    text = "#${idx + 1}",
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White,
-                                )
-                            }
-
-                            FrostedCloseButton(
-                                onClick = { onRemove(item.localKey) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(5.dp),
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .padding(5.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                MiniCircleControl(
-                                    icon = StudioIcons.ArrowBack,
-                                    enabled = idx > 0,
-                                    onClick = { onMove(idx, idx - 1) },
-                                )
-                                MiniCircleControl(
-                                    icon = StudioIcons.ArrowForward,
-                                    enabled = idx < imageRefs.lastIndex,
-                                    onClick = { onMove(idx, idx + 1) },
-                                )
-                            }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHead(
+            "关键帧",
+            listOfNotNull(
+                "${imageRefs.size}/${limits.imageMax}",
+                if (transitionDurations.isNotEmpty()) "共 ${transitionDurations.sum().roundToInt()} 秒" else null,
+            ).joinToString(" · "),
+        )
+        TileRow {
+            imageRefs.forEachIndexed { index, item ->
+                MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, StripTile) {
+                    TileLabel("${index + 1}", Modifier.align(Alignment.TopStart))
+                    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TileButton(StudioIcons.ArrowBack, "第 ${index + 1} 张往前移", enabled = index > 0) { onMove(index, index - 1) }
+                        TileButton(StudioIcons.ArrowForward, "第 ${index + 1} 张往后移", enabled = index < imageRefs.lastIndex) {
+                            onMove(index, index + 1)
                         }
                     }
                 }
-
-                if (imageRefs.size < limits.imageMax) {
-                    AddTileCard(
-                        label = "添加帧",
-                        width = 96.dp,
-                        height = 122.dp,
-                        onClick = onAddImages,
-                    )
-                }
             }
+            if (imageRefs.size < limits.imageMax) AddTile("添加", onAddImages, StripTile)
         }
+        if (imageRefs.size < 2) {
+            Text(
+                "上传 2 到 ${limits.imageMax} 张，按顺序连成一段视频。",
+                modifier = Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.muted,
+            )
+        }
+        for (segment in 0 until imageRefs.size - 1) {
+            TransitionCard(
+                segment = segment,
+                seconds = transitionDurations.getOrElse(segment) { 3.0 },
+                onSeconds = { onUpdateTransitionDuration(segment, it) },
+                prompt = if (imageRefs.size == 2) null else transitionPrompts.getOrElse(segment) { "" },
+                onPrompt = { onUpdateTransitionPrompt(segment, it) },
+            )
+        }
+    }
+}
 
-        if (imageRefs.size == 2) {
-            val segDuration = transitionDurations.firstOrNull() ?: 3.0
-            DreaminaCard(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "图1 → 图2 过渡时长",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = "2 帧模式由下方主提示词框描述运镜与过渡",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.muted,
-                        )
-                    }
-                    DurationStepperControl(
-                        durationSeconds = segDuration,
-                        onChange = { next -> onUpdateTransitionDuration(0, next) },
-                    )
-                }
+/** How one key frame becomes the next. With only two frames the main prompt describes it. */
+@Composable
+private fun TransitionCard(
+    segment: Int,
+    seconds: Double,
+    onSeconds: (Double) -> Unit,
+    prompt: String?,
+    onPrompt: (String) -> Unit,
+) {
+    val colors = DreaminaTheme.colors
+    val current = seconds.roundToInt().coerceIn(1, 8)
+    DreaminaCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 14.dp, top = 8.dp, end = 8.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("第 ${segment + 1} 张到第 ${segment + 2} 张", style = MaterialTheme.typography.bodyMedium, color = colors.ink)
+                if (prompt == null) Text("过渡写在下方提示词里", style = MaterialTheme.typography.bodySmall, color = colors.muted)
             }
-        } else if (imageRefs.size >= 3) {
-            val segmentCount = imageRefs.size - 1
-            for (segIdx in 0 until segmentCount) {
-                val promptValue = transitionPrompts.getOrElse(segIdx) { "" }
-                val segDuration = transitionDurations.getOrElse(segIdx) { 3.0 }
-                DreaminaCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        DreaminaStatusBadge(
-                            text = "图${segIdx + 1} → 图${segIdx + 2}",
-                            tone = BadgeTone.Brand,
-                        )
-                        DurationStepperControl(
-                            durationSeconds = segDuration,
-                            onChange = { next -> onUpdateTransitionDuration(segIdx, next) },
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.line),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            if (promptValue.isEmpty()) {
-                                Text(
-                                    text = "描述从图${segIdx + 1}过渡到图${segIdx + 2}的镜头与动作…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.faint,
-                                )
-                            }
-                            BasicTextField(
-                                value = promptValue,
-                                onValueChange = { onUpdateTransitionPrompt(segIdx, it) },
-                                modifier = Modifier.fillMaxWidth(),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
-                                cursorBrush = SolidColor(colors.brand),
-                            )
-                        }
-                    }
+            StudioRoundButton(
+                StudioIcons.Remove, "减少时长", { onSeconds((current - 1).toDouble()) },
+                enabled = current > 1, container = colors.surfaceOpaque, size = 36.dp, iconSize = 16.dp,
+            )
+            Text(
+                "$current 秒", modifier = Modifier.width(48.dp), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = colors.ink,
+            )
+            StudioRoundButton(
+                StudioIcons.Add, "增加时长", { onSeconds((current + 1).toDouble()) },
+                enabled = current < 8, container = colors.surfaceOpaque, size = 36.dp, iconSize = 16.dp,
+            )
+        }
+        if (prompt != null) {
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp, end = 6.dp, bottom = 6.dp)) {
+                if (prompt.isEmpty()) {
+                    Text("描述这段的镜头与动作", style = MaterialTheme.typography.bodyMedium, color = colors.faint)
                 }
+                BasicTextField(
+                    value = prompt,
+                    onValueChange = onPrompt,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "第 ${segment + 1} 段过渡描述" },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
+                    cursorBrush = SolidColor(colors.ink),
+                )
             }
         }
     }
@@ -842,81 +377,109 @@ private fun Image2ImageStripSection(
     onRetry: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = DreaminaTheme.colors
-    DreaminaCard(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "参考原图",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.ink,
-            )
-            DreaminaStatusBadge(
-                text = "${imageRefs.size} / ${limits.imageMax} 张",
-                tone = if (imageRefs.isNotEmpty()) BadgeTone.Brand else BadgeTone.Neutral,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            imageRefs.forEachIndexed { idx, item ->
-                Surface(
-                    modifier = Modifier
-                        .width(92.dp)
-                        .height(110.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
-                        UploadOverlayScrim(item = item, onRetry = { onRetry(item.localKey) })
-                        Surface(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(5.dp),
-                            shape = CircleShape,
-                            color = colors.surfaceGlass,
-                        ) {
-                            Text(
-                                text = "图${idx + 1}",
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                            )
-                        }
-                        FrostedCloseButton(
-                            onClick = { onRemove(item.localKey) },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(5.dp),
-                        )
-                    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHead("参考图", "${imageRefs.size}/${limits.imageMax}")
+        TileRow {
+            imageRefs.forEachIndexed { index, item ->
+                MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, StripTile) {
+                    TileLabel("图${index + 1}", Modifier.align(Alignment.BottomStart))
                 }
             }
-
-            if (imageRefs.size < limits.imageMax) {
-                AddTileCard(
-                    label = "添加图片",
-                    width = 92.dp,
-                    height = 110.dp,
-                    onClick = onAddImages,
-                )
-            }
+            if (imageRefs.size < limits.imageMax) AddTile("添加", onAddImages, StripTile)
         }
     }
+}
+
+// ---------- Shared parts ----------
+
+private val StripTile = Modifier.size(width = 100.dp, height = 124.dp)
+
+@Composable
+private fun SectionHead(title: String, count: String) {
+    val colors = DreaminaTheme.colors
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal), color = colors.muted)
+        Text(count, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = colors.muted)
+    }
+}
+
+@Composable
+private fun TileRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
+}
+
+@Composable
+private fun AddTile(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, note: String? = null) {
+    val colors = DreaminaTheme.colors
+    Column(
+        modifier = modifier.clip(MaterialTheme.shapes.medium).background(studioFill()).clickable(onClick = onClick).padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(StudioIcons.Add, contentDescription = null, modifier = Modifier.size(20.dp), tint = colors.ink)
+        Spacer(Modifier.height(7.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.ink, maxLines = 1)
+        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
+    }
+}
+
+@Composable
+private fun MediaTile(
+    item: UploadedReferenceItem,
+    onRemove: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
+    Box(
+        modifier.clip(MaterialTheme.shapes.medium).background(studioFill())
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = "更换", onClick = onClick) else Modifier),
+    ) {
+        ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
+        UploadOverlayScrim(item = item, onRetry = onRetry)
+        overlay()
+        TileButton(StudioIcons.Close, "移除${item.name}", modifier = Modifier.align(Alignment.TopEnd).padding(6.dp), onClick = onRemove)
+    }
+}
+
+@Composable
+private fun TileLabel(text: String, modifier: Modifier = Modifier, description: String? = null, onClick: (() -> Unit)? = null) {
+    Text(
+        text = text,
+        modifier = modifier
+            .padding(6.dp)
+            .clip(CircleShape)
+            .background(DreaminaTheme.colors.surfaceGlass)
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = description, onClick = onClick) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun TileButton(icon: ImageVector, description: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+            .clip(CircleShape)
+            .background(DreaminaTheme.colors.surfaceGlass)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White) }
+}
+
+@Composable
+private fun AddPill(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = DreaminaTheme.colors
+    StudioPillButton(
+        label, onClick, enabled = enabled, icon = StudioIcons.Add, height = 36.dp, container = studioFill(), contentColor = colors.ink,
+    )
 }
 
 @Composable
@@ -925,63 +488,39 @@ private fun ReferencePreviewVisual(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    if (item.mediaType == "audio") {
-        Column(
-            modifier = modifier
-                .background(colors.brandSoft)
-                .padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = StudioIcons.Audiotrack,
-                contentDescription = null,
-                modifier = Modifier.size(26.dp),
-                tint = colors.brandInk,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.brandInk,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    } else if (!item.localUriString.isNullOrBlank()) {
+    if (item.mediaType != "audio" && !item.localUriString.isNullOrBlank()) {
         AsyncImage(
             model = item.localUriString,
             contentDescription = item.name,
             modifier = modifier,
             contentScale = ContentScale.Crop,
         )
-    } else {
-        Column(
-            modifier = modifier
-                .background(colors.surfaceSubtle)
-                .padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                imageVector = if (item.mediaType == "video") {
-                    StudioIcons.Movie
-                } else {
-                    StudioIcons.CloudDone
-                },
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = colors.brandInk,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        return
+    }
+    Column(
+        modifier = modifier.padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = when (item.mediaType) {
+                "audio" -> StudioIcons.Audiotrack
+                "video" -> StudioIcons.Movie
+                else -> StudioIcons.Image
+            },
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colors.muted,
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = item.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.muted,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -992,270 +531,23 @@ private fun UploadOverlayScrim(
 ) {
     val colors = DreaminaTheme.colors
     if (item.isUploading) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.scrimDark),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(
-                    progress = { item.uploadProgress.coerceIn(0.05f, 1f) },
-                    modifier = Modifier.size(28.dp),
-                    strokeWidth = 2.5.dp,
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.25f),
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${(item.uploadProgress * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize().background(colors.scrimDark), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                progress = { item.uploadProgress.coerceIn(0.05f, 1f) },
+                modifier = Modifier.size(28.dp).semantics { contentDescription = "正在上传" },
+                strokeWidth = 2.dp,
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.25f),
+            )
         }
     } else if (!item.error.isNullOrBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.danger.copy(alpha = 0.88f))
-                .clickable(onClick = onRetry)
-                .padding(8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = StudioIcons.ErrorOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = Color.White,
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = Color.White,
-                    )
-                    Text(
-                        text = "点击重试",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddMediaPill(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.tactilePress(enabled = enabled),
-        shape = CircleShape,
-        color = if (enabled) colors.brandSoft else colors.surfaceSubtle,
-        border = BorderStroke(1.dp, if (enabled) colors.brandLine else colors.lineSoft),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp),
-                tint = if (enabled) colors.brandInk else colors.faint,
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) colors.brandInk else colors.faint,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AddTileCard(
-    label: String,
-    width: androidx.compose.ui.unit.Dp,
-    height: androidx.compose.ui.unit.Dp,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .width(width)
-            .height(height)
-            .tactilePress(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, colors.lineHover),
-    ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(8.dp),
+            modifier = Modifier.fillMaxSize().background(colors.dangerSoft).clickable(onClick = onRetry).padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Surface(
-                modifier = Modifier.size(32.dp),
-                shape = CircleShape,
-                color = colors.brandSoft,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = StudioIcons.Add,
-                        contentDescription = label,
-                        modifier = Modifier.size(18.dp),
-                        tint = colors.brandInk,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
-            )
-        }
-    }
-}
-
-@Composable
-private fun FrostedActionChip(
-    label: String,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = colors.surfaceGlass,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = Color.White,
-        )
-    }
-}
-
-@Composable
-private fun FrostedCloseButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(24.dp),
-        shape = CircleShape,
-        color = colors.surfaceGlass,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = StudioIcons.Close,
-                contentDescription = "移除",
-                modifier = Modifier.size(13.dp),
-                tint = Color.White,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MiniCircleControl(
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(24.dp),
-        shape = CircleShape,
-        color = if (enabled) colors.surfaceGlass else colors.surfaceGlass.copy(alpha = 0.35f),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(13.dp),
-                tint = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DurationStepperControl(
-    durationSeconds: Double,
-    onChange: (Double) -> Unit,
-) {
-    val colors = DreaminaTheme.colors
-    val current = durationSeconds.roundToInt().coerceIn(1, 8)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            onClick = { if (current > 1) onChange((current - 1).toDouble()) },
-            enabled = current > 1,
-            modifier = Modifier.size(28.dp),
-            shape = CircleShape,
-            color = colors.surfaceSubtle,
-            border = BorderStroke(1.dp, colors.line),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = StudioIcons.Remove,
-                    contentDescription = "减少时长",
-                    modifier = Modifier.size(15.dp),
-                    tint = if (current > 1) colors.ink else colors.faint,
-                )
-            }
-        }
-        Text(
-            text = "${current}s",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-        )
-        Surface(
-            onClick = { if (current < 8) onChange((current + 1).toDouble()) },
-            enabled = current < 8,
-            modifier = Modifier.size(28.dp),
-            shape = CircleShape,
-            color = colors.surfaceSubtle,
-            border = BorderStroke(1.dp, colors.line),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = StudioIcons.Add,
-                    contentDescription = "增加时长",
-                    modifier = Modifier.size(15.dp),
-                    tint = if (current < 8) colors.ink else colors.faint,
-                )
-            }
+            Text("上传失败", style = MaterialTheme.typography.labelMedium, color = colors.dangerInk)
+            Text("点击重试", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium), color = colors.dangerInk)
         }
     }
 }

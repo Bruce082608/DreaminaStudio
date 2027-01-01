@@ -276,12 +276,11 @@ fun DreaminaVideoPlayer(
             Surface(
                 shape = CircleShape,
                 color = colors.surfaceGlass,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 modifier = Modifier.size(56.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
-                        color = colors.warm,
+                        color = Color.White,
                         strokeWidth = 2.6.dp,
                         modifier = Modifier.size(26.dp),
                     )
@@ -357,7 +356,6 @@ fun DreaminaVideoPlayer(
                         .padding(horizontal = 14.dp, vertical = 14.dp),
                     shape = RoundedCornerShape(18.dp),
                     color = colors.surfaceGlass,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                 ) {
                     val safeDuration = durationMs.coerceAtLeast(0L)
                     val displayPos = if (isScrubbing) scrubPositionMs else currentPositionMs
@@ -388,7 +386,7 @@ fun DreaminaVideoPlayer(
                             enabled = safeDuration > 0L,
                             colors = SliderDefaults.colors(
                                 thumbColor = Color.White,
-                                activeTrackColor = colors.warm,
+                                activeTrackColor = Color.White,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.24f),
                                 disabledThumbColor = Color.White.copy(alpha = 0.4f),
                                 disabledActiveTrackColor = Color.White.copy(alpha = 0.2f),
@@ -420,7 +418,7 @@ fun DreaminaVideoPlayer(
                                 DreaminaGlassIconButton(
                                     onClick = { isMuted = !isMuted },
                                     size = 36.dp,
-                                    contentColor = if (isMuted) colors.warm else Color.White,
+                                    contentColor = if (isMuted) Color.White else Color.White,
                                 ) {
                                     Icon(
                                         imageVector = if (isMuted) {
@@ -436,7 +434,7 @@ fun DreaminaVideoPlayer(
                                 DreaminaGlassIconButton(
                                     onClick = { isLooping = !isLooping },
                                     size = 36.dp,
-                                    contentColor = if (isLooping) colors.warm else Color.White.copy(alpha = 0.72f),
+                                    contentColor = if (isLooping) Color.White else Color.White.copy(alpha = 0.72f),
                                 ) {
                                     Icon(
                                         imageVector = if (isLooping) {
@@ -478,7 +476,6 @@ fun DreaminaVideoPlayer(
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = colors.surfaceGlass,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier
                         .padding(horizontal = 28.dp)
                         .fillMaxWidth(),
@@ -490,7 +487,7 @@ fun DreaminaVideoPlayer(
                         Icon(
                             imageVector = StudioIcons.ErrorOutline,
                             contentDescription = null,
-                            tint = colors.warm,
+                            tint = Color.White,
                             modifier = Modifier.size(34.dp),
                         )
                         Spacer(modifier = Modifier.height(10.dp))

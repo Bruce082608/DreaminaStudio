@@ -51,7 +51,6 @@ import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
 import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioBackButton
-import xyz.dreaminastudio.core.designsystem.StudioBarTitle
 import xyz.dreaminastudio.core.designsystem.StudioCards
 import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
@@ -149,8 +148,8 @@ fun ProfileCenterScreen(
     Box(modifier = modifier.fillMaxSize()) {
         StudioPage(
             panel = false,
+            bigTitle = "设置",
             leading = { StudioBackButton(onBack) },
-            center = { StudioBarTitle("设置") },
             trailing = {
                 if (uiState.isRefreshing) {
                     Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
@@ -166,7 +165,7 @@ fun ProfileCenterScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(top = 6.dp, bottom = 32.dp),
+                    .padding(top = 11.dp, bottom = 32.dp),
             ) {
                 StudioCards {
                     AccountCard(
