@@ -1,28 +1,22 @@
 package xyz.dreaminastudio.app
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.StudioLogo
+import xyz.dreaminastudio.core.designsystem.StudioOpening
 import xyz.dreaminastudio.core.designsystem.studioArrive
 import xyz.dreaminastudio.core.model.SessionState
 import xyz.dreaminastudio.core.model.UpdateDownloadState
@@ -47,6 +41,7 @@ fun DreaminaNavHost(
     val activeBanner by container.notificationsRepository.activeBanner.collectAsStateWithLifecycle()
     val unreadCount by container.notificationsRepository.unreadCount.collectAsStateWithLifecycle()
     val updateDialogState by container.appUpdateController.uiState.collectAsStateWithLifecycle()
+    var openedIn by rememberSaveable { mutableLongStateOf(0L) }
 
     val features: SessionViewModels = viewModel()
     LaunchedEffect(container, features) {
@@ -180,24 +175,16 @@ fun DreaminaNavHost(
                 )
             }
         }
-        // Lies on top, so that the first page shows through as it fades.
-        AnimatedVisibility(session == SessionState.Loading, enter = EnterTransition.None, exit = fadeOut(DreaminaTheme.motion.appear())) { BootstrapScreen() }
+        // Lies on top, so that the first page shows through as it leaves.
+        if (session == SessionState.Loading || openedIn != ThisProcess) {
+            StudioOpening(
+                ready = session != SessionState.Loading,
+                landsOnPage = session is SessionState.Authenticated,
+                onDone = { openedIn = ThisProcess },
+            )
+        }
     }
 }
 
-/** Shown for the moment it takes to confirm the saved sign-in. */
-@Composable
-private fun BootstrapScreen(modifier: Modifier = Modifier) {
-    val colors = DreaminaTheme.colors
-    Box(
-        modifier = modifier.fillMaxSize().background(colors.bg).semantics { contentDescription = "正在打开" },
-        contentAlignment = Alignment.Center,
-    ) {
-        StudioLogo(size = 52.dp)
-        CircularProgressIndicator(
-            modifier = Modifier.padding(top = 124.dp).size(20.dp),
-            strokeWidth = 1.8.dp,
-            color = colors.faint,
-        )
-    }
-}
+/** Tells one run of the app from the next, so that the opening plays once per start and not when the screen turns. */
+private val ThisProcess = System.nanoTime()

@@ -50,10 +50,10 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioComposerFrame
+import xyz.dreaminastudio.core.designsystem.StudioHomeRing
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioInnerButton
 import xyz.dreaminastudio.core.designsystem.StudioInnerPill
-import xyz.dreaminastudio.core.designsystem.StudioLogo
 import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuButton
 import xyz.dreaminastudio.core.designsystem.StudioMenuDivider
@@ -337,7 +337,7 @@ fun CreateScreen(
                             )
                         }
                     } else {
-                        CreateHero(userName, modePills)
+                        CreateHero(userName, resting = imeVisible, modePills)
                     }
                 }
 
@@ -564,9 +564,9 @@ private fun CreateViewModel.makeRoomForMedia(state: CreateUiState) {
     if (state.draft.taskType != AgentTaskType.MULTIMODAL2VIDEO.raw) selectTaskType(AgentTaskType.MULTIMODAL2VIDEO.raw)
 }
 
-/** The quiet middle of the page: logo, greeting, and what is about to be made. */
+/** The quiet middle of the page: the turning ring, greeting, and what is about to be made. */
 @Composable
-private fun CreateHero(userName: String, pills: @Composable () -> Unit) {
+private fun CreateHero(userName: String, resting: Boolean, pills: @Composable () -> Unit) {
     val greeting = remember(userName) {
         val part = when (LocalTime.now().hour) {
             in 5..10 -> "早上好"
@@ -581,7 +581,7 @@ private fun CreateHero(userName: String, pills: @Composable () -> Unit) {
         val roomy = maxHeight > 210.dp
         val showGreeting = maxHeight > 130.dp
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            StudioReveal(Unit.takeIf { roomy }) { Box(Modifier.padding(bottom = 16.dp)) { StudioLogo(size = 44.dp) } }
+            StudioReveal(Unit.takeIf { roomy }) { Box(Modifier.padding(bottom = 16.dp)) { StudioHomeRing(size = 44.dp, turning = !resting) } }
             StudioReveal(Unit.takeIf { showGreeting }) {
                 Text(
                     greeting, modifier = Modifier.padding(bottom = 18.dp),

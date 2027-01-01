@@ -92,3 +92,12 @@ wait 26000
 wait 2500
 cut
 speed 1
+# The app from the launcher to the create page, with the app already in memory.
+home
+wait 1500
+speed 5
+film 9-open
+launch
+wait 9000
+cut
+speed 1

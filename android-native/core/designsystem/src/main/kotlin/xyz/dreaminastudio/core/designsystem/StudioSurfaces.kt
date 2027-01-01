@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -721,6 +722,8 @@ fun <T : Any> StudioPushHost(
     var last by remember { mutableStateOf(page) }
     if (page != null) last = page
     val shown by remember { derivedStateOf { at.value > 0f } }
+    // Nothing of what is under the page can be seen once the page is in place.
+    val underInView = remember { derivedStateOf { at.value < 1f || pull.value > 0f } }
     val scope = rememberCoroutineScope()
     LaunchedEffect(page != null, motion) {
         if (page != null) {
@@ -737,15 +740,14 @@ fun <T : Any> StudioPushHost(
                 .graphicsLayer {
                     val covered = at.value * (1f - 0.35f * pull.value)
                     translationX = -0.16f * size.width * covered
-                    // Nothing of it can be seen once the page is in place, so it is not drawn.
-                    alpha = if (at.value >= 1f && pull.value == 0f) 0f else 1f
+                    alpha = if (underInView.value) 1f else 0f
                 }
                 .drawWithContent {
                     drawContent()
                     val covered = at.value * (1f - 0.35f * pull.value)
                     if (covered > 0f) drawRect(Color.Black.copy(alpha = dim * covered))
                 },
-        ) { under() }
+        ) { CompositionLocalProvider(LocalStudioInView provides underInView) { under() } }
         if (page != null || shown) {
             PredictiveBackHandler(enabled = page != null) { events ->
                 try {

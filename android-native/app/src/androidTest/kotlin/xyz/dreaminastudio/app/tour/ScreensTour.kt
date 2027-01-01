@@ -97,6 +97,11 @@ class ScreensTour {
             "cut" -> stopFilm()
             "type" -> find(By.clazz("android.widget.EditText"), line)?.text = argument
             "back" -> device.pressBack()
+            "home" -> device.pressHome()
+            "launch" -> shell(
+                "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10008000 " +
+                    "-n ${instrumentation.targetContext.packageName}/${MainActivity::class.java.name}",
+            )
             "wait" -> SystemClock.sleep(argument.toLong())
             else -> Unit
         }
@@ -179,6 +184,6 @@ class ScreensTour {
 
     private companion object {
         const val PICTURES = "/sdcard/Pictures/tour"
-        val Unsettled = setOf("shot", "quick", "drag", "speed", "film", "cut")
+        val Unsettled = setOf("shot", "quick", "drag", "speed", "film", "cut", "launch")
     }
 }

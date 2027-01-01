@@ -77,9 +77,9 @@ import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioBarTitle
 import xyz.dreaminastudio.core.designsystem.StudioDialog
+import xyz.dreaminastudio.core.designsystem.StudioHomeRing
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioInnerPill
-import xyz.dreaminastudio.core.designsystem.StudioLogo
 import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuButton
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
@@ -87,6 +87,7 @@ import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioReveal
+import xyz.dreaminastudio.core.designsystem.StudioRing
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.designsystem.StudioSwap
@@ -491,7 +492,7 @@ private fun DirectorWelcomeState(
         val showStarters = maxHeight > 210.dp
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (roomy) {
-                StudioLogo(size = 44.dp)
+                StudioHomeRing(size = 44.dp)
                 Spacer(Modifier.height(16.dp))
             }
             Text(
@@ -858,7 +859,7 @@ private fun ToolStepPill(
     }
 }
 
-/** The mark breathes next to what is being worked on, until the reply starts. */
+/** The ring breathes next to what is being worked on, until the reply starts. */
 @Composable
 private fun DirectorTypingIndicator(label: String, modifier: Modifier = Modifier) {
     val colors = DreaminaTheme.colors
@@ -881,7 +882,7 @@ private fun DirectorTypingIndicator(label: String, modifier: Modifier = Modifier
                 scaleY = scaleX
                 alpha = 0.65f + 0.35f * at
             },
-        ) { StudioLogo(size = 22.dp) }
+        ) { StudioRing(size = 22.dp) }
         DreaminaShimmerText(
             text = label, style = MaterialTheme.typography.bodyMedium,
             baseColor = colors.muted, highlightColor = colors.ink, active = motion.on,

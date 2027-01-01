@@ -434,6 +434,7 @@ fun DreaminaTheme(
         )
     }
     val heroes = remember { StudioHeroes() }
+    val ring = remember { StudioRingState() }
     val materialScheme = remember(dreaminaColors) {
         buildMaterialScheme(dreaminaColors)
     }
@@ -450,7 +451,9 @@ fun DreaminaTheme(
             val light = remember(dreaminaColors.ink, resolvedAppearance.enableMotionEffects) {
                 StudioPressLight(studioPressTint(dreaminaColors.ink), resolvedAppearance.enableMotionEffects)
             }
-            CompositionLocalProvider(LocalIndication provides light, LocalStudioHeroes provides heroes, content = content)
+            CompositionLocalProvider(
+                LocalIndication provides light, LocalStudioHeroes provides heroes, LocalStudioRing provides ring, content = content,
+            )
         }
     }
 }

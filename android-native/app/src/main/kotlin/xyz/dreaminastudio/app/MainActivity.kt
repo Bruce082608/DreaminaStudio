@@ -48,7 +48,8 @@ class MainActivity : ComponentActivity() {
     val pendingShareAction: StateFlow<PendingShareAction?> = _pendingShareAction.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        // The app's opening screen starts with the same ring in the same place, so the system's goes without a fade.
+        installSplashScreen().setOnExitAnimationListener { it.remove() }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 

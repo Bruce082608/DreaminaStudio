@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ring of AI 导演, 72dp across in the 288dp that the system gives a splash icon. StudioRing.kt carries on from it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <group
+        android:rotation="14"
+        android:scaleX="3"
+        android:scaleY="3"
+        android:translateX="144"
+        android:translateY="144">
+        <group android:rotation="0">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+        <group android:rotation="60">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+        <group android:rotation="120">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+        <group android:rotation="180">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+        <group android:rotation="240">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+        <group android:rotation="300">
+            <path
+                android:fillColor="@color/splashRing"
+                android:pathData="M0.35,-11.3A11.3,11.3 0 0 1 9.54,-6.05H-2.68Z" />
+        </group>
+    </group>
+</vector>
