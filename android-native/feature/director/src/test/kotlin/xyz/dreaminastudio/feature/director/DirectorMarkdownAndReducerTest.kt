@@ -87,26 +87,43 @@ class DirectorMarkdownAndReducerTest {
     }
 
     @Test
-    fun `a late director acknowledgement clears only unchanged inputs from its own conversation`() {
+    fun `sending empties the composer and a late acknowledgement keeps a newer draft`() {
         val first = UploadedReferenceItem("first", id = "source", name = "look.png")
         val next = UploadedReferenceItem("next", id = "replacement", name = "look.png")
-        val draft = DirectorUiState(
-            conversationId = "a", draftInput = "已发送", attachments = listOf(first), isStreaming = true,
-        )
-        val edited = draft.copy(draftInput = "后续草稿", attachments = listOf(first, next))
-        val done = edited.acknowledgeTurn("a", "已发送", listOf(first))
+        val sent = DirectorUiState(conversationId = "a", draftInput = "已发送", attachments = listOf(first))
+            .beginTurn("已发送", listOf(first))
+        assertTrue(sent.isStreaming)
+        assertEquals("", sent.draftInput)
+        assertTrue(sent.attachments.isEmpty())
+        assertTrue(sent.needsDraftConfirmation("b"))
+        val done = sent.copy(draftInput = "后续草稿", attachments = listOf(next)).acknowledgeTurn("a")
         assertEquals("后续草稿", done.draftInput)
         assertEquals(listOf(next), done.attachments)
         assertFalse(done.isStreaming)
-        val other = draft.copy(conversationId = "b")
-        assertEquals(other, other.acknowledgeTurn("a", "已发送", listOf(first)))
-        val failed = draft.copy(isStreaming = false)
+        assertNull(done.inFlightDraft)
+        val other = sent.copy(conversationId = "b")
+        assertEquals(other, other.acknowledgeTurn("a"))
+        // A quick action must not replace an unrelated draft.
+        assertEquals("草稿", DirectorUiState(draftInput = "草稿").beginTurn(null, emptyList()).draftInput)
+    }
+
+    @Test
+    fun `an unanswered message returns unchanged without replacing a newer draft`() {
+        val first = UploadedReferenceItem("first", id = "source", name = "look.png")
+        val sent = DirectorUiState(conversationId = "a", draftInput = "拍一只猫 ", attachments = listOf(first))
+            .beginTurn("拍一只猫 ", listOf(first))
+        val failed = sent.returnTurn()
+        assertEquals("拍一只猫 ", failed.draftInput)
+        assertEquals(listOf(first), failed.attachments)
         assertTrue(failed.canSend)
-        assertEquals(failed, failed.acknowledgeTurn("a", "已发送", listOf(first)))
-        assertFalse(failed.copy(attachments = listOf(first.copy(id = ""))).canSend)
-        val accepted = draft.acknowledgeTurn("a", "已发送", listOf(first))
-        assertEquals("", accepted.draftInput)
-        assertTrue(accepted.attachments.isEmpty())
+        assertNull(failed.heldDraft)
+        val held = sent.copy(draftInput = "另一个想法").returnTurn()
+        assertEquals("另一个想法", held.draftInput)
+        val swapped = held.swapHeldDraft()
+        assertEquals("拍一只猫 ", swapped.draftInput)
+        assertEquals(listOf(first), swapped.attachments)
+        assertEquals("另一个想法", swapped.heldDraft?.text)
+        assertNull(failed.returnTurn().heldDraft)
     }
 
 

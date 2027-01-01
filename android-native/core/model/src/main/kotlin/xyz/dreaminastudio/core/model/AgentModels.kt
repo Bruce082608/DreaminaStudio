@@ -206,7 +206,33 @@ data class AgentRun(
     val previewUrl: String? = null,
     val summaryOnly: Boolean = false,
     val retryPending: Boolean = false,
+) {
+    val displayError: String?
+        get() = generationErrorForDisplay(error, creditRefund)
+}
+
+private val generationDiagnostics = Regex(
+    """\{\s*(?:"|$)|\[\s*[{"]|\b(?:log_?id|request_?id|submit_?id|invocation_?id)\s*[:=]|api error:|traceback\b""",
+    RegexOption.IGNORE_CASE,
 )
+
+fun generationErrorForDisplay(error: String?, creditRefund: Int = 0): String? {
+    val raw = error?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val summary = generationDiagnostics.split(raw, limit = 2).first().trim().trimEnd('(', '（', ',', '，')
+    val text = when {
+        raw.contains("AigcComplianceConfirmationRequired", ignoreCase = true) ||
+            summary.contains("尚未完成 AIGC 合规确认") -> "生成服务暂时不可用，请稍后重试。"
+        summary.contains("视频编辑任务") && summary.contains("adaptive", ignoreCase = true) ->
+            "视频编辑需要沿用原视频的比例和时长，请确认待编辑的视频后重试。"
+        summary.isBlank() -> "任务生成失败，请稍后重试。"
+        summary.length > 240 -> summary.take(239).trimEnd() + "…"
+        else -> summary
+    }
+    return if (creditRefund > 0 && !text.contains("退回")) {
+        val separator = if (text.last() in "。！？") "" else "。"
+        "$text${separator}已退回 $creditRefund 积分。"
+    } else text
+}
 
 @Serializable
 data class AgentUploadResponse(

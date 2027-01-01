@@ -41,7 +41,9 @@ object TasksFormatters {
     }
 
     fun resolvePreviewUrl(run: AgentRun, serverConfig: ServerConfig): String? {
-        val raw = CreationEngine.resolvePrimaryPreviewUrl(run) ?: return null
+        val raw = run.previewUrl?.takeIf { it.isNotBlank() }
+            ?: CreationEngine.resolveOriginalMediaUrl(run)?.takeUnless { isVideoUrl(it, isVideoRun(run)) }
+            ?: return null
         return serverConfig.resolveUrl(raw).takeIf { it.isNotBlank() }
     }
 

@@ -114,6 +114,11 @@ data class ConversationSwitch(
     val briefAttachments: List<UploadedReferenceItem> = emptyList(),
 )
 
+/** Text and uploads of one message, kept together so a resend is identical. */
+data class DirectorDraft(val text: String, val attachments: List<UploadedReferenceItem>) {
+    val isEmpty: Boolean get() = text.isEmpty() && attachments.isEmpty()
+}
+
 data class DirectorUiState(
     val foreground: Boolean = false,
     val pendingSwitch: ConversationSwitch? = null,
@@ -135,6 +140,10 @@ data class DirectorUiState(
     val contextUsage: DirectorContextUsage? = null,
     val draftInput: String = "",
     val attachments: List<UploadedReferenceItem> = emptyList(),
+    // The composer empties on send. The message waits here for its reply, and
+    // moves to heldDraft when it failed while a newer draft was being written.
+    val inFlightDraft: DirectorDraft? = null,
+    val heldDraft: DirectorDraft? = null,
     val actionViews: Map<String, StudioActionView> = emptyMap(),
     val busyActionIds: Set<String> = emptySet(),
     val actionErrors: Map<String, String> = emptyMap(),
@@ -162,7 +171,8 @@ data class DirectorUiState(
         if (canChangeExecutionMode && conversationId == expectedId) copy(executionMode = mode) else this
 
     internal fun needsDraftConfirmation(destination: String?): Boolean =
-        destination != conversationId && (draftInput.isNotEmpty() || attachments.isNotEmpty())
+        destination != conversationId &&
+            (draftInput.isNotEmpty() || attachments.isNotEmpty() || inFlightDraft != null || heldDraft != null)
 
     internal fun switchedTo(id: String, destination: ConversationSwitch = ConversationSwitch()): DirectorUiState = DirectorUiState(
         conversationId = id,
@@ -178,18 +188,37 @@ data class DirectorUiState(
         bannerMessage = if (destination.brief != null) "已载入制作简报，确认后即可发送" else bannerMessage,
     )
 
-    // Leave the submitted text and uploads available until a real terminal
-    // event. A late acknowledgement must not erase a newer draft or upload.
-    internal fun acknowledgeTurn(
-        conversation: String,
-        submittedText: String?,
-        submittedRefs: List<UploadedReferenceItem>,
-    ): DirectorUiState {
+    /** Empties the composer. [text] is null when a quick action was sent beside an unrelated draft. */
+    internal fun beginTurn(text: String?, refs: List<UploadedReferenceItem>): DirectorUiState = copy(
+        isStreaming = true,
+        inFlightDraft = DirectorDraft(text.orEmpty(), refs).takeUnless { it.isEmpty },
+        draftInput = if (text == null) draftInput else "",
+        attachments = attachments.filterNot { it in refs },
+    )
+
+    // A late acknowledgement must not erase a newer draft or upload.
+    internal fun acknowledgeTurn(conversation: String): DirectorUiState {
         if (conversationId != conversation || !isStreaming) return this
+        return copy(isStreaming = false, inFlightDraft = null)
+    }
+
+    /** Puts an unanswered message back unchanged, so sending it again is the same message. */
+    internal fun returnTurn(): DirectorUiState {
+        val sent = inFlightDraft
+        val settled = copy(isStreaming = false, inFlightDraft = null)
+        return when {
+            sent == null -> settled
+            draftInput.isEmpty() && attachments.isEmpty() -> settled.copy(draftInput = sent.text, attachments = sent.attachments)
+            else -> settled.copy(heldDraft = sent)
+        }
+    }
+
+    internal fun swapHeldDraft(): DirectorUiState {
+        val held = heldDraft ?: return this
         return copy(
-            isStreaming = false,
-            draftInput = if (draftInput == submittedText) "" else draftInput,
-            attachments = attachments.filterNot { it in submittedRefs },
+            draftInput = held.text,
+            attachments = held.attachments,
+            heldDraft = DirectorDraft(draftInput, attachments).takeUnless { it.isEmpty },
         )
     }
 
@@ -465,6 +494,14 @@ class DirectorViewModel(
         _uiState.update { it.copy(draftInput = text) }
     }
 
+    fun swapHeldDraft() {
+        _uiState.update { if (it.isStreaming || it.hasUploadingAttachments) it else it.swapHeldDraft() }
+    }
+
+    fun discardHeldDraft() {
+        _uiState.update { it.copy(heldDraft = null) }
+    }
+
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
     }
@@ -539,11 +576,9 @@ class DirectorViewModel(
             state.copy(
                 conversationId = conversationId,
                 messages = state.messages + userMessage + assistantPlaceholder,
-                draftInput = submittedText ?: state.draftInput,
                 activeClarification = null,
                 errorMessage = null,
-                isStreaming = true,
-            )
+            ).beginTurn(submittedText, readyRefs)
         }
 
         streamJob?.cancel()
@@ -574,7 +609,7 @@ class DirectorViewModel(
 
                     is DirectorChatStreamEvent.Completed -> {
                         applyStreamingAssistantMessage(assistantMessageId, event.message, stillStreaming = false)
-                        _uiState.update { it.acknowledgeTurn(conversationId, submittedText, readyRefs) }
+                        _uiState.update { it.acknowledgeTurn(conversationId) }
                         reloadConversationQuietly(conversationId)
                         refreshConversations()
                         checkActivityOnce(conversationId)
@@ -588,9 +623,8 @@ class DirectorViewModel(
                             } else {
                                 state.messages.filterNot { it.id == assistantMessageId || it.id == userMessageId }
                             }
-                            state.copy(
+                            state.returnTurn().copy(
                                 messages = updatedMessages,
-                                isStreaming = false,
                                 errorMessage = event.error.message,
                                 activeClarification = DirectorMessageReducer.findLatestClarification(updatedMessages),
                             )
@@ -656,9 +690,8 @@ class DirectorViewModel(
                 }
             }.filterNot { it.role == "assistant" && it.parts.isEmpty() }
 
-            state.copy(
+            state.returnTurn().copy(
                 messages = updatedMessages,
-                isStreaming = false,
                 bannerMessage = if (state.isStreaming) "已停止接收回复，任务可能已执行，请先核对历史记录。" else state.bannerMessage,
                 activeClarification = DirectorMessageReducer.findLatestClarification(updatedMessages),
             )

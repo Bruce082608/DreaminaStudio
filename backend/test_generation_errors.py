@@ -9,12 +9,34 @@ from backend import jimeng_cli, studio_actions
 
 
 class GenerationErrorTest(unittest.TestCase):
+    def test_task_viewer_hides_raw_edit_error_for_all_accounts(self):
+        from backend.schemas import AgentRun, AgentRunScene
+        from backend.video_service import run_for_viewer
+
+        upstream = (
+            "模型根据提示词识别到这是视频编辑任务。比例（ratio）必须传 adaptive 或不传，"
+            "时长（duration）必须传 -1 或不传。"
+        )
+        raw = json.dumps({"fail_reason": upstream, "upstream": {"projectId": "private"}}, ensure_ascii=False)
+        run = AgentRun(
+            id="edit", userId="owner", userEmail="owner@example.com", idea="编辑视频",
+            duration=5, style="", ratio="16:9", error=raw, createdAt=1, updatedAt=1,
+            scenes=[AgentRunScene(id="scene", number="1", time="", title="", prompt="", duration=5, error=raw)],
+        )
+        visible = run_for_viewer(run)
+        self.assertEqual(visible.error, visible.scenes[0].error)
+        self.assertIn("沿用原视频", visible.error)
+        self.assertNotIn("private", visible.error)
+        self.assertEqual(run.error, raw)
+
     def test_other_input_rejections_stop_without_losing_specific_error_messages(self):
         for message in (
             "输入内容未通过即梦内容审核，请调整提示词或参考素材", "泽西参数校验未通过",
             "InputTextSensitiveContentDetected.PolicyViolation", "duration must be between 4 and 30",
             "--video_resolution is required", "Error: --image must not be empty", "ratio is invalid",
             "Error: resolution_type is required\nRun dreamina --help for usage.",
+            "Wan 3.0 参考视频总时长不能超过 15 秒",
+            "Seedance 2.0 单个视频时长需要在 1.8-15.2 秒之间",
             {"data": {"fail_reason": "pre-TNS check did not pass"}},
         ):
             with self.subTest(reason=message):
@@ -28,6 +50,22 @@ class GenerationErrorTest(unittest.TestCase):
         ):
             with self.subTest(reason=message):
                 self.assertTrue(failure_allows_auto_retry(message))
+
+    def test_edit_parameter_rejection_matches_either_field_but_not_generic_errors(self):
+        for message in (
+            "模型根据提示词识别到这是视频编辑任务。该任务下输出时长必须跟随待编辑视频，因此时长（duration）必须传 -1 或不传。",
+            "视频编辑任务的比例（ratio）必须传 `adaptive` 或不传。",
+            "Video editing: duration must be -1.",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(failure_kind(message), "video_edit_parameters")
+                self.assertFalse(failure_allows_auto_retry(message))
+        for message in (
+            "duration must be between 4 and 30",
+            "视频编辑任务的焦点敏感，审核失败",
+            "视频编辑任务的 duration 必须传 -10",
+        ):
+            self.assertNotEqual(failure_kind(message), "video_edit_parameters")
 
     def test_invalid_inputs_cannot_be_retried_as_is_or_mistaken_for_an_unknown_receipt(self):
         for message in (

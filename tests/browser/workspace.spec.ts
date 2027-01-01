@@ -1705,7 +1705,7 @@ test('inspiration edits a brief and stages character and scene references for th
   await expect(handoff).toBeDisabled();
   finishImageUpload();
   await brief.getByRole('textbox', { name: `「${uploadedAsset.name}」对应角色` }).fill('挽昼');
-  await expect(brief.getByText('3 / 9 张')).toBeVisible();
+  await expect(brief.getByText('3 张', { exact: true })).toBeVisible();
   await handoff.click();
   await expect(panel).not.toBeVisible();
   await expect(page.getByText('已带入灵感简报')).toBeVisible();
@@ -6079,6 +6079,79 @@ test('a late director receipt cannot erase a newer draft and uploads from a seco
   await expect(prompt).toHaveValue('第二页刚编辑的镜头');
   await expect(next.getByRole('button', { name: '移除 next.png' })).toBeVisible();
   expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
+test('the director composer empties on send and gets the message back when the reply is lost', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const sent: { id: string; metadata?: { referenceIds: string[] } }[] = [];
+  let release!: () => void;
+  const hold = () => new Promise<void>(resolve => { release = resolve; });
+  let pending = hold();
+  let ending = '';
+  await page.route('**/api/studio-agent/chat', async route => {
+    sent.push(route.request().postDataJSON().messages[0]);
+    await pending;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: `data: {"type":"start"}\n\n${ending}` });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.locator('textarea');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await input.fill('拍一只猫');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'cat.png', mimeType: 'image/png', buffer: png });
+  await expect(send).toBeEnabled();
+  await send.click();
+  // The reply has not started: the message is in the chat, not in the box.
+  await expect(input).toHaveValue('');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toHaveCount(0);
+  await expect(page.locator('.agent-message-list')).toContainText('拍一只猫');
+  await expect.poll(() => sent.length).toBe(1);
+
+  // The connection ends without a finish event.
+  release();
+  await expect(input).toHaveValue('拍一只猫');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toBeVisible();
+
+  // A new draft typed while waiting is never replaced by the failed message.
+  pending = hold();
+  await send.click();
+  await expect(input).toHaveValue('');
+  await input.fill('另一个想法');
+  await expect.poll(() => sent.length).toBe(2);
+  release();
+  const swap = page.getByRole('button', { name: '与当前草稿互换' });
+  await expect(swap).toBeVisible();
+  await expect(input).toHaveValue('另一个想法');
+  await page.reload();
+  await expect(input).toHaveValue('另一个想法');
+  await swap.click();
+  await expect(input).toHaveValue('拍一只猫');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toBeVisible();
+
+  // Reloading while the reply is pending restores the message being sent.
+  pending = hold();
+  await swap.click();
+  await page.getByRole('button', { name: '不再保留' }).click();
+  await input.fill('刷新前发送');
+  await send.click();
+  await expect(input).toHaveValue('');
+  await expect.poll(() => sent.length).toBe(3);
+  await page.reload();
+  release();
+  await expect(input).toHaveValue('刷新前发送');
+  ending = 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n';
+  await send.click();
+  await expect.poll(() => sent.length).toBe(4);
+  await expect(input).toHaveValue('');
+  await expect(page.getByText('上次回复未确认', { exact: false })).toHaveCount(0);
+
+  // Every unchanged resend is the same message to the server.
+  expect(sent[1].id).toBe(sent[0].id);
+  expect(sent[1].metadata?.referenceIds).toEqual(sent[0].metadata?.referenceIds);
+  expect(sent[3].id).toBe(sent[2].id);
+  expect(sent[2].id).not.toBe(sent[0].id);
+  expect(errors).toEqual([]);
 });
 
 test('director isolates a late reply when switching conversations and reuses the unresolved turn', async ({ page }) => {

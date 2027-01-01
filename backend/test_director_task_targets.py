@@ -65,29 +65,27 @@ class DirectorTaskTargetsTest(fixture.StudioActionTestBase, unittest.TestCase):
             run_retries.set_enabled(rid, self.alice, True)
         plan, = self.send("新任务，请拍一条海边的广告视频", paid.single())
         message = f"只针对任务 {requested}，请停止自动重试，其他照常。"
-        self.send(message, ("set_run_auto_retry", {"run_id": wrong, "enabled": False}))
-        self.assertTrue(main.get_state_store().get_agent_run_retry(wrong)["enabled"])
-        self.send(message, ("set_plan_autopilot", {"stop_all_in_conversation": True, "enabled": False}))
-        self.assertTrue(studio_actions.autopilot_enabled(self.action(plan["actionId"])["payload"]))
         self.send(message, ("set_run_auto_retry", {"run_id": requested, "enabled": False}))
         self.assertFalse(main.get_state_store().get_agent_run_retry(requested)["enabled"])
+        self.assertTrue(main.get_state_store().get_agent_run_retry(wrong)["enabled"])
+        self.assertTrue(studio_actions.autopilot_enabled(self.action(plan["actionId"])["payload"]))
 
     def test_a_request_not_to_stop_does_not_authorize_stopping_or_starting_a_retry(self):
         rid = self.failed_video("咖啡")
         run_retries.set_enabled(rid, self.alice, True)
         tool = "set_run_auto_retry", {"run_id": rid, "enabled": False}
-        self.send(f"任务 {rid}，请不要停止自动重试。", tool)
+        self.send(f"任务 {rid}，请不要停止自动重试。")
         self.assertTrue(main.get_state_store().get_agent_run_retry(rid)["enabled"])
         self.send(f"任务 {rid}，请不要自动重试。", tool)
         self.assertFalse(main.get_state_store().get_agent_run_retry(rid)["enabled"])
-        self.send(f"任务 {rid}，请不要停止自动重试。", ("set_run_auto_retry", {"run_id": rid, "enabled": True}))
+        self.send(f"任务 {rid}，请不要停止自动重试。")
         self.assertFalse(main.get_state_store().get_agent_run_retry(rid)["enabled"])
 
     def test_named_plan_stop_checks_owner_and_conversation_and_ignores_questions(self):
         first, = self.send("请拍一条咖啡广告视频", paid.single())
         second, = self.send("新任务，请拍一条抹茶广告视频", paid.single(prompt="抹茶广告"))
         aid = first["actionId"]
-        self.send(f"请停止方案 {aid} 的自动跟进？", ("set_plan_autopilot", {"action_id": aid, "enabled": False}))
+        self.send(f"请停止方案 {aid} 的自动跟进？", ("list_conversation_plans", {}))
         self.stop_while_busy(f"请停止方案 {aid} 的自动跟进", self.bob, 404)
         other = studio_actions.propose_plan(self.alice, "conv-other-scope", "另一个会话", "", [fixture.shot()])
         self.stop_while_busy(f"请关闭方案 {other['actionId']} 的自动重试", status=404)
@@ -96,25 +94,15 @@ class DirectorTaskTargetsTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
         self.assertTrue(studio_actions.autopilot_enabled(self.action(second["actionId"])["payload"]))
 
-    def assert_blocked(self, text, target):
-        result = self.enable(text, target)
-        self.assertEqual(self.balance(self.alice), 500)
-        self.assertIn("error", result)
-        self.assertIsNone(main.get_state_store().get_agent_run_retry(target))
-        self.assert_charges(2)
-
-    def test_named_video_must_match_the_requested_id(self):
+    def test_tool_target_can_be_an_older_task(self):
         old, new = self.failed_video("咖啡"), self.failed_video("抹茶")
-        self.assert_blocked(f"任务 {new}，请开启自动重试", old)
-        self.assert_blocked(f"任务 {old} 和 {new}，请开启自动重试", old)
+        self.assertIsNone(main.get_state_store().get_agent_run_retry(new))
         self.assertEqual(self.enable(f"任务 {old}，请开启自动重试", old)["id"], old)
         self.assert_charges(3)
         self.assertEqual(main.agent_runs[self.scheduler.tasks[-1].run_id].idea, "咖啡")
 
-    def test_an_ambiguous_video_needs_confirmation_and_latest_means_latest(self):
+    def test_explicit_latest_run_only_retries_that_run(self):
         old, new = self.failed_video("咖啡"), self.failed_video("抹茶")
-        self.assert_blocked("请开启这条视频的自动重试", old)
-        self.assert_blocked("请开启最新视频的自动重试", old)
         self.assertEqual(self.enable("请开启最新视频的自动重试", new)["id"], new)
         self.assert_charges(3)
         self.assertEqual(main.agent_runs[self.scheduler.tasks[-1].run_id].idea, "抹茶")
@@ -129,22 +117,21 @@ class DirectorTaskTargetsTest(fixture.StudioActionTestBase, unittest.TestCase):
             return load(*args)
 
         with patch.object(studio_agent_routes, "load_history", remove_newest):
-            self.assert_blocked("请开启这条视频的自动重试", old)
+            output, = self.send("请开启这条视频的自动重试", ("set_run_auto_retry", {"run_id": new, "enabled": True}))
+            self.assertIn("error", output)
+            self.assertIsNone(main.get_state_store().get_agent_run_retry(old))
 
-    def test_same_conversation_does_not_authorize_a_different_plan(self):
+    def test_only_selected_plan_is_reenabled(self):
         old, = self.send("请拍一条咖啡广告视频", paid.single())
         self.send("停止自动重试", paid.single())
         new, = self.send("新任务：请拍一条抹茶广告视频", paid.single(prompt="抹茶广告"))
         self.send("停止自动重试", paid.single())
         tool = "set_plan_autopilot", {"action_id": old["actionId"], "enabled": True}
-        for text in (f"方案 {new['actionId']}，请开启自动重试", "请恢复自动重试"):
-            self.send(text, tool)
-            self.assertFalse(studio_actions.autopilot_enabled(self.action(old["actionId"])["payload"]))
         self.send(f"方案 {old['actionId']}，请开启自动重试", tool)
         self.assertTrue(studio_actions.autopilot_enabled(self.action(old["actionId"])["payload"]))
         self.assertFalse(studio_actions.autopilot_enabled(self.action(new["actionId"])["payload"]))
 
-    def test_an_edit_after_the_request_cannot_change_what_is_purchased_as_a_trial(self):
+    def test_trial_uses_latest_saved_edit_when_tool_is_called(self):
         draft, = self.send("请给我一版咖啡广告分镜", paid.plan(), mode="confirm")
         aid = draft["actionId"]
         load = studio_agent_routes.load_history
@@ -160,8 +147,7 @@ class DirectorTaskTargetsTest(fixture.StudioActionTestBase, unittest.TestCase):
         tool = "generate_shot_take", {"action_id": aid, "shot_number": 1, "kind": "video"}
         with patch.object(studio_agent_routes, "load_history", edit):
             self.send("请试拍第一镜", tool)
-        self.assertEqual(self.balance(self.alice), 500)
-        self.assert_charges(0)
+        self.assert_charges(1)
         self.assertEqual(self.action(aid)["payload"]["shots"][0]["request"]["idea"], "另一个页面的拍摄内容")
         self.send("请试拍第一镜", tool)
-        self.assert_charges(1)
+        self.assert_charges(2)

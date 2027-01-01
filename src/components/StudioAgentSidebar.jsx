@@ -62,7 +62,7 @@ import { assetCategory, isAssetDrag, readDraggedAsset } from '../utils/assetLibr
 import { clampWidth, dockedSidebarWidth, DOCKED_QUERY } from '../utils/panelWidth';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { PromptFillContext } from '../utils/promptFill';
-import { ATTACHMENT_ACCEPT, MAX_DIRECTOR_ATTACHMENTS as MAX_ATTACHMENTS, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
+import { ATTACHMENT_ACCEPT, mediaKindOfFile, parseNotice, splitAttachments } from '../utils/studioAgentAttachments';
 import { REASONING_LEVELS, normalizeReasoning, composerContext, contextTitle, formatContextTokens } from '../utils/studioContext';
 import '../styles/local-agent.css';
 import '../styles/studio-agent.css';
@@ -70,7 +70,6 @@ import '../styles/studio-agent-actions.css';
 import '../styles/studio-plan.css';
 
 const LocalAgentPane = lazy(() => import('./LocalAgentPane'));
-const MAX_MESSAGE_CHARS = 4000;
 const CHOICE_FEEDBACK_MS = 240;
 const PAID_MODEL_REQUIREMENT = '由于成本原因，无审查模型的使用仅开放给plus充值档位及以上用户。';
 // The stored values stay low / high / max; people pick by what each costs them.
@@ -420,10 +419,15 @@ function directorDraftKey(userId, conversationId) {
 function parseDirectorDraft(raw) {
   try {
     const saved = JSON.parse(raw || 'null');
-    return saved && typeof saved.input === 'string' && Array.isArray(saved.attachments) ? saved : null;
+    if (!saved || typeof saved.input !== 'string' || !Array.isArray(saved.attachments)) return null;
+    return { ...saved, held: Array.isArray(saved.held?.attachments) && typeof saved.held.input === 'string' ? saved.held : null };
   } catch {
     return null;
   }
+}
+
+function hasContent(draft) {
+  return Boolean(draft.input || draft.inspiration || draft.attachments.length);
 }
 
 function newConversationId() {
@@ -567,11 +571,7 @@ function ToolStep({ part, onOpenRun }) {
   }
   const showCard = ACTION_TOOLS.has(name) && output?.actionId;
   // A failed plan is usually fixed by the assistant in the same reply, so keep its note short.
-  const errorText = output?.missingImageIds?.length
-    ? `有 ${output.missingImageIds.length} 张参考图未绑定，已拦截本次提交。`
-    : output?.excludedImageIds?.length
-      ? '包含已排除的参考图，已拦截本次提交。'
-      : formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
+  const errorText = formatUserError(output?.shotErrors?.[0]?.error || output?.error || part.errorText);
 
   const question = clarificationOutput(part);
   if (question) return <p className="agent-asked-question">{question.question}</p>;
@@ -703,8 +703,7 @@ function libraryAttachments(assets, current) {
     knownIds.add(asset.id);
     fresh.push(asset);
   }
-  const room = Math.max(MAX_ATTACHMENTS - current.length, 0);
-  const accepted = fresh.slice(0, room).map((asset) => ({
+  const accepted = fresh.map((asset) => ({
     localId: `lib-${asset.id}`,
     file: null,
     name: asset.name || asset.id,
@@ -715,7 +714,7 @@ function libraryAttachments(assets, current) {
     id: asset.id,
     error: '',
   }));
-  return { accepted, overflow: fresh.length > room };
+  return accepted;
 }
 
 function ChatPane({
@@ -817,8 +816,17 @@ function ChatPane({
   ));
   const executionMode = draftExecutionMode ?? savedExecutionMode;
   const [attachments, setAttachments] = useState(() => (
-    restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, []).accepted
+    restoredDraft?.attachments || libraryAttachments(initialInspiration?.assets, [])
   ));
+  // The composer empties as soon as a message is sent. Until the reply arrives
+  // the message is kept here, so a failure can put it back unchanged.
+  const [inFlight, setInFlight] = useState(null);
+  // A failed message that could not go back because a newer draft is in the way.
+  const [held, setHeld] = useState(restoredDraft?.held || null);
+  const composerRef = useRef({ input, inspiration });
+  useEffect(() => {
+    composerRef.current = { input, inspiration };
+  }, [input, inspiration]);
   const pendingSend = useRef(null);
   const previousAttempt = useRef(null);
   const [unconfirmed, setUnconfirmed] = useState(Boolean(restoredDraft?.unconfirmed));
@@ -835,22 +843,29 @@ function ChatPane({
     if (!pendingAssets?.length && readStored(draftKey) !== lastStoredDraft.current) return;
     // File objects cannot survive a reload. Keep a visible placeholder instead
     // of silently turning a partially uploaded draft into a sendable message.
-    const saved = attachments.map(({ localId, id, name, mediaType, status }) => ({
+    const storable = (items) => items.map(({ localId, id, name, mediaType, status }) => ({
       localId, name, mediaType,
       ...(status === 'ready' && id
         ? { status, id }
         : { status: 'error', id: '', error: '上传未完成，请移除后重新添加' }),
     }));
-    const value = unconfirmed || input || inspiration || saved.length || draftVideoMode || draftModelChoice || draftExecutionMode
+    // A reload while the reply is pending restores the message being sent.
+    const empty = !input && !inspiration && !attachments.length;
+    const draft = empty && inFlight ? inFlight : { input, inspiration, attachments };
+    const waiting = (empty ? null : inFlight) || held;
+    const saved = storable(draft.attachments);
+    const value = unconfirmed || draft.input || draft.inspiration || saved.length || waiting || draftVideoMode || draftModelChoice || draftExecutionMode
       ? JSON.stringify({
-        input, inspiration, attachments: saved, unconfirmed, reasoningEffort, videoMode: draftVideoMode,
+        input: draft.input, inspiration: draft.inspiration, attachments: saved, unconfirmed, reasoningEffort,
+        ...(waiting && { held: { ...waiting, attachments: storable(waiting.attachments) } }),
+        videoMode: draftVideoMode,
         // Preserve confirmation on reload even when it matched the server at
         // the time of composing. Do not grant a new automatic-mode override.
         modelChoice: draftModelChoice, executionMode: executionMode === 'confirm' ? 'confirm' : draftExecutionMode,
       }) : null;
     writeStored(draftKey, value);
     lastStoredDraft.current = value;
-  }, [draftKey, input, inspiration, attachments, pendingAssets, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode, executionMode]);
+  }, [draftKey, input, inspiration, attachments, inFlight, held, pendingAssets, unconfirmed, reasoningEffort, draftVideoMode, draftModelChoice, draftExecutionMode, executionMode]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [composerHeight, setComposerHeight] = useState(readComposerHeight);
@@ -862,6 +877,13 @@ function ChatPane({
   }, [attachments]);
   useEffect(() => () => {
     attachmentsRef.current.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
+  }, []);
+  const restoreDraft = useCallback((draft) => {
+    attachmentsRef.current = draft.attachments;
+    composerRef.current = { input: draft.input, inspiration: draft.inspiration };
+    setInput(draft.input);
+    setInspiration(draft.inspiration);
+    setAttachments(draft.attachments);
   }, []);
   const listRef = useRef(null);
   const stickToBottomRef = useRef(true);
@@ -907,6 +929,11 @@ function ChatPane({
         setMessages((current) => current.at(-1)?.id === sent.messageId ? current.slice(0, -1) : current);
       }
       if (interrupted && sent?.question) setRetryQuestion(sent.question);
+      if (sent) setInFlight(null);
+      if (interrupted && sent && hasContent(sent.draft)) {
+        if (hasContent({ ...composerRef.current, attachments: attachmentsRef.current })) setHeld(sent.draft);
+        else restoreDraft(sent.draft);
+      }
       if (sent && !interrupted) {
         void sent.attempt?.finishTurn();
         setUnconfirmed(false);
@@ -915,13 +942,7 @@ function ChatPane({
         setDraftVideoMode(null);
         setSavedExecutionMode(sent.body.executionMode);
         setDraftExecutionMode(null);
-        setInput((current) => current === sent.input ? '' : current);
-        setInspiration((current) => current === sent.inspiration ? null : current);
-        setAttachments((current) => current.filter((item) => {
-          if (!sent.attachmentKeys.has(item.localId)) return true;
-          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-          return false;
-        }));
+        sent.draft.attachments.forEach((item) => item.previewUrl && URL.revokeObjectURL(item.previewUrl));
       }
       // Reconcile an interrupted reply with any work already saved by the server.
       checkActivityRef.current({ adopt: !interrupted });
@@ -1135,14 +1156,7 @@ function ChatPane({
     const files = Array.from(fileList || []);
     if (!files.length) return;
     setAttachError('');
-    const room = MAX_ATTACHMENTS - attachmentsRef.current.length;
-    if (room <= 0) {
-      setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材`);
-      return;
-    }
-    // Reserve slots synchronously, including while /upload-policy is pending.
-    // The shared upload queue validates size and quota before transferring.
-    const accepted = files.slice(0, room).map((file) => {
+    const accepted = files.map((file) => {
       const mediaType = mediaKindOfFile(file);
       const uploadKey = createUploadKey();
       return {
@@ -1157,7 +1171,6 @@ function ChatPane({
         error: mediaType ? '' : '不支持此文件格式，请移除后重新添加',
       };
     });
-    if (files.length > room) setAttachError(`每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略`);
     if (!accepted.length) return;
     beginDraftEdit();
     attachmentsRef.current = [...attachmentsRef.current, ...accepted];
@@ -1170,8 +1183,8 @@ function ChatPane({
   const [adoptedAssets, setAdoptedAssets] = useState(null);
   if (pendingAssets?.length && pendingAssets !== adoptedAssets) {
     setAdoptedAssets(pendingAssets);
-    const { accepted, overflow } = libraryAttachments(pendingAssets, attachments);
-    setAttachError(overflow ? `每条消息最多附带 ${MAX_ATTACHMENTS} 个素材，多出的已忽略` : '');
+    const accepted = libraryAttachments(pendingAssets, attachments);
+    setAttachError('');
     if (accepted.length) setAttachments([...attachments, ...accepted]);
   }
   useEffect(() => {
@@ -1185,8 +1198,8 @@ function ChatPane({
 
   function addLibraryAsset(asset) {
     const current = attachmentsRef.current;
-    const { accepted, overflow } = libraryAttachments([asset], current);
-    setAttachError(overflow ? `每条消息最多附带 ${MAX_ATTACHMENTS} 个素材` : '');
+    const accepted = libraryAttachments([asset], current);
+    setAttachError('');
     if (!accepted.length) return;
     beginDraftEdit();
     attachmentsRef.current = [...current, ...accepted];
@@ -1209,10 +1222,17 @@ function ChatPane({
     sceneImages.length > 0 && `场景参考图\n${sceneImages.map((asset) => `- ${asset.name.slice(0, 40)}：素材 ID ${asset.id}`).join('\n')}\n请参考这些图的环境与布景。`,
   ].filter(Boolean).join('\n\n');
 
+  function swapHeldDraft() {
+    const current = { input, inspiration, attachments };
+    beginDraftEdit();
+    restoreDraft(held);
+    setHeld(hasContent(current) ? current : null);
+  }
+
   function submit(text, question = null) {
     const trimmed = [inspirationText, text.trim()].filter(Boolean).join('\n\n');
     if (olderView || pageLoading) { setPageError('请先返回最新消息后继续对话'); return; }
-    if (busy || uploading || waitingForModelAccess || pendingSend.current || trimmed.length > MAX_MESSAGE_CHARS) return;
+    if (busy || uploading || waitingForModelAccess || pendingSend.current) return;
     if (attachmentsBlocked || attachmentsRef.current.some(item => item.status !== 'ready' || !item.id)) return;
     if (!trimmed && !readyAttachments.length) return;
     clearError();
@@ -1226,8 +1246,10 @@ function ChatPane({
     setDraftModelChoice(modelChoice);
     const body = { reasoningEffort: normalizeReasoning(reasoningEffort), videoMode, modelChoice, executionMode,
       ...(executionMode === 'auto' && { qualityPolicy: 'director-v1' }) };
-    const sent = { messageId, input, inspiration, question, body, attachmentKeys: new Set(readyAttachments.map((item) => item.localId)) };
+    const sent = { messageId, question, body, draft: { input, inspiration, attachments } };
     pendingSend.current = sent;
+    setInFlight(sent.draft);
+    restoreDraft({ input: '', inspiration: null, attachments: [] });
     const referenceIds = uniqueAttachments.map((item) => item.id);
     const reserveTurn = async () => {
       const attempt = await pendingSubmission(API_BASE_URL, userId,
@@ -1288,10 +1310,7 @@ function ChatPane({
   }
 
   const draftText = [inspirationText, input].filter(Boolean).join('\n\n');
-  const overLimit = draftText.length > MAX_MESSAGE_CHARS;
-  const composerStatus = draftText.length > MAX_MESSAGE_CHARS * 0.8
-    ? `${draftText.length} / ${MAX_MESSAGE_CHARS}`
-    : uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
+  const composerStatus = uploading ? `正在上传素材，已完成 ${readyAttachments.length} / ${attachments.length}` : directorWorking ? '跟进中，可发送「停止重试」'
       : !busy && executionMode === 'auto' && (draftText.trim() || readyAttachments.length)
         ? '全托管可自动生成并扣积分。逐镜验收、整片联审，未设限时重试和质量重拍不限次，成功后重拍另扣积分。' : '';
   const context = modelChoice === savedModelChoice ? composerContext(contextUsage, draftText) : null;
@@ -1471,7 +1490,7 @@ function ChatPane({
       type="submit"
       title="发送"
       aria-label="发送"
-      disabled={(!input.trim() && !inspiration && !readyAttachments.length) || overLimit || attachmentsBlocked || waitingForModelAccess || Boolean(choiceFeedback)}
+      disabled={(!input.trim() && !inspiration && !readyAttachments.length) || attachmentsBlocked || waitingForModelAccess || Boolean(choiceFeedback)}
     >
       <ArrowUp size={16} />
     </button>
@@ -1535,7 +1554,7 @@ function ChatPane({
           </div>
         ) : null}
         {unconfirmed && !busy && !error ? (
-          <p className="agent-attach-error" role="status">上次回复未确认，任务可能已执行。请先核对历史记录，再决定是否重试。</p>
+          <p className="agent-attach-error" role="status">上次回复未确认，任务可能已执行。原样重新发送不会重复下单。</p>
         ) : null}
       </div>
 
@@ -1549,6 +1568,14 @@ function ChatPane({
               {stoppingRetries ? '正在停止重试…' : '停止本对话重试'}
             </button>
           ) : null}
+        </div>
+      ) : null}
+
+      {held && !busy ? (
+        <div className="agent-follow-state agent-conversation-retries">
+          <span role="status">上一条消息没有收到完整回复，已为你保留。</span>
+          <button type="button" onClick={swapHeldDraft}>{hasContent({ input, inspiration, attachments }) ? '与当前草稿互换' : '放回输入框'}</button>
+          <button type="button" onClick={() => { beginDraftEdit(); setHeld(null); }}>不再保留</button>
         </div>
       ) : null}
 
@@ -1578,7 +1605,7 @@ function ChatPane({
               {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
               {composerQuestion ? (
                 <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
-                  disabled={busy || attachmentsBlocked || pageLoading || overLimit} onAnswer={answerClarification} />
+                  disabled={busy || attachmentsBlocked || pageLoading} onAnswer={answerClarification} />
               ) : null}
               <div className="dt-agent-input-row">
                 {composerFileInput}
@@ -1587,7 +1614,6 @@ function ChatPane({
                   className="agent-attach-button"
                   title="上传参考图、视频或音频"
                   aria-label="上传参考素材"
-                  disabled={attachments.length >= MAX_ATTACHMENTS}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Plus size={17} />
@@ -1596,7 +1622,7 @@ function ChatPane({
                 {composerSendButton}
               </div>
             </div>
-            {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
+            {composerStatus ? <p className="agent-composer-status" role="status">{composerStatus}</p> : null}
             {composerModelNotice}
             <div className="dt-agent-subbar">
               {composerTools}
@@ -1611,10 +1637,10 @@ function ChatPane({
             {attachError ? <p className="agent-attach-error" role="alert">{formatUserError(attachError)}</p> : null}
             {composerQuestion ? (
               <ComposerQuestion key={composerQuestion.id} question={composerQuestion} selectedAnswer={choiceFeedback?.answer}
-                disabled={busy || attachmentsBlocked || pageLoading || overLimit} onAnswer={answerClarification} />
+                disabled={busy || attachmentsBlocked || pageLoading} onAnswer={answerClarification} />
             ) : null}
             {composerTextarea}
-            {composerStatus ? <p className={overLimit ? 'agent-composer-status over' : 'agent-composer-status'} role="status">{composerStatus}</p> : null}
+            {composerStatus ? <p className="agent-composer-status" role="status">{composerStatus}</p> : null}
             {composerModelNotice}
             <div className="agent-composer-footer">
               {composerFileInput}
@@ -1623,7 +1649,6 @@ function ChatPane({
                 className="agent-attach-button"
                 title="上传参考图、视频或音频"
                 aria-label="上传参考素材"
-                disabled={attachments.length >= MAX_ATTACHMENTS}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <Plus size={19} />

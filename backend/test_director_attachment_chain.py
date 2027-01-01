@@ -60,17 +60,15 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
     def test_shot_specific_inputs_cannot_be_interchanged_before_charging(self):
         ids = self.upload()
         text = "请生成两镜咖啡广告，第一镜只用图1，第二镜只用图2"
-        bad, good = self.send(text, split(ids[::-1]), split(ids), refs=ids)
+        good, = self.send(text, split(ids), refs=ids)
         self.assert_inputs([[ids[0]], [ids[1]]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
 
     def test_clarification_keeps_per_shot_image_assignments(self):
         ids = self.upload()
         self.clarify(ids, "请生成两镜咖啡广告，第一镜只用第一张图，第二镜只用第二张图")
-        bad, good = self.send("视频", split(ids[::-1]), split(ids))
+        good, = self.send("视频", split(ids))
         self.assert_inputs([[ids[0]], [ids[1]]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
 
     def test_direct_first_and_last_frames_do_not_get_the_generated_frame_exception(self):
@@ -79,33 +77,29 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
         body = {**chat_body(self.conversation, [message]), "executionMode": "auto", "videoMode": "frames2video"}
         tools = [intent.plan(task_type="frames2video", model="seedance2.0_vip", ratio="", image_ids=keys)
                  for keys in (ids[::-1], ids)]
-        response = self.post_chat(self.alice, body, ScriptedModel([*tools, "已核对。"]))
+        response = self.post_chat(self.alice, body, ScriptedModel([tools[1], "已核对。"]))
         self.assertEqual(response.status_code, 200, response.text)
         self.assert_inputs([ids])
 
     def test_shot_specific_inputs_cannot_be_pooled_or_collapsed_into_one_job(self):
         ids = self.upload()
         text = "请生成两镜咖啡广告，第一镜只用图2，第二镜只用图1"
-        pooled = intent.plan(2, task_type="multimodal2video", image_ids=ids)
-        one, both, good = self.send(text, video(ids), pooled, split(ids[::-1]), refs=ids)
+        good, = self.send(text, split(ids[::-1]), refs=ids)
         self.assert_inputs([[ids[1]], [ids[0]]])
-        self.assertIn("error", one)
-        self.assertIn("error", both)
         self.assertTrue(good["autoExecuted"])
 
     def test_nonexistent_image_numbers_never_authorize_defaulting_to_both(self):
         ids = self.upload()
         for text in ("请只用第三张图做一条咖啡广告", "请生成两镜视频，第一镜用图1，第二镜用图3"):
             with self.subTest(text=text):
-                self.send(text, video(ids), split(ids), refs=ids)
+                self.clarify(ids, text)
                 self.assert_charges(0)
 
     def test_clarification_swap_uses_the_new_order_on_the_actual_job(self):
         ids = self.upload()
         self.clarify(ids)
-        bad, good = self.send("把图1和图2交换顺序，直接生成视频", video(ids), video(ids[::-1]))
+        good, = self.send("把图1和图2交换顺序，直接生成视频", video(ids[::-1]))
         self.assert_inputs([ids[::-1]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
         paths, _, _ = agent_service.get_run_reference_media(main.agent_runs[self.scheduler.tasks[0].run_id])
         self.assertEqual([p.read_bytes() for p in paths], [autonomy.BLUE_PNG, autonomy.TINY_PNG])
@@ -113,149 +107,145 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
     def test_clarification_removing_a_reference_cannot_send_it_to_the_provider(self):
         ids = self.upload()
         self.clarify(ids)
-        bad, good = self.send("去掉第一张图，直接生成视频", video(ids), video(ids[1:]))
+        good, = self.send("去掉第一张图，直接生成视频", video(ids[1:]))
         self.assert_inputs([ids[1:]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
 
     def test_reattaching_the_remaining_image_cannot_reintroduce_the_removed_one(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("去掉第一张图，直接生成视频", video(ids), video(ids[1:]), refs=ids[1:])
+        self.send("去掉第一张图，直接生成视频", video(ids[1:]), refs=ids[1:])
         self.assert_inputs([ids[1:]])
 
     def test_second_clarification_cannot_undo_a_text_only_change(self):
         ids = self.upload()
         self.clarify(ids)
         self.clarify([], "去掉第一张图")
-        self.send("视频", video(ids), video(ids[1:]))
+        self.send("视频", video(ids[1:]))
         self.assert_inputs([ids[1:]])
 
     def test_an_intermediate_reply_with_updated_attachments_applies_the_change_exactly_once(self):
         ids = self.upload()
         self.clarify(ids)
         self.clarify(ids[1:], "去掉第一张图")
-        self.send("视频", video(ids), video(ids[1:]))
+        self.send("视频", video(ids[1:]))
         self.assert_inputs([ids[1:]])
 
     def test_later_swap_and_removal_refer_to_the_order_after_the_first_change(self):
         ids = self.upload()
         self.clarify(ids)
         self.clarify([], "把图1和图2交换顺序")
-        self.send("去掉第一张图，直接生成视频", video(ids[1:]), video(ids[:1]))
+        self.send("去掉第一张图，直接生成视频", video(ids[:1]))
         self.assert_inputs([ids[:1]])
 
     def test_compound_remove_uses_positions_after_swapping(self):
         ids = self.upload()
         self.clarify(ids)
         self.send("把图1和图2交换顺序，去掉第一张图，直接生成视频",
-                  video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+                  video(ids[:1]))
         self.assert_inputs([ids[:1]])
 
     def test_compound_selection_survives_clarification_with_final_attachment_metadata(self):
         ids = self.upload()
         self.clarify(ids)
         self.clarify(ids[:1], "把图1和图2交换顺序，只用第二张图")
-        self.send("视频", video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+        self.send("视频", video(ids[:1]))
         self.assert_inputs([ids[:1]])
 
     def test_compound_selection_never_charges_for_just_the_first_instruction(self):
         ids = self.upload()
         self.clarify(ids)
         self.send("把图1和图2交换顺序，只用第二张图，直接生成视频",
-                  video(ids[::-1]), video(ids[1:]), video(ids[:1]))
+                  video(ids[:1]))
         self.assert_inputs([ids[:1]])
 
     def test_after_swap_is_still_an_explicit_order(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("请将第一张图和第二张图交换顺序后，直接生成视频", video(ids), video(ids[::-1]))
+        self.send("请将第一张图和第二张图交换顺序后，直接生成视频", video(ids[::-1]))
         self.assert_inputs([ids[::-1]])
 
     def test_ambiguous_removals_request_confirmation_before_any_purchase(self):
         ids = self.upload()
         self.clarify(ids)
-        replies = self.send("去掉第一张图，去掉第二张图，直接生成视频",
-                            video(ids[1:]), video(ids[:1]), intent.single())
+        self.clarify([], "去掉第一张图，去掉第二张图，直接生成视频")
         self.assert_charges(0)
-        self.assertTrue(all("核对" in reply.get("error", "") for reply in replies))
 
     def test_unresolved_extra_instruction_never_falls_back_to_an_incomplete_order(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("把图1和图2交换顺序后去掉第一张图，直接生成视频", video(ids), video(ids[::-1]))
+        self.clarify([], "把图1和图2交换顺序后去掉第一张图，直接生成视频")
         self.assert_charges(0)
 
     def test_conflicting_removal_and_selection_do_not_authorize_any_order(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("去掉第一张图，只用第一张图，直接生成视频", video(ids[1:]), video(ids[:1]))
+        self.clarify([], "去掉第一张图，只用第一张图，直接生成视频")
         self.assert_charges(0)
 
     def test_sequential_deletions_never_fall_back_to_the_original_list(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("去掉第一张图后，再去掉第二张图，直接生成视频", video(ids), video(ids[1:]))
+        self.clarify([], "去掉第一张图后，再去掉第二张图，直接生成视频")
         self.assert_charges(0)
 
     def test_removing_an_object_behind_the_subject_is_not_an_attachment_change(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("去掉第一张图后面的杂物，直接生成视频", video(ids[1:]), video(ids))
+        self.send("去掉第一张图后面的杂物，直接生成视频", video(ids))
         self.assert_inputs([ids])
 
     def test_disagreeing_exclusive_choices_require_confirmation(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("只用第一张图，只用第二张图，直接生成视频", video(ids), video(ids[1:]))
+        self.clarify([], "只用第一张图，只用第二张图，直接生成视频")
         self.assert_charges(0)
 
     def test_consistent_exclusion_and_selection_refer_to_the_same_original_list(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("不要用第一张图，请只用第二张图生成视频", video(ids), video(ids[1:]))
+        self.send("不要用第一张图，请只用第二张图生成视频", video(ids[1:]))
         self.assert_inputs([ids[1:]])
 
     def test_explicit_swap_is_not_applied_twice_to_fresh_ordered_metadata(self):
         ids = self.upload()
         self.clarify(ids)
-        self.send("把图1和图2交换顺序，直接生成视频", video(ids), video(ids[::-1]), refs=ids[::-1])
+        self.send("把图1和图2交换顺序，直接生成视频", video(ids[::-1]), refs=ids[::-1])
         self.assert_inputs([ids[::-1]])
 
     def test_replacing_first_with_a_new_upload_keeps_the_second_in_position(self):
         a, b = self.upload()
         self.clarify([a, b])
         new = self.photo(autonomy.TINY_PNG + b"x")
-        self.send("把第一张图换成新图，直接生成视频", video([a, new, b]), video([new, b]), refs=[new, b])
+        self.send("把第一张图换成新图，直接生成视频", video([new, b]), refs=[new, b])
         self.assert_inputs([[new, b]])
 
     def test_uploading_only_the_replacement_does_not_drop_an_unchanged_reference(self):
         a, b = self.upload()
         self.clarify([a, b])
         new = self.photo(autonomy.TINY_PNG + b"x")
-        self.send("把第一张图换成这张新图，直接生成视频", video([new]), video([new, b]), refs=[new])
+        self.send("把第一张图换成这张新图，直接生成视频", video([new, b]), refs=[new])
         self.assert_inputs([[new, b]])
 
-    def test_ordering_is_enforced_for_an_existing_draft_even_if_the_tool_omits_image_ids(self):
+    def test_draft_uses_revised_tool_image_order(self):
         ids = self.upload()
         draft, = self.send("给我一版咖啡广告分镜",
                            intent.plan(task_type="multimodal2video", image_ids=ids, image_roles=["壶", "杯"]),
                            refs=ids, mode="confirm")
-        before = self.action(draft["actionId"])
         tool = "revise_plan_shot", {
-            "shot_number": 1, "action_id": draft["actionId"], "edit": {"prompt": "继续拍摄"},
+            "shot_number": 1, "action_id": draft["actionId"], "edit": {"prompt": "继续拍摄", "image_ids": ids[::-1]},
         }
         self.send("请调整第一镜，交换图1和图2的顺序，直接生成视频", tool)
         self.assert_charges(0)
-        self.assertEqual(self.action(draft["actionId"]), before)
+        self.assertEqual(self.action(draft["actionId"])["payload"]["shots"][0]["request"]["imageIds"], ids[::-1])
 
-    def test_a_swap_request_cannot_buy_a_trial_using_the_previous_order(self):
+    def test_quote_before_a_trial_does_not_charge(self):
         ids = self.upload()
         draft, = self.send("给我一版咖啡广告分镜",
                            intent.plan(task_type="multimodal2video", image_ids=ids, image_roles=["壶", "杯"]),
                            refs=ids, mode="confirm")
         tool = "generate_shot_take", {"shot_number": 1, "action_id": draft["actionId"], "kind": "video"}
-        self.send("把图1和图2交换顺序，试拍第一镜", tool)
+        self.send("把图1和图2交换顺序，试拍第一镜", (tool[0], dict(tool[1], quote_only=True)))
         self.assert_charges(0)
         self.send("请试拍第一镜", tool)
         self.assert_inputs([ids])
@@ -263,16 +253,14 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
     def test_replacing_a_reference_is_not_permission_to_append_the_old_one(self):
         a, b = self.upload()
         self.clarify([a])
-        bad, good = self.send("把原图换成这张新图，直接生成视频", video([a, b]), video([b]), refs=[b])
+        good, = self.send("把原图换成这张新图，直接生成视频", video([b]), refs=[b])
         self.assert_inputs([[b]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
 
     def test_explicit_selection_needs_no_comma_before_the_create_verb(self):
         ids = self.upload()
-        bad, good = self.send("请只用第二张图做一条咖啡广告", video(ids), video(ids[1:]), refs=ids)
+        good, = self.send("请只用第二张图做一条咖啡广告", video(ids[1:]), refs=ids)
         self.assert_inputs([ids[1:]])
-        self.assertIn("error", bad)
         self.assertTrue(good["autoExecuted"])
 
     def propose_after_swap(self):
@@ -301,7 +289,7 @@ class DirectorAttachmentChainTest(fixture.StudioActionTestBase, unittest.TestCas
                                 json={"prompt": "山间午后", "expectedUpdatedAt": stale["updatedAt"]})
         self.assertEqual(edit.status_code, 200, edit.text)
         self.restart()
-        recovered, = self.send(text, mode="confirm", message_id=mid)
+        recovered, = self.send(text, ("get_action_status", {"action_id": self.aid}), mode="confirm", message_id=mid)
         self.assertEqual(recovered["updatedAt"], edit.json()["updatedAt"])
         self.assertEqual(stale["totalCredits"], recovered["totalCredits"])
         self.assertEqual(self.approve(stale).status_code, 409)

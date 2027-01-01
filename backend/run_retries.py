@@ -103,6 +103,15 @@ async def update_retry(
     run_id: str, user: UserRecord, enabled: bool, *, expected_revision: Optional[int] = None,
     director_turn: Optional[DirectorTurn] = None,
 ) -> AgentRun:
+    if enabled and director_turn and expected_revision is None:
+        def current_revision():
+            store = get_state_store()
+            with store.connection() as db:
+                return store.retry_revision(run_id, connection=db)
+        try:
+            expected_revision = await run_blocking("director_retry_revision", current_revision)
+        except RecordNotFoundError as exc:
+            raise HTTPException(404, "任务不存在") from exc
     operation = _apply_retry(run_id, user, enabled, expected_revision, director_turn)
     # The initial read and stop must survive a disconnect together. Shielding
     # each database call separately leaves a cancellation gap between them.
@@ -160,10 +169,9 @@ def set_enabled(
         if enabled:
             revision = store.retry_revision(run.id, connection=connection)
             if director_turn:
-                director_turn.check_target(run.id, run.updatedAt, retry_revision=revision)
                 store.bind_director_submission(connection, user.id, director_turn.conversation_id, director_turn,
                                                run_id=run.id)
-            elif not already_enabled and (expected_revision or 0) != revision:
+            if not already_enabled and (expected_revision or 0) != revision:
                 # Older clients can start an untouched task. A newer stop or
                 # attempt must never be overridden by an unversioned replay.
                 raise HTTPException(409, "重试状态已更新，请刷新或更新客户端，核对当前任务后再开启")

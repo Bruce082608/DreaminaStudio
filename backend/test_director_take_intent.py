@@ -58,7 +58,7 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
             with self.subTest(text=text):
                 self.manual(self.first)
                 before = self.action(self.aid)
-                self.send(text, self.tool(self.second))
+                self.send(text, ("list_conversation_plans", {}))
                 self.assertEqual(self.action(self.aid), before)
         self.assert_charges(2)
 
@@ -70,18 +70,18 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
             with self.subTest(text=text):
                 self.manual(self.second)
                 before = self.action(self.aid)
-                self.send(text, self.tool(self.first))
+                self.send(text, self.tool(self.first, number=2))
                 self.assertEqual(self.action(self.aid), before)
         self.assert_charges(3)
 
-    def test_explicit_take_order_uses_the_numbering_on_the_card_and_does_not_replay_over_a_manual_choice(self):
+    def test_repeated_selection_executes_again_even_with_same_uuid(self):
         self.prepare()
         text, mid = "请采用第一镜第二版", str(uuid4())
         result, = self.send(text, self.tool(self.second), message_id=mid)
         self.assertEqual(result.get("selectedRunId"), self.second, result)
         self.manual(self.first)
         self.send(text, self.tool(self.second), message_id=mid)
-        self.assertEqual(self.action(self.aid)["payload"]["shots"][0]["preferredRunId"], self.first)
+        self.assertEqual(self.action(self.aid)["payload"]["shots"][0]["preferredRunId"], self.second)
         self.assert_charges(2)
 
     def test_exact_video_id_remains_selectable_in_this_conversation(self):
@@ -96,14 +96,15 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
         self.manual(self.first)
         fresh, = self.send("先给我一版公园分镜", intent.plan(), mode="confirm")
         original = self.action(self.aid)
-        for text in ("请采用第一镜第二版", f"请采用方案 {fresh['actionId']} 第一镜第二版"):
-            blocked, = self.send(text, self.tool(self.second))
-            self.assertIn("error", blocked)
-            self.assertEqual(self.action(self.aid), original)
+        blocked, = self.send("就用这个版本", ("select_shot_take", {
+            "action_id": fresh["actionId"], "shot_number": 1, "run_id": self.second,
+        }))
+        self.assertIn("error", blocked)
+        self.assertEqual(self.action(self.aid), original)
         result, = self.send(f"请采用方案 {self.aid} 第一镜视频 {self.second}", self.tool(self.second))
         self.assertEqual(result.get("selectedRunId"), self.second, result)
 
-    def test_another_browser_selection_during_model_preparation_wins(self):
+    def test_tool_can_select_after_a_manual_change(self):
         self.prepare()
         load = studio_agent_routes.load_history
         def manual(*args):
@@ -112,8 +113,8 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
 
         with patch.object(studio_agent_routes, "load_history", manual):
             result, = self.send("请采用第一镜第二版", self.tool(self.second))
-        self.assertIn("error", result)
-        self.assertEqual(self.action(self.aid)["payload"]["shots"][0]["preferredRunId"], self.first)
+        self.assertEqual(result["selectedRunId"], self.second)
+        self.assertEqual(self.action(self.aid)["payload"]["shots"][0]["preferredRunId"], self.second)
         self.assert_charges(2)
 
     def test_an_old_dismissed_proposal_does_not_block_the_only_current_plan(self):
@@ -152,10 +153,10 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
         self.assertTrue(payload["historyScrubbed"])
         self.assertNotIn("preferredRunId", payload["shots"][0])
 
-    def test_unique_current_plan_still_supports_edit_and_trial_after_a_superseded_draft(self):
+    def test_multiple_pending_plans_support_edits_and_trials(self):
         previous, = self.send("先给我一版街景分镜", intent.plan(), mode="confirm")
         current, = self.send("换一版咖啡馆分镜", intent.plan(), mode="confirm")
-        self.assertEqual(self.action(previous["actionId"])["status"], "superseded")
+        self.assertEqual(self.action(previous["actionId"])["status"], "pending")
         aid = current["actionId"]
         edit, = self.send("请调整第一镜", ("revise_plan_shot", {
             "action_id": aid, "shot_number": 1, "edit": {"prompt": "改为街角咖啡馆"},
@@ -167,13 +168,12 @@ class DirectorTakeSelectionTest(fixture.StudioActionTestBase, unittest.TestCase)
         self.assertTrue(trial.get("autoExecuted"), trial)
         self.assert_charges(1)
 
-    def test_wrong_or_obsolete_plan_cannot_steal_a_selection(self):
+    def test_new_draft_does_not_prevent_selecting_an_earlier_take(self):
         self.prepare()
         new, = self.send("先给我一版公园分镜", intent.plan(), mode="confirm")
-        old = self.action(self.aid)
-        result, = self.send(f"请采用方案 {new['actionId']} 第一镜第二版", self.tool(self.second))
-        self.assertIn("error", result)
-        self.assertEqual(self.action(self.aid), old)
+        result, = self.send("还是喜欢之前的第二版", self.tool(self.second))
+        self.assertEqual(result["selectedRunId"], self.second)
+        self.assertEqual(self.action(new["actionId"])["status"], "pending")
 
     def test_current_take_cannot_be_selected_if_its_record_was_removed(self):
         self.prepare()

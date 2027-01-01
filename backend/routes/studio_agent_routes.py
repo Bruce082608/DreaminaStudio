@@ -15,7 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     from performance import finish_before_cancel, run_blocking
 from functools import cached_property
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -29,7 +29,7 @@ from pydantic_ai.ui.vercel_ai.response_types import ToolInputAvailableChunk, Too
 try:
     from .. import account_service, agent_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
     from ..app_config import get_state_store
-    from ..studio_references import new_brief, select_images
+    from ..studio_references import select_images
     from ..runtime_state import uploaded_references
     from ..studio_director_identity import DirectorIdentity, public_messages
     from ..deps import get_current_user, require_super_admin
@@ -41,7 +41,6 @@ try:
         StudioAgentSettingsUpdate,
         UserRecord,
     )
-    from ..security_utils import BoundedFailureLimiter
     from ..settings_service import (
         clear_custom_studio_agent_instructions,
         effective_studio_agent_config,
@@ -62,7 +61,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import conversation_view
     import studio_gateway
     from app_config import get_state_store
-    from studio_references import new_brief, select_images
+    from studio_references import select_images
     from runtime_state import uploaded_references
     from studio_director_identity import DirectorIdentity, public_messages
     from deps import get_current_user, require_super_admin
@@ -74,7 +73,6 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
         StudioAgentSettingsUpdate,
         UserRecord,
     )
-    from security_utils import BoundedFailureLimiter
     from settings_service import (
         clear_custom_studio_agent_instructions,
         effective_studio_agent_config,
@@ -93,8 +91,6 @@ admin_router = APIRouter(prefix="/admin/studio-agent", tags=["studio-agent"])
 SDK_VERSION = 6
 CONVERSATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 DEFAULT_CONVERSATION_TITLE = "新对话"
-MAX_USER_MESSAGE_CHARS = 4000
-MAX_ATTACHMENTS_PER_MESSAGE = 9
 # Attached uploads are written into the prompt as lines with this prefix, so the
 # model sees their ids and the stored history keeps them for the sidebar.
 ATTACHMENT_MARKER = studio_agent.ATTACHMENT_MARKER
@@ -114,13 +110,6 @@ STOP_ONE_RETRY_COMMAND = re.compile(
     r"\s*自动\s*(?:跟进|重试|重新提交)[\s。！!.]*"
 )
 
-message_limiter = BoundedFailureLimiter(
-    window_seconds=3600,
-    max_attempts=app_config.STUDIO_AGENT_MAX_MESSAGES_PER_HOUR,
-)
-action_limiter = BoundedFailureLimiter(window_seconds=3600, max_attempts=120)
-# Single-process deployment: an in-memory set is enough to stop two writers
-# (a chat stream, or the director following up on a plan) at once.
 active_conversations = studio_agent.active_conversations
 load_history = studio_agent.load_history
 
@@ -157,8 +146,6 @@ def latest_attachment_ids(messages: List[UIMessage]) -> List[str]:
 
 
 def attachment_lines(reference_ids: List[str], user: UserRecord) -> List[str]:
-    if len(reference_ids) > MAX_ATTACHMENTS_PER_MESSAGE:
-        raise HTTPException(status_code=400, detail=f"每条消息最多附带 {MAX_ATTACHMENTS_PER_MESSAGE} 个参考素材")
     lines = []
     for position, reference_id in enumerate(reference_ids, 1):
         reference = uploaded_references.get(reference_id)
@@ -242,8 +229,6 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
     if not CONVERSATION_ID_PATTERN.fullmatch(conversation_id):
         raise HTTPException(status_code=400, detail="对话 id 无效")
     user_text = latest_user_text(run_input.messages)
-    if len(user_text) > MAX_USER_MESSAGE_CHARS:
-        raise HTTPException(status_code=400, detail=f"单条消息不能超过 {MAX_USER_MESSAGE_CHARS} 字")
     reference_ids = latest_attachment_ids(run_input.messages)
     if not reference_ids:
         named = STOP_ONE_RETRY_COMMAND.fullmatch(user_text)
@@ -255,18 +240,6 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
 
     ensure_enabled()
     store = get_state_store()
-    task_target = None
-    if studio_agent.DirectorIntent.from_message(user_text, has_images=bool(reference_ids)).needs_task_target():
-        task_target = await run_blocking(
-            "director_target_snapshot", studio_agent.studio_follow_up_scope.capture_task_target,
-            store, current_user.id, conversation_id, user_text,
-        )
-    follow_up_scope = None
-    if "超分" in user_text or "转正片" in user_text:
-        follow_up_scope = await run_blocking(
-            "director_conversion_snapshot", studio_agent.studio_follow_up_scope.capture_scope,
-            store, current_user.id, conversation_id, user_text,
-        )
     attachments = await run_blocking("director_attachments", attachment_lines, reference_ids, current_user) if reference_ids else []
     if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="请输入消息内容")
@@ -277,37 +250,17 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             "director_conversation_load", store.get_studio_conversation,
             conversation_id, reject_retired_for=current_user.id,
         )
-        turn = studio_agent.DirectorTurn.from_chat(
-            run_input.messages[-1].id, user_text, reference_ids, transport_id=options.messageId or "",
-        )
+        turn = studio_agent.DirectorTurn.from_chat(run_input.messages[-1].id, user_text, reference_ids)
     except studio_agent.DirectorConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     if conversation is not None:
         if conversation["userId"] != current_user.id:
             raise HTTPException(status_code=404, detail="对话不存在")
-        if conversation_id not in active_conversations:
-            try:
-                recovered = await run_blocking(
-                    "director_receipt", recover_submission, current_user, conversation, turn, adapter.prompt_text,
-                )
-            except studio_agent.DirectorConflict as exc:
-                raise HTTPException(409, str(exc)) from exc
-            if recovered:
-                return text_reply(adapter, "recovered", *recovered)
-        if conversation["messageCount"] >= app_config.STUDIO_AGENT_MAX_STORED_MESSAGES:
-            raise HTTPException(status_code=409, detail="这个对话已经很长了，请新建对话继续")
-
-    allowed, retry_after = message_limiter.is_allowed(current_user.id)
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="发送太频繁，请稍后再试",
-            headers={"Retry-After": str(retry_after)},
+        recovered = await run_blocking(
+            "director_resend", resent_message_orders, current_user, conversation, turn, adapter.prompt_text,
         )
-    if conversation_id in active_conversations:
-        if studio_director.is_working(conversation_id):
-            raise HTTPException(status_code=409, detail="AI 导演正在根据生成结果处理方案，请稍候再发消息")
-        raise HTTPException(status_code=409, detail="上一条消息还在回复中，请稍候")
+        if recovered:
+            return text_reply(adapter, "resent", *recovered)
     reasoning_effort = options.reasoningEffort or (conversation or {}).get("reasoningEffort", "high")
     video_mode = options.videoMode or (conversation or {}).get("videoMode", "preset")
     model_choice = options.modelChoice or (conversation or {}).get("modelChoice", "normal")
@@ -357,7 +310,6 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         active_conversations.discard(conversation_id)
         await resources.aclose()
         raise
-    message_limiter.record_failure(current_user.id)
 
     title = None
     if conversation["title"] == DEFAULT_CONVERSATION_TITLE:
@@ -368,7 +320,7 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
         await run_blocking(
             "director_history_save", store.append_studio_conversation_messages,
             conversation_id=conversation_id, user_id=current_user.id, title=title,
-            director_request_id=turn.request_id, expected_created_at=conversation["createdAt"],
+            expected_created_at=conversation["createdAt"], director_turn=turn,
             messages=ModelMessagesTypeAdapter.dump_python(result.all_messages()[len(history):], mode="json"),
         )
 
@@ -385,20 +337,12 @@ async def chat(request: Request, current_user: UserRecord = Depends(get_current_
             message_history=history,
             conversation_id=conversation_id,
             deps=studio_agent.StudioAgentDeps(
-                follow_up_scope=follow_up_scope,
                 user=current_user, conversation_id=conversation_id, director_defaults=director_defaults,
                 video_mode=video_mode, execution_mode=execution_mode,
                 managed_production=execution_mode == "auto" and options.qualityPolicy == "director-v1",
-                images=images, current_brief=user_text, new_brief=new_brief(user_text, attachments),
-                intent=studio_agent.DirectorIntent.from_message(
-                    user_text, has_images=bool(images.required),
-                    quality_first=execution_mode == "auto" and options.qualityPolicy == "director-v1",
-                    answering=any(isinstance(part, ToolReturnPart) and part.tool_name == "ask_clarification"
-                                  for message in history[-2:] for part in message.parts),
-                ),
+                images=images, current_brief=user_text,
                 turn=replace(turn, conversation_id=conversation_id, conversation_created_at=conversation["createdAt"],
-                             conversation_updated_at=conversation["updatedAt"], execution_mode=execution_mode,
-                             target=task_target),
+                             execution_mode=execution_mode),
             ),
             model=model,
             model_settings=model.reply_settings(reasoning_effort),
@@ -462,55 +406,56 @@ async def stop_retries_from_chat(
     return text_reply(adapter, "stop-retries", reply)
 
 
-def recover_submission(user: UserRecord, conversation: dict, turn: studio_agent.DirectorTurn, prompt: str):
-    """Rebuild a dropped card from current server state, without calling the model."""
+def resent_message_orders(
+    user: UserRecord, conversation: dict, turn: studio_agent.DirectorTurn, prompt: str,
+) -> Optional[tuple[str, List[tuple[str, dict]]]]:
+    """Show what a dropped message already ordered, without asking the model again."""
     store = get_state_store()
-    cid = conversation["id"]
-    receipt = store.find_director_submission(user.id, cid, turn)
-    if not receipt:
+    orders = store.list_director_orders(user.id, conversation["id"], turn)
+    if not orders:
         return None
-    view = None
-    if receipt["actionId"]:
-        action = studio_actions.get_owned_action(receipt["actionId"], user)
-        if action["conversationId"] != cid or action["payload"].get("historyScrubbed"):
-            raise studio_agent.DirectorConflict("原方案的对话记录已清理，请查看任务历史。")
-        view = studio_actions.action_view(action, user, include_takes=False)
-    if receipt["retryShot"] and not receipt["runId"]:
-        prefix = f"第 {receipt['retryShot']} 镜的这次重试"
-        if receipt["retryPending"]:
-            reply = prefix + "正在等待提交，请在方案卡片查看进度。"
+    views: Dict[str, dict] = {}
+    lines = []
+    for order in orders:
+        action_id, run_id = order["actionId"], order["runId"]
+        if action_id and action_id not in views:
+            action = studio_actions.get_owned_action(action_id, user)
+            if not action["payload"].get("historyScrubbed"):
+                views[action_id] = studio_actions.action_view(action, user, include_takes=False)
+        if order["retryShot"] and not run_id:
+            state = ("正在等待提交，请在方案卡片查看进度。" if order["retryPending"]
+                     else "未提交，未扣费。请在方案卡片上确认后再试。")
+            lines.append(f"第 {order['retryShot']} 镜的这次重试{state}")
+        elif run_id:
+            lines.append(f"任务 {run_id} 已受理。")
+        elif views.get(action_id, {}).get("status") == "pending":
+            lines.append("方案已保存，请在卡片上确认后再生成。")
         else:
-            reply = prefix + "未提交，未扣费。请在方案卡片上确认后再试。"
-    else:
-        original = "任务 " + receipt["runId"] if receipt["runId"] else "方案 " + receipt["actionId"]
-        reply = f"本轮创作请求已受理，未重复扣费。请核对原{original}。"
-        if view and view["status"] == "pending":
-            reply += "请在方案卡片上确认后再生成。"
-        else:
-            reply += "如需再做一份，请在原任务完成后发送新消息。"
-    call_id = "recover-" + receipt["requestId"]
-    history = None
-    if not receipt["responseSaved"]:
-        messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
-        if view:
-            messages.extend([
-                ModelResponse(parts=[ToolCallPart(tool_name="propose_production_plan", args={}, tool_call_id=call_id)]),
-                ModelRequest(parts=[ToolReturnPart(tool_name="propose_production_plan", content=view, tool_call_id=call_id)]),
-            ])
-        messages.append(ModelResponse(parts=[TextPart(content=reply)]))
-        history = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
-    store.acknowledge_director_replay(
-        user.id, cid, conversation["createdAt"], turn, receipt, history=history,
-        action_revision=view["updatedAt"] if view else None,
+            lines.append(f"方案 {action_id} 已受理。")
+    reply = "这条消息之前已经收到，没有重复下单。" + "".join(dict.fromkeys(lines)) + "如需再做一份，请重新发送。"
+    cards = [("resent-" + action_id, view) for action_id, view in views.items()]
+    messages: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
+    if cards:
+        messages.extend([
+            ModelResponse(parts=[ToolCallPart(tool_name="propose_production_plan", args={}, tool_call_id=key)
+                                 for key, _ in cards]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="propose_production_plan", content=view, tool_call_id=key)
+                                for key, view in cards]),
+        ])
+    messages.append(ModelResponse(parts=[TextPart(content=reply)]))
+    # Skipped by the store when the original reply reached the history.
+    store.append_studio_conversation_messages(
+        conversation_id=conversation["id"], user_id=user.id, expected_created_at=conversation["createdAt"],
+        director_turn=turn, messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
     )
-    return reply, view, call_id
+    return reply, cards
 
 
 def text_reply(adapter: StudioChatAdapter, part_id: str, reply: str,
-               view: Optional[dict] = None, call_id: str = "") -> Response:
+               cards: Sequence[tuple[str, dict]] = ()) -> Response:
     async def stream():
         yield StartChunk()
-        if view:
+        for call_id, view in cards:
             yield ToolInputAvailableChunk(tool_call_id=call_id, tool_name="propose_production_plan", input={})
             yield ToolOutputAvailableChunk(tool_call_id=call_id, output=view)
         yield TextStartChunk(id=part_id)
@@ -662,27 +607,18 @@ async def delete_conversation(conversation_id: str, current_user: UserRecord = D
 # Pending actions: the user's approve / dismiss clicks on the sidebar cards
 # ------------------------------------------------------------------
 
-def check_action_rate(user: UserRecord) -> None:
-    allowed, retry_after = action_limiter.is_allowed(user.id)
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="操作太频繁，请稍后再试",
-            headers={"Retry-After": str(retry_after)},
-        )
-    action_limiter.record_failure(user.id)
-
-
 class ManagedProduction(BaseModel, extra="forbid"):
     requestId: UUID = Field(description="网页填入的本轮唯一编号")
-    brief: str = Field(min_length=1, max_length=MAX_USER_MESSAGE_CHARS, description="网页填入的用户原话")
-    referenceIds: List[str] = Field(default_factory=list, max_length=MAX_ATTACHMENTS_PER_MESSAGE,
+    brief: str = Field(min_length=1, description="网页填入的用户原话")
+    referenceIds: List[str] = Field(default_factory=list,
                                      description="网页按原顺序填入的参考素材")
     title: str = Field(min_length=1, max_length=60)
     summary: str = Field(min_length=1, max_length=2000)
     direction: studio_agent.studio_quality.Direction
-    shots: List[studio_actions.PlanShotInput] = Field(min_length=1, max_length=studio_actions.MAX_PLAN_SHOTS)
-    reference_images: List[studio_actions.ReferenceImageInput] = Field(default_factory=list, max_length=20)
+    shots: List[studio_actions.PlanShotInput] = Field(min_length=1)
+    reference_images: List[studio_actions.ReferenceImageInput] = Field(default_factory=list)
+    max_credits: Optional[int] = Field(default=None, ge=0)
+    single_attempt: bool = False
     total_duration: Optional[studio_agent.studio_plan_preferences.TotalDuration] = None
     preset_overrides: List[studio_agent.studio_plan_preferences.PresetOverride] = Field(default_factory=list, max_length=30)
 
@@ -694,33 +630,21 @@ class _LocalDirectorContext:
 
 
 async def _accept_managed_production(data: ManagedProduction, user: UserRecord):
-    # A browser turn gets one durable plan. The local model supplies creative
-    # decisions only. Reuse the Director's intent, references, presets, receipts,
-    # pricing, submission and automatic follow-up, including after a page close.
+    # Each submitted plan is independent, including repeated browser requests.
     cid = "local-" + str(data.requestId)
     text = data.brief.strip()
-    intent = studio_agent.DirectorIntent.from_message(text, has_images=bool(data.referenceIds), quality_first=True)
-    if not intent.create or intent.question or intent.stopped or intent.draft:
-        raise HTTPException(409, "本轮未明确要求开始生成，未提交。请勿用其他方式代为下单。")
     if any(marker in text for marker in (ATTACHMENT_MARKER, studio_actions.NOTICE_MARKER, studio_actions.NOTICE_DETAILS_MARKER)):
         raise HTTPException(422, "请通过附件选择参考素材，正文不能包含系统标记")
     if not all(s.task_type in studio_actions.TASK_TYPE_LABELS and studio_actions.task_media_kind(s.task_type) == "video"
                for s in data.shots):
         raise HTTPException(422, "导演托管用于视频分镜，待生成参考图请放入 reference_images")
-    if cid in active_conversations:
-        raise HTTPException(409, "原制作方案正在接收，请查看导演记录，不要重复提交")
     active_conversations.add(cid)
     try:
         store = get_state_store()
-        turn = studio_agent.DirectorTurn.from_chat(str(data.requestId), text, data.referenceIds)
+        turn = studio_agent.DirectorTurn()
         conversation = store.get_studio_conversation(cid, reject_retired_for=user.id)
         if conversation and conversation["userId"] != user.id:
             raise HTTPException(404, "对话不存在")
-        if conversation and (prior := store.find_director_submission(user.id, cid, turn)):
-            action = studio_actions.get_owned_action(prior["actionId"], user)
-            return {**studio_actions.action_view(action, user, include_takes=False), "replayed": True}
-        if conversation and conversation["messageCount"]:
-            raise HTTPException(409, "该制作对话已存在，请核对之前的任务")
         lines = await run_blocking("managed_assets", attachment_lines, data.referenceIds, user)
         images = select_images(text, lines, [], (
             (agent_service.asset_stem(ref.name), ref.id) for ref in uploaded_references.values()
@@ -737,15 +661,15 @@ async def _accept_managed_production(data: ManagedProduction, user: UserRecord):
         if not conversation or conversation["executionMode"] != "auto":
             raise HTTPException(409, "全托管已关闭，未提交")
         turn = replace(turn, conversation_id=cid, execution_mode="auto",
-                       conversation_created_at=conversation["createdAt"], conversation_updated_at=conversation["updatedAt"])
+                       conversation_created_at=conversation["createdAt"])
         deps = studio_agent.StudioAgentDeps(user=user, conversation_id=cid, director_defaults=defaults,
-            execution_mode="auto", managed_production=True, images=images, current_brief=text, intent=intent, turn=turn)
+            execution_mode="auto", managed_production=True, images=images, current_brief=text, turn=turn)
         prompt = compose_user_prompt(text, lines)
         messages = [ModelRequest(parts=[UserPromptPart(content=prompt)])]
         result = await studio_agent.propose_production_plan(
             _LocalDirectorContext(deps, messages), title=data.title, summary=data.summary, shots=data.shots,
             reference_images=data.reference_images, direction=data.direction, total_duration=data.total_duration,
-            preset_overrides=data.preset_overrides,
+            preset_overrides=data.preset_overrides, max_credits=data.max_credits, single_attempt=data.single_attempt,
         )
         if result.get("actionId"):
             call_id = "local-" + turn.request_id
@@ -756,12 +680,12 @@ async def _accept_managed_production(data: ManagedProduction, user: UserRecord):
                     if result.get("autoExecuted") else result.get("autoExecuteError") or "方案已保存，请查看卡片。")]),
             ])
             await run_blocking("managed_save", store.append_studio_conversation_messages,
-                conversation_id=cid, user_id=user.id, title=None, director_request_id=turn.request_id,
+                conversation_id=cid, user_id=user.id, title=None,
                 expected_created_at=conversation["createdAt"],
                 messages=ModelMessagesTypeAdapter.dump_python(messages, mode="json"))
         return result
-    except (studio_agent.DirectorConflict, studio_agent.DirectorReplay) as exc:
-        raise HTTPException(409, "原方案已变化或已提交，请核对导演记录。") from exc
+    except studio_agent.DirectorConflict as exc:
+        raise HTTPException(409, "对话已变化，请核对导演记录。") from exc
     finally:
         active_conversations.discard(cid)
 
@@ -770,7 +694,6 @@ async def _accept_managed_production(data: ManagedProduction, user: UserRecord):
 async def direct_production(payload: ManagedProduction, current_user: UserRecord = Depends(get_current_user)):
     """接收本机 Agent 的导演方案。后台自动补图、拍摄、逐镜验收、质量重拍、整片联审并交付。"""
     ensure_enabled()
-    check_action_rate(current_user)
     return await finish_before_cancel(_accept_managed_production(payload, current_user))
 
 
@@ -795,7 +718,6 @@ async def approve_action(
     current_user: UserRecord = Depends(get_current_user),
 ) -> Dict[str, Any]:
     ensure_enabled()
-    check_action_rate(current_user)
     return await studio_actions.approve(
         action_id, current_user,
         phase=approval.phase if approval else None,
@@ -811,7 +733,6 @@ async def edit_shot(
     current_user: UserRecord = Depends(get_current_user),
 ) -> Dict[str, Any]:
     ensure_enabled()
-    check_action_rate(current_user)
     return await studio_actions.edit_plan_shot(action_id, index, current_user, payload)
 
 
@@ -836,7 +757,6 @@ async def generate_take(
     action_id: str, index: int, payload: TakeRequest, current_user: UserRecord = Depends(get_current_user),
 ) -> Dict[str, Any]:
     ensure_enabled()
-    check_action_rate(current_user)
     return await studio_actions.generate_take(
         action_id, index, payload.kind, payload.expectedCredits, payload.nonce, current_user,
         expected_updated_at=payload.expectedUpdatedAt,
@@ -853,7 +773,6 @@ async def select_take(
     action_id: str, index: int, payload: TakeSelection, current_user: UserRecord = Depends(get_current_user),
 ) -> Dict[str, Any]:
     ensure_enabled()
-    check_action_rate(current_user)
     return await studio_actions.select_take(
         action_id, index, payload.runId, current_user, expected_updated_at=payload.expectedUpdatedAt,
     )
@@ -875,7 +794,6 @@ async def update_action_autopilot(
 ) -> Dict[str, Any]:
     if payload.enabled:
         ensure_enabled()
-        check_action_rate(current_user)
         if payload.expectedUpdatedAt is None:
             raise HTTPException(status_code=409, detail="缺少方案版本，请刷新或更新客户端，核对方案后再开启自动重试")
     return await studio_actions.set_autopilot(
@@ -886,7 +804,6 @@ async def update_action_autopilot(
 @router.post("/actions/{action_id}/dismiss")
 def dismiss_action(action_id: str, current_user: UserRecord = Depends(get_current_user)) -> Dict[str, Any]:
     ensure_enabled()
-    check_action_rate(current_user)
     return studio_actions.dismiss(action_id, current_user)
 
 

@@ -649,7 +649,7 @@ private fun ViewerEmptyOrErrorContent(
                         color = Color.White,
                     )
                     Text(
-                        text = run.error?.takeIf { it.isNotBlank() } ?: if (run.summaryOnly) {
+                        text = run.displayError ?: if (run.summaryOnly) {
                             "任务详情未加载，请联网后重试。"
                         } else "你可以查看参数详情，或点击底部「做同款」重新发起创作。",
                         style = MaterialTheme.typography.bodySmall,

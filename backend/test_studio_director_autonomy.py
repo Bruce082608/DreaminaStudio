@@ -322,7 +322,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
 
         with patch.object(studio_actions, "auto_dispatch_edited_shot", side_effect=change_then_dispatch):
             revised = await studio_agent.revise_plan_shot(
-                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"),
+                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"), submit=True,
             )
         self.assertFalse(revised["autoExecuted"])
         self.assertEqual((revised["status"], revised["shots"][0]["title"]), ("pending", "另一端的新草稿"))
@@ -366,7 +366,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
 
         with patch.object(studio_actions, "auto_dispatch_edited_shot", side_effect=increase_then_dispatch):
             revised = await studio_agent.revise_plan_shot(
-                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"),
+                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"), submit=True,
             )
         self.assertFalse(revised["autoExecuted"])
         self.assertIn("积分", revised["autoExecuteError"])
@@ -627,7 +627,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
             self.auto_ctx,
             plan["actionId"],
             1,
-            studio_actions.ShotEdit(prompt="夜晚温馨的木质咖啡馆吧台，暖黄吊灯亮起，咖啡师倒出拿铁拉花"),
+            studio_actions.ShotEdit(prompt="夜晚温馨的木质咖啡馆吧台，暖黄吊灯亮起，咖啡师倒出拿铁拉花"), submit=True,
         )
         self.assertTrue(revised["autoExecuted"])
         self.assertEqual(revised["status"], studio_actions.STATUS_RUNNING)

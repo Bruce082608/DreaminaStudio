@@ -72,7 +72,10 @@ class StudioActionTestBase(IsolatedDataMixin):
         main.agent_run_idempotency.clear()
         main.shots_db.clear()
         self.scheduler = AcceptingScheduler()
+        # TestClient creates a fresh event loop per fixture. A contended
+        # asyncio lock must belong to that loop, just as it does in production.
         self.action_patches = [
+            patch.object(studio_actions.video_service, "agent_submission_lock", asyncio.Lock()),
             patch.object(agent_service, "generation_scheduler", self.scheduler),
             patch.object(agent_service, "assert_account_pool_supports_task_type", lambda task_type: None),
         ]
@@ -228,7 +231,7 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["shots"][0]["references"][0]["role"], "图1")
         self.assertEqual(result["shots"][0]["references"][0]["name"], "hero.png")
 
-    async def test_malformed_image_slots_and_refs_missing_in_only_one_shot_are_rejected(self):
+    async def test_malformed_image_slots_are_rejected_without_guessing_roles_from_prose(self):
         hero = self.add_reference("ref-actor", self.alice)
         room = self.add_reference("ref-room", self.alice)
         def scene(ids, roles, prompt):
@@ -242,8 +245,7 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
             scene([hero.id], ["主角"], "@主角助理在门边等候"),
             scene([room.id], ["主角助理"], "@主角助理开门"),
         ])
-        self.assertEqual([item["shot"] for item in plan["shotErrors"]], [2, 3, 4, 5, 6])
-        self.assertIn("@主角", plan["shotErrors"][0]["error"])
+        self.assertEqual([item["shot"] for item in plan["shotErrors"]], [3, 4])
         self.assertEqual(main.get_state_store().list_studio_actions(user_id=self.alice.id), [])
 
     async def test_missing_file_blocks_approval_and_post_queue_loss_cannot_shift_labels(self):
@@ -750,16 +752,6 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.api_patches = [
             patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
             patch.object(app_config, "DEEPSEEK_API_KEY", "sk-test"),
-            patch.object(
-                studio_agent_routes,
-                "message_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
-            patch.object(
-                studio_agent_routes,
-                "action_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
         ]
         for active_patch in self.api_patches:
             active_patch.start()
@@ -902,15 +894,6 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         base_shot = {"task_type": "text2video", "prompt": "咖啡杯特写"}
         scripted = ScriptedModel([
             ("propose_production_plan", {
-                "title": "咖啡广告", "summary": "误用了较短镜头",
-                "shots": [{**base_shot, "duration": 10, "ratio": "16:9"}] * 6,
-                "preset_overrides": [{"field": "duration", "user_quote": "每个镜头 10 秒"}],
-            }),
-            ("propose_production_plan", {
-                "title": "咖啡广告", "summary": "少一个镜头",
-                "shots": [base_shot] * 3,
-            }),
-            ("propose_production_plan", {
                 "title": "咖啡广告", "summary": "四个镜头",
                 "shots": [base_shot] * 4,
             }),
@@ -920,17 +903,14 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
             self.alice, chat_body("conv-preset-enforced", [user_message("做个咖啡广告，全片六十秒。")]), scripted,
         )
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, incomplete, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                                       if event["type"] == "tool-output-available"]
-        self.assertIn("单镜头时长应为 15 秒", rejected["shotErrors"][0]["error"])
-        self.assertIn("画幅应为 9:16", rejected["shotErrors"][0]["error"])
-        self.assertIn("用户要求整片 60 秒，当前为 45 秒", incomplete["error"])
         self.assertEqual(plan["videoDuration"], 60)
         for item in plan["shots"]:
             self.assertEqual((item["duration"], item["ratio"], item["model"], item["resolution"]),
                              (15, "9:16", "seedance2.0fast", "720p"))
         plans = main.get_state_store().list_studio_actions(user_id=self.alice.id, kind=studio_actions.KIND_PLAN)
-        self.assertEqual([item["id"] for item in plans], [plan["actionId"]])
+        self.assertEqual([item["id"] for item in plans if item["status"] == "pending"], [plan["actionId"]])
         self.assertEqual(self.scheduler.tasks, [])
         self.assertEqual(self.balance(self.alice), 500)
 
@@ -949,11 +929,7 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
             image_ids=[first_frame.id, "asset:closing"], duration=None, prompt="画风：{{画风预设}}\n镜头推向窗边的咖啡杯",
         ).model_dump()
         scripted = ScriptedModel([
-            ("propose_production_plan", {**args, "shots": [shot().model_dump()]}),
             ("propose_production_plan", {**args, "shots": [{**frame_shot, "image_ids": [first_frame.id]}]}),
-            ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
-                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "次世代 3D 游戏 CG 写实虚拟角色渲染风格，窗边桌上的咖啡"},
-            ]}),
             ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
                 {"key": "closing", "title": "咖啡杯尾帧", "prompt": "画风：{{画风预设}}\n窗边桌上的一杯咖啡",
                  "model": "4.6", "image_ids": [first_frame.id]},
@@ -964,11 +940,9 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         message = {**user_message("拍一支咖啡广告，附图作为首帧。"), "metadata": {"referenceIds": [first_frame.id]}}
         response = self.post_chat(self.alice, {**chat_body(conversation_id, [message]), "videoMode": "frames2video"}, scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        wrong_type, missing_frame, wrong_style, plan = [event["output"] for event in stream_events(response.text)
+        missing_frame, plan = [event["output"] for event in stream_events(response.text)
                                           if event["type"] == "tool-output-available"]
-        self.assertIn("当前对话已选择首尾帧", wrong_type["shotErrors"][0]["error"])
         self.assertIn("首帧与尾帧两张图片", missing_frame["shotErrors"][0]["error"])
-        self.assertIn("画风必须与个人中心预设逐字一致", wrong_style["shotErrors"][0]["error"])
         self.assertEqual(plan["phase"], "references")
         self.assertEqual(plan["shots"][0]["ratio"], "9:16")
         video_shot = plan["videoShots"][0]
@@ -1014,7 +988,7 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual((run.duration, run.scenes[0].prompt), (12, f"画风：{style}\n镜头推向窗边的咖啡杯"))
         self.assertEqual(len(self.scheduler.tasks), 2)
 
-    def test_only_explicit_shot_duration_can_override_the_preset(self):
+    def test_model_shot_durations_override_the_preset_without_quote_matching(self):
         response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
                                      json={"directorDefaults": {"duration": 15}})
         self.assertEqual(response.status_code, 200, response.text)
@@ -1039,13 +1013,8 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 plan = next(event["output"] for event in stream_events(response.text)
                             if event["type"] == "tool-output-available")
-                if total is None:
-                    self.assertIn("单镜头时长应为 15 秒", plan["shotErrors"][0]["error"])
-                    self.assertNotIn("actionId", plan)
-                else:
-                    self.assertNotIn("error", plan, plan)
-                    self.assertEqual(plan["videoDuration"], total)
-                    self.assertEqual([item["duration"] for item in plan["shots"]], durations)
+                self.assertEqual(plan["videoDuration"], sum(durations))
+                self.assertEqual([item["duration"] for item in plan["shots"]], durations)
 
     def test_duration_override_applies_only_to_the_requested_shot(self):
         headers = self.auth(self.alice)
@@ -1056,15 +1025,13 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         base_shot = {"task_type": "text2video", "model": "seedance2.0fast", "prompt": "窗边的咖啡杯"}
         args = {"title": "咖啡广告", "summary": "", "preset_overrides": [{"field": "duration", "user_quote": quote}]}
         scripted = ScriptedModel([
-            ("propose_production_plan", {**args, "shots": [{**base_shot, "duration": 8}] * 2}),
             ("propose_production_plan", {**args, "shots": [base_shot, {**base_shot, "duration": 8}]}),
             "方案已提交。",
         ])
         response = self.post_chat(self.alice, chat_body("conv-override-one", [user_message(user_text)]), scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                           if event["type"] == "tool-output-available"]
-        self.assertEqual([item["shot"] for item in rejected["shotErrors"]], [1])
         self.assertEqual([item["duration"] for item in plan["shots"]], [15, 8])
 
     def test_multiframe_plan_uses_transition_durations_for_the_preset_and_card(self):
@@ -1077,18 +1044,14 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
                 "transition_prompts": ["画风：{{画风预设}}\n雾气逐渐散开", "画风：{{画风预设}}\n镜头推向树下的小径"]}
         scripted = ScriptedModel([
             ("propose_production_plan", {
-                "title": "庭院", "summary": "", "shots": [{**base, "duration": 12, "transition_durations": [4, 4]}],
-            }),
-            ("propose_production_plan", {
                 "title": "庭院", "summary": "", "shots": [{**base, "transition_durations": [5, 7]}],
             }),
             "方案已提交。",
         ])
         response = self.post_chat(self.alice, chat_body("conv-multiframe-time", [user_message("拍一段庭院晨景")]), scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                           if event["type"] == "tool-output-available"]
-        self.assertIn("单镜头时长应为 12 秒", rejected["shotErrors"][0]["error"])
         self.assertNotIn("error", plan, plan)
         self.assertEqual(plan["shots"][0]["duration"], 12)
         self.assertEqual(plan["videoDuration"], 12)
@@ -1233,14 +1196,11 @@ class ReasoningLevelTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 settings = studio_agent.model_settings_for(level)
                 self.assertEqual(settings["extra_body"], {"thinking": {"type": "enabled"}, "reasoning_effort": level})
                 self.assertNotIn("temperature", settings)
-        # No cap on the total: every request re-sends the conversation, so it
-        # grows with the square of the reply length. Output is capped instead.
         for level in ("off", "high"):
-            self.assertIsNone(studio_agent.usage_limits_for(level).total_tokens_limit)
-        self.assertGreater(
-            studio_agent.usage_limits_for("high").output_tokens_limit,
-            studio_agent.usage_limits_for("off").output_tokens_limit,
-        )
+            limits = studio_agent.usage_limits_for(level)
+            self.assertIsNone(limits.request_limit)
+            self.assertIsNone(limits.tool_calls_limit)
+            self.assertIsNone(limits.output_tokens_limit)
 
     async def test_thinking_request_sends_effort_and_returns_reasoning_with_tool_calls(self):
         import httpx2

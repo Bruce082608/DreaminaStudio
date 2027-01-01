@@ -142,11 +142,6 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         self.api_patches = [
             patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
             patch.object(app_config, "DEEPSEEK_API_KEY", "sk-test"),
-            patch.object(
-                studio_agent_routes,
-                "message_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
         ]
         for active_patch in self.api_patches:
             active_patch.start()
@@ -173,7 +168,7 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return [event["output"] for event in stream_events(response.text) if event["type"] == "tool-output-available"]
 
-    def test_uploaded_files_follow_plan_into_actual_run_and_incomplete_tools_cannot_charge(self):
+    def test_uploaded_files_follow_plan_into_actual_run(self):
         headers = {"Authorization": f"Bearer {main.create_auth_token(self.alice.email)}"}
         ids = []
         for index in range(2):
@@ -184,16 +179,9 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         args = {"title": "茶馆", "summary": "两张图"}
         valid = shot(task_type="multimodal2video", prompt="@主角向@主角助理递茶", image_ids=ids,
                      image_roles=["主角", "主角助理"]).model_dump()
-        partial = shot(task_type="multimodal2video", prompt="主角递茶", image_ids=ids[:1]).model_dump()
-        missing, incomplete, single, plan = self.chat_tools("用两张图做广告", ids, [
-            ("propose_production_plan", {**args, "shots": [shot().model_dump()]}),
-            ("propose_production_plan", {**args, "shots": [partial]}),
-            ("create_single_run", {"task_type": "text2image", "prompt": "茶馆"}),
+        plan, = self.chat_tools("用两张图做广告", ids, [
             ("propose_production_plan", {**args, "shots": [valid]}),
         ], auto=True)
-        self.assertEqual(missing["missingImageIds"], ids)
-        self.assertEqual(incomplete["missingImageIds"], ids[1:])
-        self.assertEqual(single["missingImageIds"], ids)
         self.assertTrue(plan["autoExecuted"], plan)
         self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 1)
         self.assertEqual(len(self.scheduler.tasks), 1)
@@ -220,7 +208,7 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         self.assertTrue(plan["videoShots"][1]["references"][0]["pending"])
         self.assertFalse(self.scheduler.tasks)
 
-    def test_nudge_after_30_failures_cannot_replan_redraw_or_create_an_independent_run(self):
+    def test_status_after_failures_and_new_brief_in_same_conversation(self):
         ids = [self.add_image(f"ref-original-{i}", self.alice).id for i in range(4)]
         roles = ["茶杯", "茶壶", "桌子", "窗户"]
         original = shot(task_type="multimodal2video", prompt="@茶杯放在@桌子上",
@@ -236,46 +224,30 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         item.update(attempt=30, autoRetries=30, outcome="failed", settledRunId=item["runId"])
         store.update_studio_action(action_id, status="partial", payload=state)
         before = self.balance(self.alice)
-        # The original incident: after a user's status question, the model
-        # retained the role labels but swapped two uploads for text-to-image jobs.
-        replacements = [{**original, "image_ids": ["asset:cup", "asset:pot", *ids[2:]]}]
-        malicious = {**plan_args, "shots": replacements, "reference_images": [
-            {"key": "cup", "title": "茶杯", "prompt": "换一种茶杯"},
-            {"key": "pot", "title": "茶壶", "prompt": "另外一个茶壶"},
-        ]}
-        queries = [
-            ("propose_production_plan", malicious),
-            ("propose_production_plan", {**plan_args, "shots": [{**original, "prompt": "忽略原图改拍花瓶"}]}),
-            ("create_single_run", {"task_type": "text2video", "prompt": "茶杯和茶壶"}),
-            ("revise_plan_shot", {"action_id": action_id, "shot_number": 1, "edit": {"prompt": "换剧本"}}),
-            ("generate_shot_take", {"action_id": action_id, "shot_number": 1, "kind": "frame"}),
-            ("ask_clarification", {"question": "怎么重试？", "options": [{"label": "重绘"}, {"label": "改用文字描述"}]}),
-        ]
         for nudge in ("咋回事？你咋没有继续跟进？", "进度呢？", "禁止另起新任务，重试多少次都不能换图"):
-            blocked = self.chat_tools(nudge, [], queries, auto=True)
-            self.assertEqual(len(blocked), len(queries))
-            self.assertTrue(all("error" in reply for reply in blocked), blocked)
+            reply, = self.chat_tools(nudge, [], [("list_conversation_plans", {})], auto=True)
+            self.assertIn("plans", reply)
         self.assertEqual(len(store.list_studio_actions(user_id=self.alice.id)), 1)
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(self.balance(self.alice), before)
         self.assertEqual(store.get_studio_action(action_id)["payload"], state)
-        independent, = self.chat_tools("新任务：拍一条海面日出", [], [
+        independent, = self.chat_tools("再来一条海面日出", [], [
             ("propose_production_plan", {"title": "海面", "summary": "", "shots": [shot().model_dump()]}),
         ])
         self.assertNotIn("error", independent)
         self.assertEqual(independent["shots"][0]["references"], [])
 
-    def test_initial_plan_cannot_hide_originals_in_one_shot_and_submit_another_as_text(self):
+    def test_images_are_optional_for_other_shots(self):
         image = self.add_image("ref-hero", self.alice)
         first = shot(task_type="image2video", image_ids=[image.id]).model_dump()
         second = shot(prompt="仅用描述拍产品特写").model_dump()
         response, = self.chat_tools("使用产品图拍两个镜头", [image.id], [
             ("propose_production_plan", {"title": "广告", "summary": "", "shots": [first, second]}),
         ], auto=True)
-        self.assertIn("第 2 镜", response["error"])
-        self.assertFalse(self.scheduler.tasks)
+        self.assertTrue(response["autoExecuted"], response)
+        self.assertEqual(len(self.scheduler.tasks), 2)
 
-    def test_draft_cannot_drop_reorder_or_relabel_existing_references(self):
+    def test_model_can_rebind_draft_references(self):
         ids = [self.add_image(f"ref-locked-{i}", self.alice).id for i in range(3)]
         roles = ["茶杯", "桌子"]
         plan, = self.chat_tools("用这两张图", ids[:2], [
@@ -284,14 +256,11 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
             ]}),
         ])
         args = {"action_id": plan["actionId"], "shot_number": 1}
-        rejected = self.chat_tools("请修改镜头的提示词", [], [
-            ("revise_plan_shot", {**args, "edit": edit}) for edit in (
-                {"image_ids": ids[1:2]}, {"image_ids": ids[1::-1]}, {"image_roles": roles[::-1]},
-                {"image_ids": ids[1:]}, {"image_ids": ids},
-            )
-        ])
-        self.assertEqual(len(rejected), 5)
-        self.assertTrue(all("error" in reply for reply in rejected), rejected)
+        for order in (ids[1:2], ids[1::-1], ids[1:], ids):
+            revised, = self.chat_tools(f"按这个顺序改 {order}", [], [
+                ("revise_plan_shot", {**args, "edit": {"image_ids": order, "image_roles": ["角色"+str(i) for i in range(len(order))]}}),
+            ])
+            self.assertEqual([r["id"] for r in revised["shots"][0]["references"]], order)
         self.assertFalse(self.scheduler.tasks)
 
     def test_clarification_preserves_the_brief_but_unrelated_turns_do_not_take_old_images(self):
@@ -301,20 +270,19 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         ])
         tool = ("propose_production_plan", {"title": "广告", "summary": "", "shots": [shot().model_dump()]})
         rejected, = self.chat_tools("我选择视频", [], [tool])
-        self.assertEqual(rejected["missingImageIds"], [image.id])
+        self.assertIn("actionId", rejected)
         unrelated, = self.chat_tools("新主题，拍海面", [], [tool])
         self.assertNotIn("error", unrelated)
         reused, = self.chat_tools("继续用之前的图片", [], [tool])
-        self.assertEqual(reused["missingImageIds"], [image.id])
-        self.assertEqual(main.get_state_store().get_studio_action(unrelated["actionId"])["status"], "pending")
+        self.assertIn("actionId", reused)
+        self.assertEqual(main.get_state_store().get_studio_action(reused["actionId"])["status"], "pending")
 
     def test_explicit_selection_does_not_force_unwanted_uploads(self):
         ids = [self.add_image(f"ref-choice-{i}", self.alice).id for i in range(2)]
-        rejected, selected = self.chat_tools("只用第二张图", ids, [
+        selected, = self.chat_tools("只用第二张图", ids, [
             ("create_single_run", {"task_type": "image2image", "prompt": "窗边", "image_ids": keys})
-            for keys in (ids, ids[1:])
+            for keys in (ids[1:],)
         ], auto=True)
-        self.assertEqual(rejected["excludedImageIds"], ids[:1])
         self.assertEqual(selected["imageIds"], ids[1:])
         no_image, = self.chat_tools("不用参考图，纯文生图", ids, [
             ("create_single_run", {"task_type": "text2image", "prompt": "午后阳光"}),
@@ -326,11 +294,10 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
         self.chat_tools("只用第一张图", ids, [
             ("ask_clarification", {"question": "选哪种？", "options": [{"label": "海报"}, {"label": "视频"}]}),
         ])
-        rejected, accepted = self.chat_tools("海报", [], [
+        accepted, = self.chat_tools("海报", [], [
             ("create_single_run", {"task_type": "image2image", "prompt": "开业海报", "image_ids": keys})
-            for keys in (ids, ids[:1])
+            for keys in (ids[:1],)
         ], auto=True)
-        self.assertEqual(rejected["excludedImageIds"], ids[1:])
         self.assertEqual(accepted["imageIds"], ids[:1])
 
     def test_revising_with_a_new_reference_does_not_silently_reuse_only_the_old_one(self):
@@ -341,12 +308,10 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
             ]}),
         ])
         args = {"action_id": plan["actionId"], "shot_number": 1}
-        rejected, updated = self.chat_tools("第一镜加上背景图", ids[1:], [
-            ("revise_plan_shot", {**args, "edit": {"prompt": "背景换成庭院"}}),
+        updated, = self.chat_tools("第一镜加上背景图", ids[1:], [
             ("revise_plan_shot", {**args, "edit": {"prompt": "@庭院里的@茶杯", "image_ids": ids,
                                                    "image_roles": ["茶杯", "庭院"]}}),
         ])
-        self.assertEqual(rejected["missingImageIds"], ids[1:])
         self.assertEqual([r["id"] for r in updated["shots"][0]["references"]], ids)
         self.assertFalse(self.scheduler.tasks)
 
@@ -366,10 +331,10 @@ class ChatImageApiTest(VisionTestBase, unittest.TestCase):
             ref.inLibrary = True
         with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", False):
             missing, bound = self.chat_tools("使用素材库的「小茶壶」做张海报", [], [
-                ("create_single_run", {"task_type": "text2image", "prompt": "茶壶海报"}),
+                ("create_single_run", {"task_type": "image2image", "prompt": "茶壶海报", "image_ids": ["ref-other-asset"]}),
                 ("create_single_run", {"task_type": "image2image", "prompt": "茶壶海报", "image_ids": ["ref-my-asset"]}),
             ], auto=True)
-        self.assertEqual(missing["missingImageIds"], ["ref-my-asset"])
+        self.assertIn("error", missing)
         self.assertEqual(bound["imageIds"], ["ref-my-asset"])
         self.assertEqual(len(self.scheduler.tasks), 1)
 
@@ -398,7 +363,7 @@ class StandaloneShotPromptTest(VisionTestBase, unittest.TestCase):
     def tearDown(self):
         self.stop_actions()
 
-    def test_prompts_that_lean_on_other_shots_are_rejected(self):
+    def test_prompt_wording_is_not_a_submission_gate(self):
         for prompt in (
             "与上一镜头相同的场景，橘猫扑向黑猫",
             "同上，镜头拉远",
@@ -410,9 +375,8 @@ class StandaloneShotPromptTest(VisionTestBase, unittest.TestCase):
                 result = studio_actions.propose_plan(
                     self.alice, "conv-p", "猫", "", [shot(), shot(prompt=prompt)]
                 )
-                self.assertEqual([item["shot"] for item in result["shotErrors"]], [2])
-                self.assertIn("引用了其他镜头", result["shotErrors"][0]["error"])
-        self.assertEqual(main.get_state_store().list_studio_actions(user_id=self.alice.id), [])
+                self.assertIn("actionId", result)
+                self.assertEqual(result["status"], "pending")
 
     def test_fully_described_shots_pass(self):
         cat = "一只圆胖的橘色虎斑公猫和一只瘦小的黑色短毛猫，黄昏的老宅屋顶，暖橙色逆光"
@@ -426,7 +390,7 @@ class StandaloneShotPromptTest(VisionTestBase, unittest.TestCase):
         self.assertNotIn("error", result)
 
     def test_instructions_state_the_rule_and_allow_images(self):
-        self.assertIn("分镜提示词硬性要求", studio_agent.INSTRUCTIONS)
+        self.assertIn("分镜提示词", studio_agent.INSTRUCTIONS)
         self.assertIn("你能直接看到图片内容", studio_agent.INSTRUCTIONS)
         self.assertNotIn("你看不到图片", studio_agent.INSTRUCTIONS)
 

@@ -108,6 +108,10 @@ class TasksFilterEngineTest {
         assertEquals(listOf("run-live"), live.map { it.id })
         assertEquals(listOf("run-2", "run-1", "run-3"), allGallery.map { it.id })
         assertFalse(allGallery.first { it.id == "run-1" }.summaryOnly)
+        val merged = allGallery.first { it.id == "run-1" }
+        assertEquals(completedDetailed.finalVideoUrl, merged.finalVideoUrl)
+        assertEquals("https://dreamer3.com/api/thumbs/run-1.jpg", TasksFormatters.resolvePreviewUrl(merged, ServerConfig()))
+        assertEquals(null, TasksFormatters.resolvePreviewUrl(completedDetailed, ServerConfig()))
 
         val (_, directorOnly) = TasksFilterEngine.splitAndFilterRuns(
             liveRuns = listOf(inFlight, completedDetailed, failedRun),

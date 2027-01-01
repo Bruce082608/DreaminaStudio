@@ -132,9 +132,11 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
 logger = logging.getLogger("dreamina_backend")
 
 try:
+    from .auth import sign_run_preview_url
     from .generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from .model_availability import assert_model_available
 except ImportError:  # pragma: no cover
+    from auth import sign_run_preview_url
     from generation_errors import MAINTENANCE_MESSAGE, viewer_error
     from model_availability import assert_model_available
 
@@ -278,8 +280,17 @@ def assert_provider_account_ready(task_type: str, model: str, user: Optional[Use
         raise HTTPException(status_code=exc.status_code, detail=MAINTENANCE_MESSAGE) from exc
 
 
-def run_for_viewer(run: AgentRun, user: UserRecord) -> AgentRun:
-    """``run`` as ``user`` may read it: account problems are for administrators."""
+def run_preview_url(run: AgentRun) -> Optional[str]:
+    if run.status != "completed" or run.stage == "result_ready":
+        return None
+    first = run.scenes[0] if run.scenes else None
+    return sign_run_preview_url(
+        run.mediaType, run.finalVideoUrl, first.videoUrl if first else None, first.mediaUrls if first else [],
+    )
+
+
+def run_for_viewer(run: AgentRun) -> AgentRun:
+    """Clean errors on user-facing task views. The admin route reads the raw run."""
     if run.stage == "result_ready":
         # Like realtime events, detail, history and idempotent replay may show
         # progress but must not hand out a link until delivery is committed.
@@ -287,12 +298,14 @@ def run_for_viewer(run: AgentRun, user: UserRecord) -> AgentRun:
             "finalVideoUrl": None,
             "scenes": [scene.model_copy(update={"videoUrl": None, "mediaUrls": []}) for scene in run.scenes],
         })
-    if is_admin_role(user.role) or not (run.error or any(scene.error for scene in run.scenes)):
-        return run
-    return run.model_copy(update={
-        "error": viewer_error(run.error),
-        "scenes": [scene.model_copy(update={"error": viewer_error(scene.error)}) for scene in run.scenes],
-    })
+    updates = {}
+    cover = run_preview_url(run)
+    if cover != run.previewUrl:
+        updates["previewUrl"] = cover
+    if run.error or any(scene.error for scene in run.scenes):
+        updates["error"] = viewer_error(run.error)
+        updates["scenes"] = [scene.model_copy(update={"error": viewer_error(scene.error)}) for scene in run.scenes]
+    return run.model_copy(update=updates) if updates else run
 
 
 def generation_charge_description(request: GenerationRequest) -> str:

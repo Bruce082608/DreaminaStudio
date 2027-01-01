@@ -44,7 +44,7 @@ try:
         MOCK_VIDEOS,
         get_state_store,
     )
-    from .auth import sign_output_url
+    from .auth import sign_output_url, sign_run_preview_url
     from .billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from .generation_scheduler import (
         GenerationAccount,
@@ -140,7 +140,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         MOCK_VIDEOS,
         get_state_store,
     )
-    from auth import sign_output_url
+    from auth import sign_output_url, sign_run_preview_url
     from billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from generation_scheduler import (
         GenerationAccount,
@@ -221,7 +221,7 @@ logger = logging.getLogger("dreamina_backend")
 def agent_run_storage_payload(run: AgentRun) -> dict[str, Any]:
     return jsonable_encoder(
         run,
-        exclude={"queue", "officialQueue", "upstreamOfficialQueue", "autoRetry"},
+        exclude={"queue", "officialQueue", "upstreamOfficialQueue", "autoRetry", "previewUrl"},
     )
 
 
@@ -233,6 +233,7 @@ def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
     sign them the same way the REST reads do.
     """
     payload = dict(run_payload)
+    payload.pop("previewUrl", None)
     if payload.get("stage") == "result_ready":
         # The database keeps the files for recovery, but an unverified
         # checkpoint must never grant a download through the event stream.
@@ -259,6 +260,13 @@ def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
                     ]
             signed_scenes.append(scene)
         payload["scenes"] = signed_scenes
+    if payload.get("status") == "completed":
+        scenes = payload.get("scenes") or []
+        first = scenes[0] if scenes and isinstance(scenes[0], dict) else {}
+        if cover := sign_run_preview_url(
+            payload.get("mediaType"), payload.get("finalVideoUrl"), first.get("videoUrl"), first.get("mediaUrls") or [],
+        ):
+            payload["previewUrl"] = cover
     return payload
 
 
@@ -344,6 +352,8 @@ def shot_storage_payload(shot: Shot) -> dict[str, Any]:
         payload["novelPreparedNode"] = shot.novelPreparedNode
     if shot.novelNodeReceipt:
         payload["novelNodeReceipt"] = shot.novelNodeReceipt.model_dump(exclude_none=True)
+    if shot.novelFollowSourceVideo:
+        payload["novelFollowSourceVideo"] = True
     if shot.providerCredentialId:
         payload.update(
             providerCredentialId=shot.providerCredentialId,
@@ -3234,6 +3244,10 @@ async def handle_generation_failure(
     bind_shot_account(shot, account, provider)
     shot.error = generation_error_detail(exc)
     if will_retry:
+        if isinstance(exc, novel_provider.NovelVideoEditParametersRequired):
+            shot.novelFollowSourceVideo = True
+            shot.providerEstimatedCredits = None
+            shot.providerCredits = None
         if isinstance(exc, JimengCliGenerationFailed):
             retry_with_replacement = exc.retry_with_new_submission or (
                 getattr(exc, "retry_with_same_submission", False)
@@ -3251,7 +3265,7 @@ async def handle_generation_failure(
             elif getattr(exc, "retry_with_same_submission", False):
                 shot.externalStatus = "verifying_failure"
                 shot.externalQueueUpdatedAt = time.time()
-        if getattr(exc, "clear_external_task", False):
+        if isinstance(exc, novel_provider.NovelVideoEditParametersRequired) or getattr(exc, "clear_external_task", False):
             shot.externalTaskId = None
             shot.novelPreparedNode = None
             shot.novelNodeReceipt = None

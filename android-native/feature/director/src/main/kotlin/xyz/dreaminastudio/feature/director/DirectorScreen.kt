@@ -404,34 +404,43 @@ fun DirectorScreen(
                     .background(colors.bg)
                     .onSizeChanged { bottomOverlayHeightPx = it.height },
             ) {
-                DirectorComposer(
-                    conversationId = uiState.conversationId,
-                    executionMode = uiState.executionMode,
-                    canChangeExecutionMode = uiState.canChangeExecutionMode,
-                    onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
-                    draftInput = uiState.draftInput,
-                    attachments = uiState.attachments,
-                    isStreaming = uiState.isStreaming,
-                    directorWorking = uiState.directorWorking,
-                    canSend = uiState.canSend,
-                    reasoningEffort = uiState.reasoningEffort,
-                    videoMode = uiState.videoMode,
-                    modelChoice = uiState.modelChoice,
-                    modelAvailability = uiState.modelAvailability,
-                    contextUsage = uiState.contextUsage,
-                    activeClarification = uiState.activeClarification,
-                    onDraftChange = viewModel::updateDraftInput,
-                    onSend = { viewModel.sendMessage() },
-                    onStopStreaming = viewModel::stopStreaming,
-                    onSelectClarification = viewModel::selectClarificationOption,
-                    onUploadUris = viewModel::uploadAttachments,
-                    onRemoveAttachment = viewModel::removeAttachment,
-                    onRetryAttachment = viewModel::retryAttachmentUpload,
-                    onReasoningChange = viewModel::setReasoningEffort,
-                    onVideoModeChange = viewModel::setVideoMode,
-                    onModelChoiceChange = viewModel::setModelChoice,
-                    onOpenContextSheet = { showContextSheet = true },
-                )
+                Column {
+                    if (uiState.heldDraft != null && !uiState.isStreaming) {
+                        HeldDraftRow(
+                            hasDraft = uiState.draftInput.isNotEmpty() || uiState.attachments.isNotEmpty(),
+                            onSwap = viewModel::swapHeldDraft,
+                            onDiscard = viewModel::discardHeldDraft,
+                        )
+                    }
+                    DirectorComposer(
+                        conversationId = uiState.conversationId,
+                        executionMode = uiState.executionMode,
+                        canChangeExecutionMode = uiState.canChangeExecutionMode,
+                        onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
+                        draftInput = uiState.draftInput,
+                        attachments = uiState.attachments,
+                        isStreaming = uiState.isStreaming,
+                        directorWorking = uiState.directorWorking,
+                        canSend = uiState.canSend,
+                        reasoningEffort = uiState.reasoningEffort,
+                        videoMode = uiState.videoMode,
+                        modelChoice = uiState.modelChoice,
+                        modelAvailability = uiState.modelAvailability,
+                        contextUsage = uiState.contextUsage,
+                        activeClarification = uiState.activeClarification,
+                        onDraftChange = viewModel::updateDraftInput,
+                        onSend = { viewModel.sendMessage() },
+                        onStopStreaming = viewModel::stopStreaming,
+                        onSelectClarification = viewModel::selectClarificationOption,
+                        onUploadUris = viewModel::uploadAttachments,
+                        onRemoveAttachment = viewModel::removeAttachment,
+                        onRetryAttachment = viewModel::retryAttachmentUpload,
+                        onReasoningChange = viewModel::setReasoningEffort,
+                        onVideoModeChange = viewModel::setVideoMode,
+                        onModelChoiceChange = viewModel::setModelChoice,
+                        onOpenContextSheet = { showContextSheet = true },
+                    )
+                }
             }
 
             Column(
@@ -1488,6 +1497,22 @@ private fun DirectorTypingIndicator(label: String) {
             highlightColor = colors.ink,
             active = motion,
         )
+    }
+}
+
+@Composable
+private fun HeldDraftRow(hasDraft: Boolean, onSwap: () -> Unit, onDiscard: () -> Unit) {
+    val colors = DreaminaTheme.colors
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text(
+            text = "上一条消息没有收到完整回复，已为你保留。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+        Row {
+            TextButton(onClick = onSwap) { Text(if (hasDraft) "与当前草稿互换" else "放回输入框") }
+            TextButton(onClick = onDiscard) { Text("不再保留") }
+        }
     }
 }
 

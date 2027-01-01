@@ -183,9 +183,11 @@ object TasksFilterEngine {
             for (run in groupRuns) {
                 if (run.id.isBlank() || CreationEngine.isInFlightRun(run)) continue
                 val existing = mergedById[run.id]
-                if (existing == null || (existing.summaryOnly && !run.summaryOnly)) {
-                    mergedById[run.id] = run
-                }
+                val preferred = if (existing == null || (existing.summaryOnly && !run.summaryOnly)) run else existing
+                val cover = preferred.previewUrl?.takeIf { it.isNotBlank() }
+                    ?: run.previewUrl?.takeIf { it.isNotBlank() }
+                    ?: existing?.previewUrl?.takeIf { it.isNotBlank() }
+                mergedById[run.id] = if (cover == preferred.previewUrl) preferred else preferred.copy(previewUrl = cover)
             }
         }
 
