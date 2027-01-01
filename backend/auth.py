@@ -261,7 +261,7 @@ def parse_auth_token_payload(token: str) -> dict:
             token_version = int(payload.get("tv", 0))
         except (TypeError, ValueError):
             token_version = 0
-        return {"email": str(payload["email"]).lower(), "tv": token_version}
+        return {"email": str(payload["email"]).lower(), "tv": token_version, "exp": expires_at}
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
 
@@ -451,6 +451,14 @@ def sign_output_thumb_url(url: Optional[str]) -> Optional[str]:
     signature = sign_download_path(THUMB_SIGNATURE_PREFIX + relative_path, expires_at, thumb_url_signing_key())
     encoded_path = "/".join(quote(part) for part in Path(relative_path).parts)
     return f"/api/thumbs/{encoded_path}?expires={expires_at}&signature={signature}"
+
+
+def sign_run_preview_url(
+    media_type: Optional[str], final_url: Optional[str], scene_url: Optional[str], media_urls: list[str],
+) -> Optional[str]:
+    first_media = media_urls[0] if media_urls else None
+    sources = (first_media, final_url, scene_url) if media_type == "image" else (final_url, scene_url, first_media)
+    return next((cover for source in sources if (cover := sign_output_thumb_url(source))), None)
 
 
 def sign_upload_thumb_url(image_id: Optional[str]) -> Optional[str]:

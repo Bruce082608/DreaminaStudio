@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
+from backend.test_video_container import MP4_BYTES
 from backend import app_config, billing, minimax_provider
 from backend.dreamina_capabilities import (
     CapabilityError,
@@ -20,7 +21,6 @@ from backend.provider_errors import ExternalProviderBusy, ExternalProviderError,
 from backend.schemas import AgentRun, AgentRunScene, Shot
 from backend.test_studio_agent import IsolatedDataMixin
 
-MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
@@ -250,7 +250,7 @@ class MinimaxProviderTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExternalProviderBusy):
             await self.generate(run, scene, shot)
 
-    async def test_query_errors_keep_the_task_and_unknown_task_fails(self):
+    async def test_query_errors_keep_the_task_even_if_lookup_temporarily_fails(self):
         run, scene, shot = self.make_run()
         shot.externalTaskId = "424010985738629"
         self.fake.get_override = httpx.Response(500, json={"type": "error", "error": {"message": "internal (1000)"}})
@@ -259,9 +259,9 @@ class MinimaxProviderTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending.exception.submit_id, "424010985738629")
         self.fake.get_override = None
         shot.externalTaskId = "999"
-        with self.assertRaises(ExternalProviderError) as missing:
+        with self.assertRaises(ExternalTaskPending) as missing:
             await self.generate(run, scene, shot)
-        self.assertEqual(missing.exception.code, "TaskNotFound")
+        self.assertEqual(missing.exception.submit_id, "999")
 
     async def test_connection_check(self):
         self.fake.get_override = httpx.Response(401, json={"type": "error", "error": {"message": "login fail (1004)"}})

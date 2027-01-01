@@ -315,9 +315,7 @@ fun TasksScreen(
                                 contract = uiState.contractState.contract,
                                 nowEpochMs = nowEpochMs,
                                 onCancel = { viewModel.cancelRun(run.id) },
-                                onToggleAutoRetry = { enabled ->
-                                    viewModel.toggleAutoRetry(run.id, enabled)
-                                },
+                                onManageRetry = { viewModel.openViewer(run) },
                             )
                         }
                     }
@@ -549,6 +547,8 @@ fun TasksScreen(
                 viewModel.shareMedia(ctx, url, filename, mime)
             },
             onRemix = onRemix,
+            onRetryDetail = viewModel::retryViewerDetail,
+            onToggleRetry = viewModel::toggleAutoRetry,
             onOpenFollowUp = { run, kind ->
                 viewModel.openFollowUpSheet(run, kind)
             },

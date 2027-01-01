@@ -8,6 +8,7 @@ through their owning modules at call time.
 import functools
 import hashlib
 import logging
+import sqlite3
 import time
 from typing import List, Optional
 
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 try:
-    from .. import agent_service, runtime_state, video_service
+    from .. import agent_service, manual_reconciliation, runtime_state, video_service
     from ..agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -51,7 +52,7 @@ try:
         set_recharge_package_enabled,
         update_user_role,
     )
-    from ..deps import require_admin, require_super_admin
+    from ..deps import require_admin, require_super_admin, revalidate_admin
     from ..jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from ..jimeng_cli import get_account_snapshot
     from ..notification_service import (
@@ -77,6 +78,7 @@ try:
         AgentSettings,
         AgentSettingsPublic,
         AgentSettingsUpdate,
+        ConfirmUndeliveredPayload,
         JimengAccountCreatePayload,
         JimengAccountEnabledUpdate,
         NotificationSettings,
@@ -104,7 +106,7 @@ try:
     from ..state_store import IdempotencyConflictError, RecordNotFoundError
     from ..runtime_state import agent_runs, agent_submission_lock, shots_db
 except ImportError:  # pragma: no cover - flat layout fallback
-    import agent_service, runtime_state, video_service
+    import agent_service, manual_reconciliation, runtime_state, video_service
     from agent_service import (
         agent_run_with_queue_info,
         agent_settings_to_public,
@@ -139,7 +141,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         set_recharge_package_enabled,
         update_user_role,
     )
-    from deps import require_admin, require_super_admin
+    from deps import require_admin, require_super_admin, revalidate_admin
     from jimeng_account_pool import JimengAccountInUse, JimengAccountPoolError, JimengLoginAlreadyRunning
     from jimeng_cli import get_account_snapshot
     from notification_service import (
@@ -165,6 +167,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         AgentSettings,
         AgentSettingsPublic,
         AgentSettingsUpdate,
+        ConfirmUndeliveredPayload,
         JimengAccountCreatePayload,
         JimengAccountEnabledUpdate,
         NotificationSettings,
@@ -214,12 +217,15 @@ def get_admin_model_availability(_: UserRecord = Depends(require_admin)):
 
 @router.patch("/admin/models/availability/{model}", response_model=ModelAvailability)
 async def update_model_availability(
-    model: str, payload: ModelAvailabilityUpdate, _: UserRecord = Depends(require_admin),
+    model: str, payload: ModelAvailabilityUpdate, admin: UserRecord = Depends(require_admin),
 ):
     # Serialize listing changes with new submissions; already accepted work
     # keeps its original model and is allowed to finish.
     async with agent_submission_lock:
-        return set_model_availability(model, payload.enabled)
+        return set_model_availability(
+            model, payload.enabled,
+            authorize=lambda store, connection: revalidate_admin(store, admin, connection),
+        )
 
 
 @router.get("/admin/models/official")
@@ -266,16 +272,16 @@ async def clear_provider_lock(payload: ProviderLockTarget, _: UserRecord = Depen
 
 @router.put("/admin/recharge-packages/{package_id}", response_model=RechargePackage)
 def update_recharge_package_pricing(
-    package_id: str, payload: RechargePackagePricing, _: UserRecord = Depends(require_admin),
+    package_id: str, payload: RechargePackagePricing, actor: UserRecord = Depends(require_admin),
 ):
-    return save_recharge_package_pricing(package_id, payload)
+    return save_recharge_package_pricing(package_id, payload, actor)
 
 
 @router.patch("/admin/recharge-packages/{package_id}/enabled", response_model=RechargePackage)
 def update_recharge_package_enabled(
-    package_id: str, payload: RechargePackageEnabledUpdate, _: UserRecord = Depends(require_admin),
+    package_id: str, payload: RechargePackageEnabledUpdate, actor: UserRecord = Depends(require_admin),
 ):
-    return set_recharge_package_enabled(package_id, payload.enabled)
+    return set_recharge_package_enabled(package_id, payload.enabled, actor)
 
 
 @router.get("/admin/credit-transactions", response_model=List[CreditTransaction])
@@ -310,10 +316,10 @@ def get_generation_pricing(_: UserRecord = Depends(require_admin)):
 @router.put("/admin/pricing", response_model=GenerationPricing)
 def update_generation_pricing(
     payload: GenerationPricing,
-    _: UserRecord = Depends(require_admin),
+    actor: UserRecord = Depends(require_admin),
 ):
     payload.updatedAt = time.time()
-    return save_generation_pricing(payload)
+    return save_generation_pricing(payload, actor=actor)
 
 
 @router.get("/admin/pricing/snapshot", response_model=PricingSnapshot)
@@ -329,10 +335,10 @@ def get_pricing_snapshot(
 def put_pricing_snapshot(
     payload: PricingSnapshotImport,
     response: Response,
-    _: UserRecord = Depends(require_admin),
+    actor: UserRecord = Depends(require_admin),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return import_pricing_snapshot(payload)
+    return import_pricing_snapshot(payload, actor)
 
 
 @router.post("/admin/billing/self-grant", response_model=AdminSelfGrantResult)
@@ -380,6 +386,7 @@ def send_admin_notification(
     notification_type = ADMIN_BANNER_TYPE if payload.presentation == "banner" else "admin_message"
 
     with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
         if payload.audience == "user":
             try:
                 recipients = [
@@ -462,14 +469,14 @@ def admin_revoke_user_sessions(
     admin: UserRecord = Depends(require_admin),
 ):
     """Bumps the target user's token version, invalidating every device."""
+    store = get_state_store()
     try:
-        target = get_state_store().get_user(user_id=user_id)
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
-    if is_super_admin_role(target.get("role")) and not is_super_admin_role(admin.role):
-        raise HTTPException(status_code=403, detail="只有超级管理员可以操作超级管理员账号")
-    try:
-        updated = revoke_user_sessions(user_id)
+        with store.transaction() as connection:
+            actor = revalidate_admin(store, admin, connection)
+            target = store.get_user(user_id=user_id, connection=connection)
+            if is_super_admin_role(target.get("role")) and not is_super_admin_role(actor.role):
+                raise HTTPException(status_code=403, detail="只有超级管理员可以操作超级管理员账号")
+            updated = revoke_user_sessions(user_id, connection=connection)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="用户不存在") from exc
     publish_account_change(user_id)
@@ -511,9 +518,20 @@ def get_admin_agent_runs(
 @router.post("/admin/agent/runs/{run_id}/stop-reconciliation", response_model=AgentRun)
 def stop_agent_run_reconciliation(
     run_id: str,
-    _: UserRecord = Depends(require_super_admin),
+    admin: UserRecord = Depends(require_super_admin),
 ):
-    return agent_service.stop_reconciling_run(run_id)
+    return agent_service.stop_reconciling_run(
+        run_id, authorize=lambda store, connection: revalidate_admin(store, admin, connection, super_admin=True),
+    )
+
+
+@router.post("/admin/agent/runs/{run_id}/confirm-undelivered", response_model=AgentRun)
+def confirm_undelivered_run(
+    run_id: str,
+    payload: ConfirmUndeliveredPayload,
+    admin: UserRecord = Depends(require_super_admin),
+):
+    return manual_reconciliation.confirm_undelivered(run_id, payload, admin)
 
 
 @router.get("/admin/submission-control", response_model=SubmissionControlAdminResult)
@@ -531,6 +549,7 @@ async def update_submission_control(
     async with agent_submission_lock:
         store = get_state_store()
         with store.transaction() as connection:
+            revalidate_admin(store, admin, connection)
             current = load_submission_control(connection=connection)
             next_paused = current.paused if payload.paused is None else payload.paused
             next_registration_enabled = (
@@ -643,7 +662,7 @@ def get_notification_config(_: UserRecord = Depends(require_admin)):
 @router.put("/admin/notification-config", response_model=NotificationSettingsPublic)
 async def update_notification_config(
     payload: NotificationSettingsUpdate,
-    _: UserRecord = Depends(require_admin),
+    admin: UserRecord = Depends(require_admin),
 ):
     current = load_notification_settings()
     settings = NotificationSettings(
@@ -659,7 +678,12 @@ async def update_notification_config(
             await get_qq_bot_access_token(settings, force_refresh=True)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_notification_settings(settings)
+    # Token validation may take time. Hold the write lock only for the final
+    # authorization check and atomic file replacement, never for the network.
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
+        save_notification_settings(settings)
     return notification_settings_public(settings)
 
 
@@ -680,7 +704,7 @@ def get_agent_config(_: UserRecord = Depends(require_admin)):
     return agent_settings_to_public(load_agent_settings())
 
 @router.put("/admin/agent/config", response_model=AgentSettingsPublic)
-def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(require_admin)):
+def update_agent_config(payload: AgentSettingsUpdate, admin: UserRecord = Depends(require_admin)):
     jimeng_mode = payload.jimengMode.strip().lower()
     if jimeng_mode not in {"cli", "mock"}:
         raise HTTPException(status_code=400, detail="即梦接入模式仅支持 cli 或 mock")
@@ -695,7 +719,10 @@ def update_agent_config(payload: AgentSettingsUpdate, _: UserRecord = Depends(re
         jimengRegion=jimeng_region,
         updatedAt=time.time(),
     )
-    save_agent_settings(settings)
+    store = get_state_store()
+    with store.transaction() as connection:
+        revalidate_admin(store, admin, connection)
+        save_agent_settings(settings)
     return agent_settings_to_public(settings)
 
 @router.get("/admin/agent/status")
@@ -746,11 +773,14 @@ def create_jimeng_account(
             display_name=payload.displayName,
             region=payload.region,
             actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
         )
         agent_service.generation_scheduler.register_account(jimeng_account_pool.runtime_account(record))
         agent_service.generation_scheduler.register_account(agent_service.novel_lane_account(record["id"]))
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise HTTPException(status_code=503, detail="创建账号失败，请刷新后确认账号列表") from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
@@ -883,9 +913,12 @@ def update_jimeng_account_enabled(
             account_id,
             enabled=payload.enabled,
             actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
         )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="保存账号状态失败，请刷新后重试") from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())
 
 
@@ -896,11 +929,16 @@ async def delete_jimeng_account(
 ):
     """Delete a disabled account that no task depends on, with its saved logins."""
     try:
-        await agent_service.delete_jimeng_account(account_id, actor=current_user.email)
+        await agent_service.delete_jimeng_account(
+            account_id, actor=current_user.email,
+            authorize=lambda store, connection: revalidate_admin(store, current_user, connection, super_admin=True),
+        )
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="账号不存在或已被删除") from exc
     except JimengAccountInUse as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=503, detail="删除账号失败，请刷新后确认账号列表") from exc
     except JimengAccountPoolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return jimeng_account_pool.snapshot(agent_service.generation_scheduler.snapshot())

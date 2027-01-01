@@ -4,6 +4,7 @@
  */
 
 import { getDesktopTextSize } from './desktopTextSize';
+import { currentRoute } from './desktopSession';
 
 const DESKTOP_PREVIEW_KEY = 'dreamina_desktop_ui_preview';
 const OPEN_ASSETS_KEY = 'dreamina_desktop_open_assets';
@@ -329,12 +330,16 @@ export async function desktopSyncTheme(theme) {
 
 export async function desktopSaveMedia({ url = '', base64Data = '', filename = 'dreamina_output', mimeType = '', authToken = '' }) {
   if (!isRealDesktopHost()) return null;
+  const target = url ? new URL(url, window.location.origin) : null;
+  const localMedia = target?.origin === window.location.origin
+    && /^\/(?:api|outputs|thumbs|provider-media)\//.test(target.pathname);
   return invokeDesktop('file:saveMedia', {
     url,
     base64Data,
     filename,
     mimeType,
-    authToken,
+    authToken: localMedia ? authToken : '',
+    routeId: currentRoute(localMedia),
   }, { timeoutMs: 300000 });
 }
 
@@ -404,22 +409,27 @@ export function onDesktopUpdateProgress(listener) {
   return subscribeDesktopEvent('appUpdateProgress', listener);
 }
 
+function otaParams(params = {}) {
+  const routeId = getDesktopPlatform() === 'windows' && currentRoute();
+  return routeId ? { ...params, routeId } : params;
+}
+
 export async function desktopDownloadOtaUpdate({ url, bundleVersion, label = '', sha256 = '' }) {
   if (!isRealDesktopHost()) {
     throw new Error('仅在 Windows 桌面客户端中支持应用内热更新。');
   }
-  return invokeDesktop('ota:download', { url, bundleVersion, label, sha256 }, { timeoutMs: 300000 });
+  return invokeDesktop('ota:download', otaParams({ url, bundleVersion, label, sha256 }), { timeoutMs: 300000 });
 }
 
 export async function desktopApplyOtaUpdate(hash = '') {
   if (!isRealDesktopHost()) return { applied: false };
-  return invokeDesktop('ota:apply', { hash }, { timeoutMs: 10000 });
+  return invokeDesktop('ota:apply', otaParams({ hash }), { timeoutMs: 10000 });
 }
 
 export async function desktopConfirmOtaBundle() {
   if (!isRealDesktopHost()) return { confirmed: false, webVersion: 0 };
   try {
-    return await invokeDesktop('ota:confirm', {}, { timeoutMs: 5000 });
+    return await invokeDesktop('ota:confirm', otaParams(), { timeoutMs: 5000 });
   } catch {
     return { confirmed: false, webVersion: 0 };
   }
@@ -427,7 +437,7 @@ export async function desktopConfirmOtaBundle() {
 
 export async function desktopResetOtaBundle() {
   if (!isRealDesktopHost()) return { reset: false };
-  return invokeDesktop('ota:reset', {}, { timeoutMs: 10000 });
+  return invokeDesktop('ota:reset', otaParams(), { timeoutMs: 10000 });
 }
 
 export async function desktopCheckLocalUpdate({ allowBuild = false } = {}) {

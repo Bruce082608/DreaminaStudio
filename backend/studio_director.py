@@ -15,6 +15,7 @@ endpoint asks the user to wait.
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from dataclasses import replace
 from typing import Dict
@@ -29,16 +30,19 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessagesTypeAdapter, TextPart
 
 try:
-    from . import studio_actions, studio_agent
+    from . import studio_actions, studio_agent, video_service
     from .app_config import get_state_store
     from .schemas import UserRecord
     from .settings_service import effective_studio_agent_config
+    from .state_store import RecordNotFoundError
 except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app)
     import studio_actions
     import studio_agent
+    import video_service
     from app_config import get_state_store
     from schemas import UserRecord
     from settings_service import effective_studio_agent_config
+    from state_store import RecordNotFoundError
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -94,36 +98,72 @@ async def schedule_director_runs() -> int:
     """Start a background run for each plan with new events; returns how many started."""
     started = 0
     available = assistant_available()
-    for action in studio_actions.plans_waiting_for_director():
-        action_id = action["id"]
-        conversation_id = action["conversationId"]
-        payload = action["payload"]
-        if not studio_actions.autopilot_enabled(payload):
-            # Nobody can follow up: let the plan settle on its own.
-            await studio_actions.drop_events(action_id)
-            await studio_actions.dispatch_plan(action_id)
-            continue
-        if (
-            not available
-            or float(payload.get("directorRetryAt") or 0) > time.time()
-            or conversation_id in studio_agent.active_conversations
-            or conversation_id in director_tasks
-            or len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS
-        ):
-            # Keep the notices, but do not make generation wait for DeepSeek.
-            if await studio_actions.prepare_original_retries(action_id):
-                await studio_actions.dispatch_plan(action_id)
-            continue
-        # Claimed before the task starts so ordinary chat replies wait.
-        if not studio_actions.can_follow_up(action_id, payload):
-            continue
-        studio_agent.active_conversations.add(conversation_id)
-        studio_actions.director_busy.add(action_id)
-        task = asyncio.create_task(run_director(action_id, conversation_id))
-        director_tasks[conversation_id] = task
-        task.add_done_callback(lambda _task, key=conversation_id: director_tasks.pop(key, None))
-        started += 1
+    for action in await run_blocking("studio_director_index", studio_actions.plans_waiting_for_director):
+        try:
+            if await _schedule_plan(action, available):
+                started += 1
+        except Exception as exc:
+            # A damaged event or read failure is local to this plan. Never
+            # include payload fragments from parser exceptions in the log.
+            logger.warning("Director scheduling deferred for plan %s (%s)", action["id"], type(exc).__name__)
     return started
+
+
+async def _schedule_plan(action: dict, available: bool) -> bool:
+    action_id = action["id"]
+    if studio_actions.plan_is_busy(action_id):
+        return False
+    conversation_id = action["conversationId"]
+    payload = action["payload"]
+    if not studio_actions.notifications_enabled(payload):
+        # Nobody can follow up: let the plan settle on its own.
+        await studio_actions.drop_events(action_id)
+        await studio_actions.dispatch_plan(action_id)
+        return False
+    if (
+        not available
+        or float(payload.get("directorRetryAt") or 0) > time.time()
+        or conversation_id in studio_agent.active_conversations
+        or conversation_id in director_tasks
+        or len(director_tasks) >= MAX_PARALLEL_DIRECTOR_RUNS
+    ):
+        # Keep the notices, but do not make generation wait for DeepSeek.
+        if await studio_actions.prepare_original_retries(action_id):
+            await studio_actions.dispatch_plan(action_id)
+        return False
+    # Claimed before the task starts so ordinary chat replies wait.
+    if not studio_actions.can_notify(action_id, payload):
+        return False
+    studio_agent.active_conversations.add(conversation_id)
+    studio_actions.director_busy.add(action_id)
+    task = asyncio.create_task(run_director(action_id, conversation_id))
+    director_tasks[conversation_id] = task
+    task.add_done_callback(lambda _task, key=conversation_id: director_tasks.pop(key, None))
+    return True
+
+
+def _save_followup(action: dict, messages: list, user: UserRecord, require_auto: bool) -> bool:
+    """Do not commit an earlier session's model choices after the user changed access."""
+    store = get_state_store()
+    stale = action["payload"].get("delivered") and not studio_actions.check_delivery_content(action["payload"], user)
+    with store.transaction() as connection:
+        try:
+            video_service.current_submission_user(store, user, connection)
+        except HTTPException:
+            return False
+        if stale:
+            # Drop the stale delivery event and verdict, but never the user's later edits.
+            # The dispatch in run_director's finally block will schedule a fresh review.
+            store.update_studio_action(action["id"], payload=action["payload"], connection=connection,
+                                       expected_updated_at=action["updatedAt"])
+            return False
+        if action["payload"].get("delivered") and not studio_actions.delivery_available(action["payload"], user, connection):
+            return False
+        if require_auto:
+            meta = store.get_studio_conversation_metadata(action["conversationId"])
+            if not meta or meta["userId"] != user.id or meta.get("executionMode") != "auto":
+                return False
+        return store.save_director_followup(action, messages, connection=connection)
 
 
 async def run_director(action_id: str, conversation_id: str) -> None:
@@ -133,7 +173,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         if (
             not action
             or action["status"] not in {studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL}
-            or not studio_actions.can_follow_up(action_id, action["payload"])
+            or not studio_actions.can_notify(action_id, action["payload"])
         ):
             return
         events = studio_actions.director_events(action["payload"])
@@ -141,7 +181,14 @@ async def run_director(action_id: str, conversation_id: str) -> None:
             return
         try:
             user = UserRecord(**store.get_user(user_id=action["userId"]))
-        except Exception:
+        except RecordNotFoundError:
+            await studio_actions.drop_events(action_id, stop_following=True)
+            return
+        except sqlite3.Error as exc:
+            # Keep the exact pending events until the owner can be verified.
+            logger.warning("Director follow-up %s owner lookup deferred (%s)", action_id, type(exc).__name__)
+            return
+        if user.status != "active":
             await studio_actions.drop_events(action_id, stop_following=True)
             return
         conversation = await run_blocking('director_conversation_read', store.get_studio_conversation, conversation_id)
@@ -175,6 +222,9 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                             user=user,
                             conversation_id=conversation_id,
                             automatic_followup=True,
+                            followup_retry_action=action_id if any(
+                                studio_actions.event_needs_retry(action["payload"], event) for event in events
+                            ) else None,
                             video_mode=conversation.get("videoMode", "preset"),
                             execution_mode=conversation.get("executionMode") or "confirm",
                         ),
@@ -190,7 +240,7 @@ async def run_director(action_id: str, conversation_id: str) -> None:
         async with studio_actions.plan_lock(action_id):
             current = store.get_studio_action(action_id)
             if (not current or current["status"] not in {studio_actions.STATUS_RUNNING, studio_actions.STATUS_PARTIAL}
-                    or not studio_actions.can_follow_up(action_id, current["payload"])):
+                    or not studio_actions.can_notify(action_id, current["payload"])):
                 return
             handled = {event["id"] for event in events}
             if not handled.issubset({event["id"] for event in current["payload"].get("events", [])}):
@@ -205,13 +255,13 @@ async def run_director(action_id: str, conversation_id: str) -> None:
                     "director_round_quote", studio_actions.stage_limit_tunings,
                     current, events, user, _choices(result.output),
                 )
-                if not studio_actions.can_follow_up(action_id, current["payload"]):
+                if not studio_actions.can_notify(action_id, current["payload"]):
                     return
                 messages[-1] = replace(messages[-1], parts=[TextPart(content=report)])
             studio_actions.acknowledge_events(current, handled)
             await run_blocking(
-                "director_history_save", store.save_director_followup, current,
-                ModelMessagesTypeAdapter.dump_python(messages, mode="json"),
+                "director_history_save", _save_followup, current,
+                ModelMessagesTypeAdapter.dump_python(messages, mode="json"), user, bool(targets),
             )
     except Exception:
         logger.exception("AI director follow-up for plan %s failed", action_id)

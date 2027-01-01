@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, FileVideo, Loader2, Pencil, Search, X } from 'lucide-react';
 import { apiBlobRequest, apiRequest } from '../../utils/api';
+import { backendKey } from '../../utils/desktopSession';
 import useUploads from '../../hooks/useUploads';
 import { createUploadKey } from '../../utils/uploads';
 import { formatUserError } from '../../utils/userErrors';
@@ -197,8 +198,8 @@ export default function InspirationPanel({ auth, open, onClose, onHandoff, onLib
   const fileInput = useRef(null);
   const reportScroll = useRef(null);
   const token = auth?.token;
-  const legacyFollowKey = `dreamina_inspiration_following:${auth?.user?.id || ''}`;
-  const themeKey = `dreamina_inspiration_theme:${auth?.user?.id || ''}`;
+  const legacyFollowKey = backendKey(`dreamina_inspiration_following:${auth?.user?.id || ''}`);
+  const themeKey = backendKey(`dreamina_inspiration_theme:${auth?.user?.id || ''}`);
   const { upload } = useUploads(token);
   const [config, setConfig] = useState(null);
   const [configError, setConfigError] = useState('');

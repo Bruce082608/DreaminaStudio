@@ -582,14 +582,7 @@ class ProfileCenterViewModel(
 
     fun saveServerConfig(url: String, prefix: String?): Result<ServerConfig> {
         return try {
-            val saved = serverConfigStore.saveConfig(url, prefix)
-            _uiState.update {
-                it.copy(
-                    serverConfig = saved,
-                    bannerMessage = "服务器地址已切换至 ${saved.apiBaseUrl}",
-                )
-            }
-            refreshAll()
+            val saved = authRepository.switchServer(url, prefix)
             Result.success(saved)
         } catch (ex: IllegalArgumentException) {
             Result.failure(ex)

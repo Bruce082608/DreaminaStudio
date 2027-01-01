@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,6 +95,8 @@ fun FullscreenMediaViewer(
     onSaveToGallery: (url: String, filename: String, mimeType: String) -> Unit,
     onShareMedia: (context: Context, url: String, filename: String, mimeType: String) -> Unit,
     onRemix: (AgentRun) -> Unit,
+    onRetryDetail: () -> Unit,
+    onToggleRetry: (AgentRun, Boolean) -> Unit,
     onOpenFollowUp: (AgentRun, FollowUpKind) -> Unit,
     onMoveToFolder: (runId: String, folderKey: String) -> Unit,
     onCreateFolder: (name: String) -> Unit,
@@ -121,7 +124,8 @@ fun FullscreenMediaViewer(
     var showParamsSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showCreateFolderSheet by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(run.id) { mutableStateOf(false) }
+    var confirmRetry by remember(run.id, run.autoRetry?.revision, run.creditCost) { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
         initialPage = viewerState.initialIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)),
@@ -338,6 +342,13 @@ fun FullscreenMediaViewer(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val retry = run.autoRetry
+                    val retryMessage = viewerState.retryError ?: retry?.error
+                    if (!retryMessage.isNullOrBlank()) {
+                        FeedbackPill(text = retryMessage, isError = true)
+                    } else if (retry?.enabled == true) {
+                        FeedbackPill(text = "自动重试中 · 已重试 ${retry.attempts} 次", isError = false)
+                    }
                     // Export feedback pill
                     when (exportState) {
                         is MediaExportState.Success -> {
@@ -401,15 +412,43 @@ fun FullscreenMediaViewer(
                                 )
                             }
 
-                            DockActionButton(
-                                label = "做同款",
-                                icon = Icons.Rounded.AutoAwesome,
-                                highlightColor = Color(0xFFC5C8FF),
-                                onClick = {
-                                    onRemix(run)
-                                    onClose()
-                                },
-                            )
+                            when {
+                                viewerState.retryRequest != null -> DockActionButton(
+                                    label = "更新中", icon = Icons.Rounded.Refresh, isLoading = true, onClick = {},
+                                )
+                                viewerState.canStopRetry -> DockActionButton(
+                                    label = "停止自动重试", icon = Icons.Rounded.Refresh,
+                                    onClick = { onToggleRetry(run, false) },
+                                )
+                                viewerState.canEnableRetry -> DockActionButton(
+                                    label = "开启自动重试", icon = Icons.Rounded.Refresh,
+                                    onClick = { confirmRetry = true },
+                                )
+                                !viewerState.hasCurrentDetail && viewerState.remixSource != null &&
+                                    (run.status == "failed" || run.autoRetryRootId != null) -> DockActionButton(
+                                        label = "刷新重试状态", icon = Icons.Rounded.Refresh,
+                                        isLoading = viewerState.isLoadingDetail, onClick = onRetryDetail,
+                                    )
+                            }
+                            val source = viewerState.remixSource
+                            if (source == null) {
+                                DockActionButton(
+                                    label = if (viewerState.isLoadingDetail) "加载详情中" else "重试加载详情",
+                                    icon = Icons.Rounded.Refresh,
+                                    isLoading = viewerState.isLoadingDetail,
+                                    onClick = onRetryDetail,
+                                )
+                            } else {
+                                DockActionButton(
+                                    label = "做同款",
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    highlightColor = Color(0xFFC5C8FF),
+                                    onClick = {
+                                        onRemix(source)
+                                        onClose()
+                                    },
+                                )
+                            }
 
                             if (canFinalize) {
                                 DockActionButton(
@@ -461,6 +500,28 @@ fun FullscreenMediaViewer(
         )
     }
 
+    val retryLimit = viewerState.retryCreditLimit
+    if (confirmRetry && retryLimit != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRetry = false },
+            containerColor = colors.surfaceOpaque,
+            title = { Text("开启自动重试？") },
+            text = {
+                val pricing = if (retryLimit > 0) "每次最多扣 $retryLimit 积分。" else "需要积分时会暂停。"
+                Text("将沿用本次任务的参数和素材，失败后继续尝试。$pricing 可在任务详情停止后续提交。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRetry = false
+                    onToggleRetry(run, true)
+                }) { Text("确认开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRetry = false }) { Text("取消") }
+            },
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -496,7 +557,8 @@ private fun DockActionButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.tactilePress(),
+        enabled = !isLoading,
+        modifier = Modifier.tactilePress(enabled = !isLoading),
         shape = RoundedCornerShape(14.dp),
         color = Color.White.copy(alpha = 0.08f),
         border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
@@ -587,8 +649,9 @@ private fun ViewerEmptyOrErrorContent(
                         color = Color.White,
                     )
                     Text(
-                        text = run.error?.takeIf { it.isNotBlank() }
-                            ?: "你可以查看参数详情，或点击底部「做同款」重新发起创作。",
+                        text = run.displayError ?: if (run.summaryOnly) {
+                            "任务详情未加载，请联网后重试。"
+                        } else "你可以查看参数详情，或点击底部「做同款」重新发起创作。",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.72f),
                         textAlign = TextAlign.Center,

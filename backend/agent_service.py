@@ -4,9 +4,14 @@ import json
 import logging
 import re
 import secrets
+import shutil
+import sqlite3
 import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from itertools import islice
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Union
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
@@ -17,7 +22,7 @@ try:
     from . import app_config, runtime_state
     from . import generation_timing
     from .runtime_state import run_state_lock
-    from .performance import run_blocking
+    from .performance import finish_before_cancel, run_blocking
     from .app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -39,8 +44,8 @@ try:
         MOCK_VIDEOS,
         get_state_store,
     )
-    from .auth import sign_output_url
-    from .billing_service import settle_run_refund
+    from .auth import sign_output_url, sign_run_preview_url
+    from .billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from .generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -63,6 +68,8 @@ try:
     )
     from .generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from .provider_errors import ExternalProviderError
+    from .provider_submission import ProviderCredentialsChanged, poll_headers
+    from .provider_media import is_mp4
     from . import ark_provider, comfy_provider, minimax_provider, novel_provider, provider_health
     from . import zexi_provider, zexi_settings
     from .generation_errors import hide_run_faults
@@ -105,13 +112,13 @@ try:
         UploadedReference,
     )
     from .settings_service import load_agent_settings
-    from .state_store import RecordNotFoundError, upload_digest, upload_file_available
+    from .state_store import PLAN_RUN_KEY, RecordNotFoundError, upload_digest, upload_file_available
     from . import account_service
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config, runtime_state
     import generation_timing
     from runtime_state import run_state_lock
-    from performance import run_blocking
+    from performance import finish_before_cancel, run_blocking
     from app_config import (
         GENERATION_ESTIMATED_TASK_SECONDS,
         LATE_RECONCILIATION_BATCH_SIZE,
@@ -133,8 +140,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
         MOCK_VIDEOS,
         get_state_store,
     )
-    from auth import sign_output_url
-    from billing_service import settle_run_refund
+    from auth import sign_output_url, sign_run_preview_url
+    from billing_service import create_credit_transaction, refund_matches_original_debit, settle_run_refund
     from generation_scheduler import (
         GenerationAccount,
         GenerationScheduler,
@@ -157,6 +164,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from generation_providers import PROVIDER_GENERATING_STAGES, PROVIDER_LABELS, PROVIDER_QUEUED_STAGES
     from provider_errors import ExternalProviderError
+    from provider_submission import ProviderCredentialsChanged, poll_headers
     import ark_provider
     import zexi_provider
     import zexi_settings
@@ -165,6 +173,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from generation_errors import hide_run_faults
     import minimax_provider
     import novel_provider
+    from provider_media import is_mp4
     from jimeng_cli import (
         JimengAccountLeaseBusy,
         JimengAccountUnavailable,
@@ -204,7 +213,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         UploadedReference,
     )
     from settings_service import load_agent_settings
-    from state_store import RecordNotFoundError, upload_digest, upload_file_available
+    from state_store import PLAN_RUN_KEY, RecordNotFoundError, upload_digest, upload_file_available
     import account_service
 
 logger = logging.getLogger("dreamina_backend")
@@ -212,7 +221,7 @@ logger = logging.getLogger("dreamina_backend")
 def agent_run_storage_payload(run: AgentRun) -> dict[str, Any]:
     return jsonable_encoder(
         run,
-        exclude={"queue", "officialQueue", "upstreamOfficialQueue", "autoRetry"},
+        exclude={"queue", "officialQueue", "upstreamOfficialQueue", "autoRetry", "previewUrl"},
     )
 
 
@@ -224,6 +233,15 @@ def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
     sign them the same way the REST reads do.
     """
     payload = dict(run_payload)
+    payload.pop("previewUrl", None)
+    if payload.get("stage") == "result_ready":
+        # The database keeps the files for recovery, but an unverified
+        # checkpoint must never grant a download through the event stream.
+        payload["finalVideoUrl"] = None
+        payload["scenes"] = [
+            dict(scene, videoUrl=None, mediaUrls=[]) for scene in (payload.get("scenes") or [])
+        ]
+        return payload
     if "finalVideoUrl" in payload:
         payload["finalVideoUrl"] = sign_output_url(payload.get("finalVideoUrl"))
     scenes = payload.get("scenes")
@@ -242,6 +260,13 @@ def sign_run_payload_urls(run_payload: Dict[str, Any]) -> Dict[str, Any]:
                     ]
             signed_scenes.append(scene)
         payload["scenes"] = signed_scenes
+    if payload.get("status") == "completed":
+        scenes = payload.get("scenes") or []
+        first = scenes[0] if scenes and isinstance(scenes[0], dict) else {}
+        if cover := sign_run_preview_url(
+            payload.get("mediaType"), payload.get("finalVideoUrl"), first.get("videoUrl"), first.get("mediaUrls") or [],
+        ):
+            payload["previewUrl"] = cover
     return payload
 
 
@@ -277,9 +302,16 @@ def _publish_studio_plan_settled(payload: Dict[str, Any], previous_status: Optio
 
 
 def _trim_terminal_run_cache() -> None:
-    runtime_state.evict_terminal_run_cache(
-        protected_run_ids=generation_scheduler.active_run_ids(),
-    )
+    # A crash after refund but before the reconciling transition leaves
+    # "failed" orders with outstanding receipts. These are still live work.
+    protected = set(generation_scheduler.active_run_ids())
+    for run in list(agent_runs.values()):
+        if run.status == "failed" and any(
+            (shot := shots_db.get(scene.id)) and should_reconcile_late_shot(run, shot)
+            for scene in run.scenes
+        ):
+            protected.add(run.id)
+    runtime_state.evict_terminal_run_cache(protected_run_ids=protected)
 
 
 def persist_agent_run(run: AgentRun) -> bool:
@@ -294,16 +326,53 @@ def persist_agent_run(run: AgentRun) -> bool:
         previous_status = account_service.stored_run_status(connection, payload["id"])
         store.upsert_agent_run(payload, connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
-    publish_run_event(payload)
-    _publish_studio_plan_settled(payload, previous_status)
-    account_service.publish_created(notice)
+    _publish_committed_snapshot(payload, previous_status, notice)
     if payload.get("status") not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
         _trim_terminal_run_cache()
     return True
 
 
-def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
+def _publish_committed_snapshot(payload, previous_status, notice):
+    # Nothing after COMMIT can turn an accepted result into a provider
+    # failure. A disconnected subscriber must not suppress other notices.
+    for publish, args in (
+        (publish_run_event, (payload,)),
+        (_publish_studio_plan_settled, (payload, previous_status)),
+        (account_service.publish_created, (notice,)),
+    ):
+        try:
+            publish(*args)
+        except Exception:
+            logger.exception("Could not publish a committed update for run %s.", payload["id"])
+
+
+def shot_storage_payload(shot: Shot) -> dict[str, Any]:
     payload = jsonable_encoder(shot)
+    if shot.novelPreparedNode:
+        payload["novelPreparedNode"] = shot.novelPreparedNode
+    if shot.novelNodeReceipt:
+        payload["novelNodeReceipt"] = shot.novelNodeReceipt.model_dump(exclude_none=True)
+    if shot.novelFollowSourceVideo:
+        payload["novelFollowSourceVideo"] = True
+    if shot.providerCredentialId:
+        payload.update(
+            providerCredentialId=shot.providerCredentialId,
+            providerPausedAt=shot.providerPausedAt,
+            providerPausedSeconds=shot.providerPausedSeconds,
+        )
+    if shot.sourceTaskRef:
+        payload.update(sourceTaskRef=shot.sourceTaskRef, sourceAccountId=shot.sourceAccountId)
+    if shot.sourceMediaDigest:
+        payload["sourceMediaDigest"] = shot.sourceMediaDigest
+    if shot.receivedMediaDigests:
+        payload["receivedMediaDigests"] = list(shot.receivedMediaDigests)
+    if shot.receivedMediaUnverified:
+        payload["receivedMediaUnverified"] = True
+    return payload
+
+
+def persist_shot(shot: Shot, run_id: Optional[str] = None) -> None:
+    payload = shot_storage_payload(shot)
     if run_id:
         payload["runId"] = run_id
     get_state_store().upsert_shot(payload, default_run_id=run_id)
@@ -315,7 +384,7 @@ def persist_runtime_state(run: AgentRun) -> None:
 
 def _runtime_snapshot(run):
     return agent_run_storage_payload(run), [
-        {**jsonable_encoder(shots_db[scene.id]), 'runId': run.id}
+        {**shot_storage_payload(shots_db[scene.id]), 'runId': run.id}
         for scene in run.scenes if scene.id in shots_db
     ]
 
@@ -323,10 +392,14 @@ def _runtime_snapshot(run):
 def _persist_snapshot(payload, shots, *, expected_run=None):
     with run_state_lock(payload['id']):
         if expected_run is not None and agent_runs.get(payload['id']) is not expected_run:
-            return
-        _write_runtime_snapshot(payload, shots)
+            return False
+        if expected_run is not None and payload['status'] == "reconciling" and expected_run.status != "reconciling":
+            return False  # A manual stop won the race with an in-flight poll.
+        if not _write_runtime_snapshot(payload, shots):
+            return False
     if payload.get('status') not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
         _trim_terminal_run_cache()
+    return True
 
 
 def _write_runtime_snapshot(payload, shots):
@@ -336,15 +409,19 @@ def _write_runtime_snapshot(payload, shots):
             store.get_user(user_id=payload['userId'], connection=connection)
         except RecordNotFoundError:
             logger.warning('Skipping persistence for run %s: user missing', payload['id'])
-            return
+            return False
         previous_status = account_service.stored_run_status(connection, payload['id'])
         store.upsert_agent_run(payload, connection=connection)
         for shot in shots:
             store.upsert_shot(shot, connection=connection)
+        if payload["status"] == "failed" and payload.get("stage") == "manual_reconciliation":
+            # Startup checks abandoned leases before marking a lost receipt
+            # terminal. Only this order is now ineligible for execution. The
+            # charge stays pending manual review, but the account slot is free.
+            store.release_jimeng_account_leases_for_run(payload["id"], connection=connection)
         notice = account_service.run_transition_notification(store, connection, payload, previous_status)
-    publish_run_event(payload)
-    _publish_studio_plan_settled(payload, previous_status)
-    account_service.publish_created(notice)
+    _publish_committed_snapshot(payload, previous_status, notice)
+    return True
 
 
 async def sync_run_from_shots_async(run):
@@ -383,44 +460,45 @@ def cleanup_orphaned_references(
 
     Returns the number of references removed.
     """
-    store = get_state_store()
-    referenced_ids = store.list_referenced_upload_ids()
     grace = (
         app_config.REFERENCE_CLEANUP_GRACE_SECONDS
         if grace_seconds is None
         else max(0.0, float(grace_seconds))
     )
     cutoff = (time.time() if now is None else float(now)) - grace
-    removed = 0
-    for record in store.list_uploaded_references(user_id=user_id):
-        reference_id = record["id"]
-        if reference_id in referenced_ids:
-            continue
-        created_at = float(record.get("createdAt") or 0.0)
-        skip_grace = generated_without_grace and record.get("uploadScope") == "studio-generated"
-        if created_at >= cutoff and not skip_grace:
-            continue
-        if not store.delete_uploaded_reference(reference_id):
-            continue
-        uploaded_references.pop(reference_id, None)
-        material_path = Path(record.get("path") or "")
-        try:
-            if material_path.is_file():
-                material_path.unlink()
-        except OSError:
-            logger.warning(
-                "Failed to remove orphaned reference file %s", material_path, exc_info=True
-            )
-        try:
-            from . import media_thumbs
-        except ImportError:  # pragma: no cover - flat layout fallback
-            import media_thumbs
-        media_thumbs.remove_upload_thumbnail(str(record.get("userId") or ""), reference_id)
-        removed += 1
+    removed = get_state_store().detach_unused_uploads(
+        user_id=user_id, cutoff=cutoff, generated_without_grace=generated_without_grace,
+    )
     if removed:
+        remove_detached_uploads(removed)
         scope = f" for user {user_id}" if user_id else ""
-        logger.info("Cleaned %d orphaned reference(s)%s", removed, scope)
-    return removed
+        logger.info("Detached %d orphaned reference(s)%s", len(removed), scope)
+    return len(removed)
+
+
+def remove_detached_uploads(records: List[Dict[str, Any]]) -> None:
+    """A stale database path must never authorize unlinking a different file."""
+    try:
+        from . import media_thumbs
+    except ImportError:  # pragma: no cover - flat layout fallback
+        import media_thumbs
+
+    root = app_config.UPLOADS_DIR.resolve()
+    for record in records:
+        reference_id, owner = record["id"], record["userId"]
+        uploaded_references.pop(reference_id, None)
+        path = Path(record["path"])
+        owner_dir = root / owner
+        try:
+            if (not owner or not reference_id or owner_dir.parent != root or owner_dir.resolve() != owner_dir
+                    or path.stem != reference_id or path.parent.resolve() != owner_dir
+                    or path.is_symlink() or path.resolve().parent != owner_dir):
+                logger.warning("Skipped unsafe upload path while cleaning reference %s", reference_id)
+                continue
+            path.unlink(missing_ok=True)
+            media_thumbs.remove_upload_thumbnail(owner, reference_id)
+        except (OSError, RuntimeError):
+            logger.warning("Could not remove detached reference %s", reference_id, exc_info=True)
 
 
 async def reference_cleanup_worker() -> None:
@@ -440,25 +518,29 @@ async def reference_cleanup_worker() -> None:
 
 
 def load_agent_run_from_store(run_id: str) -> Optional[AgentRun]:
-    try:
-        payload = get_state_store().get_agent_run(run_id)
-    except RecordNotFoundError:
-        return None
-    run = AgentRun(**payload)
-    if run.creationMode != "single":
-        return None
-    agent_runs[run.id] = run
-    if run.idempotencyKey:
-        agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
-    for shot_payload in get_state_store().list_shots(run_id=run.id):
-        shot = Shot(**shot_payload)
-        shots_db[shot.id] = shot
-    if run.status not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
-        _trim_terminal_run_cache()
-    return run
+    # Serialize the read and cache publication with deletion and late results.
+    # Build every shot first: a failed read must not publish an incomplete run.
+    with run_state_lock(run_id):
+        store = get_state_store()
+        try:
+            payload = store.get_agent_run(run_id)
+        except RecordNotFoundError:
+            return None
+        run = AgentRun(**payload)
+        if run.creationMode != "single":
+            return None
+        shots = [Shot(**row) for row in store.list_shots(run_id=run.id)]
+        shots_db.update({shot.id: shot for shot in shots})
+        agent_runs[run.id] = run
+        if run.idempotencyKey:
+            agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
+        if run.status not in runtime_state.ACTIVE_CACHE_RUN_STATUSES:
+            _trim_terminal_run_cache()
+        return run
 
 
 def restore_persistent_state() -> None:
+    _late_poll_order.clear()
     store = get_state_store()
     persisted_runs_by_id = {
         payload["id"]: payload
@@ -481,7 +563,7 @@ def restore_persistent_state() -> None:
             continue
         agent_runs[run.id] = run
         if run.idempotencyKey:
-            agent_run_idempotency[f"{run.userId}:{run.idempotencyKey}"] = run.id
+            agent_run_idempotency[run.userId, run.idempotencyKey] = run.id
     for payload in persisted_shots:
         shot = Shot(**payload)
         shots_db[shot.id] = shot
@@ -514,65 +596,29 @@ def release_stale_generation_leases() -> int:
 
 
 def recover_late_downloaded_runs() -> int:
+    """Resume finalization only for outputs already confirmed in SQLite.
+
+    CLI downloads can be incomplete, rejected, or from a mismatched query.
+    Pending tasks without a committed result must query the original id.
+    """
     recovered = 0
     for run in list(agent_runs.values()):
-        if run.status not in {"failed", "reconciling"} or not run.scenes:
+        if run.status != "reconciling" or not run.scenes:
             continue
-        media_kind = run_media_kind(run)
-        allowed_extensions = media_extensions(media_kind)
-        scene_recoveries: List[tuple[Shot, List[Path]]] = []
-        recoverable = True
-        for scene in run.scenes:
-            shot = shots_db.get(scene.id)
-            if not shot:
-                recoverable = False
-                break
-            if shot.status == "completed" and shot.videoUrl:
-                continue
-            scene_dir = app_config.OUTPUTS_DIR / run.id / scene.id
-            candidates = sorted(
-                path
-                for path in scene_dir.glob("**/*")
-                if path.is_file() and path.suffix.lower() in allowed_extensions
-            ) if scene_dir.is_dir() else []
-            if not candidates:
-                recoverable = False
-                break
-            scene_recoveries.append((shot, candidates))
-        if not recoverable:
-            continue
-        for shot, media_paths in scene_recoveries:
-            media_urls = [
-                url
-                for path in media_paths
-                if (url := local_path_to_output_url(path))
-            ]
-            shot.status = "completed"
-            shot.progress = 100
-            shot.mediaType = media_kind
-            shot.mediaUrls = media_urls
-            shot.videoUrl = media_urls[0] if media_urls else None
-            shot.error = None
-            shot.externalStatus = "success"
-            shot.externalReconciliationState = "completed"
-        run.status = "generating"
-        run.stage = "result_ready"
-        run.progress = 96
-        run.error = None
-        run.updatedAt = time.time()
-        sync_run_from_shots(run)
-        persist_runtime_state(run)
-        recovered += 1
-        logger.warning(
-            "Recovered late downloaded output for previously failed run %s; existing refund remains intact.",
-            run.id,
-        )
+        if all(
+            (shot := shots_db.get(scene.id)) and shot.status == "completed" and shot.videoUrl
+            for scene in run.scenes
+        ):
+            run.error = None
+            sync_run_from_shots(run)
+            recovered += 1
     return recovered
 
 
 async def resume_persistent_tasks() -> None:
     generation_tasks: List[GenerationTask] = []
     finalization_runs: List[AgentRun] = []
+    scheduled = generation_scheduler.scheduled_run_ids()
     owner_admin_cache: Dict[str, bool] = {}
 
     def _is_owner_admin(user_id: str) -> bool:
@@ -585,8 +631,42 @@ async def resume_persistent_tasks() -> None:
         return owner_admin_cache[user_id]
 
     for run in list(agent_runs.values()):
-        if run.creationMode != "single" or len(run.scenes) != 1:
+        if run.creationMode != "single" or len(run.scenes) != 1 or run.id in scheduled:
             continue
+        shot = shots_db.get(run.scenes[0].id)
+        if (
+            run.status in {"queued", "generating"} and shot
+            and shot.externalSubmissionUncertain and not shot.externalTaskId
+            and shot.status not in {"completed", "failed"}
+        ):
+            # A stop between launching a paid command and storing its id is
+            # indistinguishable from a lost response. Never reissue it.
+            await hold_uncertain_submission(run, shot, "服务中断时尚未取得生成任务编号，提交结果待人工核对")
+            continue
+        if run.status == "queued" and shot and shot.externalTaskId:
+            # Older restarts also marked paid upstream submissions as queued.
+            run.status = "generating"
+        if shot and _is_download_checkpoint(run, shot):
+            # Verify both saved identities and the completed file before
+            # progress sync or an expiry decision can rewrite the receipt.
+            finalization_runs.append(run)
+            continue
+        if (
+            shot and run.status in {"queued", "generating"} and run_provider(run) == COMFYUI_PROVIDER
+            and (run.generationStartedAt or shot.externalTaskId or run.status == "generating")
+            and await run_blocking("worker_resume", _settle_local_result, run, shot)
+        ):
+            if run.stage == "result_ready":
+                await _persist_received_result(run)
+            continue
+        if run.status == "generating" and shot and shot.externalTaskId:
+            if shot.providerCredentialId:
+                try:
+                    await run_blocking("provider_credential", _check_provider_credential, run, shot)
+                except ProviderCredentialsChanged as exc:
+                    _pause_for_credentials(run, shot, exc)
+            elif run_provider(run) in {ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER}:
+                logger.warning("Legacy run %s predates provider credential binding. Its owner cannot be verified.", run.id)
         if (
             run.status in {"queued", "generating"}
             and run.scenes
@@ -611,14 +691,20 @@ async def resume_persistent_tasks() -> None:
             continue
         provider = run_provider(run)
         owner_is_admin = await run_blocking('generation_owner_role', _is_owner_admin, run.userId)
-        run.status = "queued"
-        run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
         for scene in run.scenes:
             shot = shots_db.get(scene.id)
             if not shot or shot.status in {"completed", "failed"}:
                 continue
             shot.status = "waiting"
-            shot.progress = 0
+            if shot.externalTaskId:
+                run.status = "generating"
+                if not shot.providerPausedAt:
+                    run.stage = PROVIDER_ACTIVE_STAGES.get(provider, (None, "jimeng_waiting_external"))[1]
+                shot.progress = max(shot.progress, 5)
+            else:
+                run.status = "queued"
+                run.stage = PROVIDER_QUEUED_STAGES.get(provider, "jimeng_queued")
+                shot.progress = 0
             generation_tasks.append(
                 GenerationTask(
                     run_id=run.id,
@@ -640,9 +726,9 @@ async def resume_persistent_tasks() -> None:
         await persist_runtime_state_async(run)
 
     if generation_tasks:
-        await generation_scheduler.submit_many(generation_tasks)
+        await generation_scheduler.submit_many(generation_tasks, restoring=True)
     for run in finalization_runs:
-        await finalize_single_run(run)
+        await _resume_single_run(run, poll_missing=False)
     if generation_tasks or finalization_runs:
         logger.info(
             "Resumed %s generation task(s) and %s finalization task(s).",
@@ -693,6 +779,21 @@ def external_provider_accounts() -> List[GenerationAccount]:
     return accounts
 
 
+def source_video_shot(source: AgentRun) -> Optional[Shot]:
+    """An older terminal run can be evicted immediately after it was loaded."""
+    if not source.scenes:
+        return None
+    shot_id = source.scenes[0].id
+    cached = shots_db.get(shot_id)
+    if cached is not None:
+        return cached
+    try:
+        saved = get_state_store().get_shot(shot_id)
+    except RecordNotFoundError:
+        return None
+    return Shot(**saved) if saved.get("runId") == source.id else None
+
+
 def follow_up_source_shot(run: AgentRun) -> Optional[Shot]:
     """The finished shot a finalize / upscale run was created from."""
     source_id = getattr(run, "sourceRunId", None) or ""
@@ -702,7 +803,7 @@ def follow_up_source_shot(run: AgentRun) -> Optional[Shot]:
     source = agent_runs.get(source_id) or load_agent_run_from_store(source_id)
     if not source or source.userId != run.userId or not source.scenes:
         return None
-    return shots_db.get(source.scenes[0].id)
+    return source_video_shot(source)
 
 
 def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
@@ -718,6 +819,72 @@ def output_url_to_local_path(url: Optional[str]) -> Optional[Path]:
     except ValueError:
         return None
     return candidate if candidate.is_file() else None
+
+
+def follow_up_video_path(source_id: Optional[str], shot: Optional[Shot]) -> Optional[Path]:
+    """Never send a missing clip or a different run's output to the upscale provider."""
+    if not source_id or not shot or shot.status != "completed":
+        return None
+    try:
+        path = output_url_to_local_path(shot.videoUrl)
+        root = app_config.OUTPUTS_DIR.resolve()
+        folder = root / source_id
+        if (
+            path and folder.parent == root and folder.resolve() == folder
+            and path.is_relative_to(folder) and path.suffix.lower() in media_extensions("video")
+            and path.stat().st_size > 0
+        ):
+            return path
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return None
+
+
+@asynccontextmanager
+async def _verified_upscale_source(shot: Shot, source: Optional[Path]):
+    """Keep every poll in this dispatch on the same verified bytes.
+
+    The CLI may submit a new paid operation if the content changes. Keep
+    staging outside outputs, where recovery looks for delivered videos.
+    """
+    try:
+        from . import upload_service
+    except ImportError:  # pragma: no cover - flat layout fallback
+        import upload_service
+
+    if shot.externalTaskId and not shot.sourceMediaDigest:
+        raise novel_provider.ExternalTaskPending(shot.externalTaskId, "旧超分任务缺少原片校验记录，已暂停重新提交")
+    staged = []
+
+    def prepare():
+        if not source:
+            raise OSError("Missing source video")
+        path, output = upload_service.create_staging_file(video_extension=source.suffix.lower())
+        staged.append(path)
+        with output:
+            digest, _ = upload_service.fingerprint_video(source, output)
+        if shot.sourceMediaDigest and digest != shot.sourceMediaDigest:
+            raise OSError("Changed source video")
+        staged[0] = upload_service.pin_upscale_path(path, shot.id, digest)
+        return digest
+
+    try:
+        try:
+            # Legacy unsent orders acquire this binding before the first CLI call.
+            shot.sourceMediaDigest = await run_blocking("upscale_snapshot", prepare)
+        except OSError as exc:
+            if shot.externalTaskId:
+                raise novel_provider.ExternalTaskPending(
+                    shot.externalTaskId, "暂时无法核对超分原片，已保留任务编号并暂停重新提交",
+                ) from exc
+            raise ExternalProviderError("超分原片已变化或无法读取，本次未提交", code="SourceChanged") from exc
+        yield staged[0]
+    finally:
+        if staged:
+            try:
+                await run_blocking("upscale_cleanup", upload_service.release_staging_file, staged[0])
+            except OSError:
+                logger.warning("Could not remove staged video for scene %s", shot.id, exc_info=True)
 
 
 def normalize_default_video_model(model: str) -> str:
@@ -970,7 +1137,8 @@ def sync_run_from_shots(run: AgentRun, *, persist: bool = True, shot_lookup=None
             failed_scenes = [scene for scene in run.scenes if scene.status == "failed"]
             if failed_scenes:
                 run.status = "failed"
-                run.stage = "failed"
+                if run.stage != "manual_refunded":
+                    run.stage = "failed"
                 run.finalVideoUrl = None
                 failure_reason = next((scene.error for scene in failed_scenes if scene.error), None)
                 failure_label = "图片" if run_media_kind(run) == "image" else "视频"
@@ -1101,6 +1269,289 @@ def local_path_to_output_url(path: Path) -> Optional[str]:
     return f"/api/outputs/{encoded_path}"
 
 
+def _completion_snapshot(run: AgentRun, shot: Shot):
+    final = dict(finalVideoUrl=shot.videoUrl, status="completed", stage="completed",
+                 progress=100, error=None, updatedAt=time.time())
+    return final, _runtime_snapshot(run.model_copy(update=final))
+
+
+def _write_completion(run: AgentRun, snapshot) -> bool:
+    try:
+        return _persist_snapshot(*snapshot, expected_run=run)
+    except (sqlite3.Error, OSError):
+        logger.exception("Final write pending for run %s. Retaining the result for reconciliation.", run.id)
+        return False
+
+
+def _publish_completion(run: AgentRun, final) -> None:
+    if agent_runs.get(run.id) is run:
+        for name, value in final.items():
+            setattr(run, name, value)
+
+
+_HTTP_RESULT_PROVIDERS = frozenset({ARK_PROVIDER, MINIMAX_PROVIDER, ZEXI_PROVIDER})
+_CHECKPOINT_PROVIDERS = _HTTP_RESULT_PROVIDERS | {JIMENG_PROVIDER, NOVEL_PROVIDER, COMFYUI_PROVIDER}
+
+
+async def _query_http_result(
+    provider: str, run: AgentRun, shot: Shot, folder: Path,
+    on_update: Optional[Callable[[JimengCliTaskUpdate], Any]] = None,
+) -> JimengCliResult:
+    """The adapters verify the original credential on the actual GET."""
+    if provider == MINIMAX_PROVIDER:
+        return await minimax_provider.wait_for_minimax_task(
+            shot.externalTaskId or "", model=run.jimengModel, resolution=run.resolution or "768p",
+            output_dir=folder, shot=shot, on_update=on_update, timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+        )
+    wait = {ARK_PROVIDER: ark_provider.wait_for_ark_task, ZEXI_PROVIDER: zexi_provider.wait_for_zexi_task}[provider]
+    return await wait(
+        shot.externalTaskId or "", model=run.jimengModel, resolution=run.resolution or "720p",
+        has_input_video=bool(run.videoIds), output_dir=folder, shot=shot, on_update=on_update,
+        timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+    )
+
+
+def _is_download_checkpoint(run: AgentRun, shot: Shot) -> bool:
+    # A synchronous result, a remote URL and a refunded late result all need
+    # validation before publication. Only some of them may be polled again.
+    return bool(
+        run.status == "generating" and run.stage == "result_ready" and not run.finalVideoUrl
+        and run_provider(run) in _CHECKPOINT_PROVIDERS
+        and shot.externalReconciliationState == "completed"
+        and shot.status == run.scenes[0].status == "completed"
+    )
+
+
+async def _report_checkpoint_problem(run: AgentRun, message: str) -> None:
+    if run.error == message:
+        return
+    update = run.model_copy(update={"error": message, "updatedAt": time.time()})
+    try:
+        written = await run_blocking("generation_persist", _persist_snapshot, *_runtime_snapshot(update), expected_run=run)
+    except (sqlite3.Error, OSError):
+        # Keep the old snapshot. The next recovery pass can record the warning
+        # after storage recovers, without preventing other orders from loading.
+        logger.exception("Unable to record the download issue for run %s.", run.id)
+        return
+    if written and run.stage == "result_ready" and agent_runs.get(run.id) is run:
+        run.error, run.updatedAt = message, update.updatedAt
+
+
+def _local_media_digests(urls: List[str]) -> Optional[List[str]]:
+    """Read accepted local media in bounded chunks. Never fetch a remote link."""
+    if not urls or not urls[0].startswith(("/api/outputs/", "/outputs/")):
+        return []
+    try:
+        from .upload_service import fingerprint_video
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from upload_service import fingerprint_video
+    digests = []
+    try:
+        for url in urls:
+            path = output_url_to_local_path(url)
+            if not path:
+                return None
+            digests.append(fingerprint_video(path)[0])
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return digests
+
+
+def _checkpoint_files_available(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if shot.receivedMediaUnverified and run_provider(run) != COMFYUI_PROVIDER:
+        return False
+    if not _checkpoint_paths_valid(run, shot, folder, kind, urls):
+        return False
+    if shot.receivedMediaDigests:
+        return _local_media_digests(urls) == shot.receivedMediaDigests
+    # Older result_ready rows predate receipt fingerprints. No CLI download
+    # runs on this recovery path, so verify the local MP4 before publishing it.
+    if kind == "video" and run_provider(run) not in _HTTP_RESULT_PROVIDERS:
+        for url in urls:
+            if not url.startswith(("/api/outputs/", "/outputs/")):
+                continue
+            path = output_url_to_local_path(url)
+            if not path or (path.suffix.lower() == ".mp4" and not is_mp4(path)):
+                return False
+    return True
+
+
+def _checkpoint_paths_valid(run: AgentRun, shot: Shot, folder: Path, kind: str, urls: List[str]) -> bool:
+    if run_provider(run) == COMFYUI_PROVIDER:
+        # Only a matching, successful worker job can verify the local clip.
+        # Never let a missing mount turn an accepted upload into a refund.
+        try:
+            saved = comfy_provider.recover_local_result(run, shot.model_copy(deep=True))
+        except (ExternalProviderError, JimengCliTaskPending):
+            return False
+        return bool(saved and saved.submit_id == shot.externalTaskId
+                    and _received_media_urls(saved, folder, kind, require_local=True) == urls)
+    if kind == "image" and shot.novelImageParts:
+        # Each paid node has its own file under a sibling batch directory.
+        # Reuse the original checks for receipt, order, containment and size.
+        batch = novel_provider.image_batch_directory(folder)
+        files = [str(batch / part.file) for part in shot.novelImageParts]
+        saved = JimengCliResult("", files, shot.externalTaskId, kind)
+        candidate = shot.model_copy(deep=True)
+        try:
+            apply_dreamina_result_to_shot(candidate, saved, folder, kind)
+        except JimengCliError:
+            return False
+        return candidate.mediaUrls == urls
+    saved = JimengCliResult(shot.videoUrl, [], shot.externalTaskId, kind, urls)
+    verify_mp4 = kind == "video" and run_provider(run) in _HTTP_RESULT_PROVIDERS
+    return len(_received_media_urls(saved, folder, kind, verify_mp4=verify_mp4)) == len(urls)
+
+
+def _checkpoint_identity_matches(run: AgentRun, shot: Shot) -> bool:
+    scene = run.scenes[0]
+    if ((shot.accountId and scene.accountId and shot.accountId != scene.accountId)
+            or (scene.officialQueue and scene.officialQueue.submitId != shot.externalTaskId)):
+        return False
+
+    def media_key(url: str) -> str:
+        # The scene stores signed links. Shot URLs are normally unsigned.
+        for prefix in ("/api/outputs/", "/outputs/"):
+            if url.startswith(prefix):
+                return "/api/outputs/" + unquote(url[len(prefix):].partition("?")[0])
+        return url
+
+    if scene.videoUrl and media_key(scene.videoUrl) != media_key(shot.videoUrl or ""):
+        return False
+    if scene.mediaUrls and list(map(media_key, scene.mediaUrls)) != list(map(media_key, shot.mediaUrls)):
+        return False
+    if run_provider(run) == NOVEL_PROVIDER:
+        receipt = shot.novelNodeReceipt
+        if receipt and (receipt.ambiguous or receipt.taskRef != shot.externalTaskId):
+            return False
+        if shot.novelImageParts or novel_provider.image_part_number(shot.externalTaskId) is not None:
+            return novel_provider.matches_completed_image_batch(run, shot)
+    return True
+
+
+async def _restore_checkpoint_download(
+    run: AgentRun, shot: Shot, *, poll: bool, waiting: Optional[List[tuple[AgentRun, Shot]]] = None,
+) -> bool:
+    """A checkpoint can outlive its local files. Re-fetch only the original receipt."""
+    if not _is_download_checkpoint(run, shot):
+        return True
+    scene = run.scenes[0]
+    if not _checkpoint_identity_matches(run, shot):
+        await _report_checkpoint_problem(run, "生成账号、媒体顺序或任务回执不一致，已暂停交付。请核对原订单。")
+        return False
+    folder = app_config.OUTPUTS_DIR / run.id / shot.id
+    kind = run_media_kind(run)
+    urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
+    try:
+        if await run_blocking("generation_media_check", _checkpoint_files_available, run, shot, folder, kind, urls):
+            shot.receivedMediaUnverified = False
+            return True
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("Could not verify the downloaded result for run %s (%s).", run.id, type(exc).__name__)
+        return False
+    if not run.error:
+        await _report_checkpoint_problem(run, "已收到生成回执，但本地文件缺失或内容有变。请核对原账号和存储，系统不会重新提交生成。")
+    if (run.creditRefundedAt or run.creditRefund or not shot.externalTaskId
+            or not (shot.videoUrl or "").startswith(("/api/outputs/", "/outputs/"))
+            or not shot.accountId or shot.accountId != scene.accountId
+            or not scene.officialQueue or scene.officialQueue.submitId != shot.externalTaskId
+            or time.time() - _reconciliation_started_at(run) > app_config.LATE_RECONCILIATION_RETENTION_SECONDS):
+        return False
+    provider = run_provider(run)
+    if provider == COMFYUI_PROVIDER:
+        return False
+    owner, receipt = shot.accountId, shot.externalTaskId
+    if provider in _HTTP_RESULT_PROVIDERS and not shot.providerCredentialId:
+        return False
+    # Upscaling has no query command. A batch only retains the complete
+    # generation identity for its last node, not for every paid part.
+    if provider == NOVEL_PROVIDER and (
+        shot.receivedMediaUnverified or shot.novelImageParts or receipt.startswith(novel_provider.UPSCALE_REF_PREFIX)
+        or not shot.novelNodeReceipt or not shot.novelNodeReceipt.threadId or not shot.novelNodeReceipt.runId
+    ):
+        return False
+    if not poll:
+        if waiting is not None:
+            waiting.append((run, shot))
+        return False
+    # Do not re-enter generation scheduling. A refusal on a re-download must
+    # never authorize a new paid submission or refund an already produced clip.
+    staging = None
+    try:
+        if shot.receivedMediaUnverified:
+            # A successful query can echo the preexisting path. Use a private,
+            # new directory when we have no trusted digest for those bytes.
+            folder = folder / ("verified-" + secrets.token_hex(12))
+            expected = app_config.OUTPUTS_DIR.resolve() / run.id / shot.id / folder.name
+            if folder.resolve() != expected or not expected.is_relative_to(app_config.OUTPUTS_DIR.resolve()):
+                return False
+            folder.mkdir(parents=True, exist_ok=False)
+            staging = folder
+        if provider in _HTTP_RESULT_PROVIDERS:
+            # Query a copy. A new upstream usage report must not alter an
+            # already accepted order or any newer runtime state.
+            result = await _query_http_result(provider, run, shot.model_copy(deep=True), folder)
+        else:
+            try:
+                account = await _account_for_recovery(shot, provider)
+            except RecordNotFoundError:
+                return False
+            if not account or account.id != owner or shot.externalTaskId != receipt:
+                return False
+            if provider == NOVEL_PROVIDER:
+                result = await novel_provider.resume_novel_task(
+                    account=account, task_ref=receipt, media_kind=kind, output_dir=folder,
+                    shot=shot.model_copy(deep=True), timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
+                )
+            else:
+                result = await resume_dreamina_video(
+                    submit_id=receipt, output_dir=folder, public_root=app_config.OUTPUTS_DIR,
+                    public_url_prefix="/api/outputs", command_override=account.command, env_overrides=account.env,
+                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS, media_kind=kind,
+                )
+        verify_mp4 = kind == "video" and provider in _HTTP_RESULT_PROVIDERS
+        downloads = _received_media_urls(result, folder, kind, verify_mp4=verify_mp4)
+        if len(downloads) < len(urls):
+            return False
+        digests = await run_blocking("generation_media_check", _local_media_digests, downloads)
+        if digests is None or (shot.receivedMediaUnverified and not digests):
+            return False
+        # An echoed receipt does not rebind an order to different local bytes.
+        # A novel poll can also omit generation IDs, so it needs a local match.
+        if (shot.receivedMediaDigests and digests != shot.receivedMediaDigests
+                and (digests or provider == NOVEL_PROVIDER)):
+            return False
+        if (agent_runs.get(run.id) is not run or run.status != "generating" or run.stage != "result_ready"
+                or run.creditRefundedAt or run.creditRefund or shots_db.get(shot.id) is not shot
+                or shot.accountId != owner or shot.externalTaskId != receipt):
+            return False
+        apply_dreamina_result_to_shot(shot, result, folder, kind)
+        shot.receivedMediaDigests = digests
+        shot.receivedMediaUnverified = False
+        staging = None
+    except (JimengCliError, OSError, sqlite3.Error) as exc:
+        logger.warning("Could not recover the confirmed download on scene %s (%s).", shot.id, type(exc).__name__)
+        return False
+    finally:
+        if staging is not None:
+            try:
+                if staging.resolve() == expected:
+                    await run_blocking("generation_media_cleanup", shutil.rmtree, staging)
+            except (OSError, RuntimeError) as exc:
+                logger.warning("Recovery cleanup failed for scene %s (%s).", shot.id, type(exc).__name__)
+    sync_run_from_shots(run, persist=False)
+    return True
+
+
+async def _resume_single_run(
+    run: AgentRun, *, poll_missing: bool, waiting: Optional[List[tuple[AgentRun, Shot]]] = None,
+) -> None:
+    if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
+        if not await _restore_checkpoint_download(run, shot, poll=poll_missing, waiting=waiting):
+            return
+    await finalize_single_run(run)
+
+
 async def finalize_single_run(run: AgentRun) -> None:
     """Finalize the single persisted scene; no multi-clip assembly exists."""
     if len(run.scenes) != 1 or run.scenes[0].status != "completed":
@@ -1110,13 +1561,32 @@ async def finalize_single_run(run: AgentRun) -> None:
         return
     if run.status == "completed" and run.finalVideoUrl:
         return
-    run.finalVideoUrl = shot.videoUrl
-    run.status = "completed"
-    run.stage = "completed"
-    run.progress = 100
-    run.error = None
-    run.updatedAt = time.time()
-    await persist_runtime_state_async(run)
+    # Keep the live entry at result_ready until SQLite accepts both the run
+    # and the shot. A later pass can complete it without contacting a provider.
+    final, snapshot = _completion_snapshot(run, shot)
+    if await run_blocking("generation_persist", _write_completion, run, snapshot):
+        _publish_completion(run, final)
+
+
+async def _persist_received_result(run: AgentRun) -> None:
+    """Checkpoint the result first, then publish completion. Neither step may repeat a paid submission."""
+    if len(run.scenes) == 1 and (shot := shots_db.get(run.scenes[0].id)):
+        if (shot.status == "completed" and shot.videoUrl and not shot.receivedMediaDigests
+                and not shot.receivedMediaUnverified):
+            urls = list(dict.fromkeys([shot.videoUrl, *shot.mediaUrls]))
+            digests = await run_blocking("generation_media_check", _local_media_digests, urls)
+            shot.receivedMediaUnverified = digests is None
+            shot.receivedMediaDigests = digests or []
+    try:
+        await sync_run_from_shots_async(run)
+    except (sqlite3.Error, OSError):
+        if run.stage != "result_ready":
+            raise
+        # The final transaction also includes the shot, so try it once even
+        # if this intermediate checkpoint could not be stored.
+        logger.exception("Result checkpoint failed for %s. Retrying with the final transaction.", run.id)
+    await _resume_single_run(run, poll_missing=False)
+
 
 def generation_error_detail(exc: Exception) -> str:
     """Keep original upstream context for the admin task view and persisted audit."""
@@ -1132,6 +1602,8 @@ def generation_error_detail(exc: Exception) -> str:
 
 
 def is_retryable_generation_error(exc: Exception) -> bool:
+    if getattr(exc, "requires_director_retry", False):
+        return False
     if isinstance(exc, JimengCliComplianceConfirmationRequired):
         return False
     if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountLeaseBusy, JimengAccountUnavailable)):
@@ -1183,12 +1655,7 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
             released_leases,
             run.id,
         )
-    if (
-        run.stage == "manual_reconciliation"
-        or not run.creditChargedAt
-        or run.creditRefundedAt
-        or run.creditCost <= 0
-    ):
+    if not runtime_state.refund_pending(run):
         return
     settle_run_refund(
         run,
@@ -1199,40 +1666,99 @@ def maybe_refund_failed_run(run: AgentRun) -> None:
         _publish_studio_plan_settled(agent_run_storage_payload(run), None)
 
 
-def cancel_queued_generation_run(run: AgentRun) -> bool:
-    """Cancel a run still waiting for a studio account and refund its charge."""
+def cancel_queued_generation_run(
+    run: AgentRun, *, authorize: Optional[Callable[[sqlite3.Connection], None]] = None,
+) -> bool:
+    """Reserve the queue entry until cancellation and refund commit together."""
     if run.status != "queued":
         return False
-    if not generation_scheduler.cancel_run(run.id):
+    store = get_state_store()
+
+    def commit_cancellation() -> None:
+        with store.transaction() as connection:
+            if authorize:
+                authorize(connection)
+            saved = AgentRun(**store.get_agent_run(run.id, connection=connection))
+            shots = [Shot(**row) for row in store.list_shots(run_id=run.id, connection=connection)]
+            if (
+                saved.status != "queued" or saved.userId != run.userId
+                or any(
+                    shot.status in {"generating", "reconciling", "completed"}
+                    or shot.externalTaskId or shot.externalSubmissionUncertain for shot in shots
+                )
+            ):
+                raise HTTPException(409, "任务已开始执行，无法取消排队")
+            if not refund_matches_original_debit(store, connection, saved):
+                raise HTTPException(409, "原扣费流水与任务不匹配，取消未生效，请联系管理员核对")
+            if saved.creditChargedAt and saved.creditCost > 0:
+                owner = UserRecord(**store.get_user(user_id=saved.userId, connection=connection))
+                transaction = create_credit_transaction(
+                    owner, "refund", saved.creditCost, owner.creditBalance + saved.creditCost,
+                    "取消排队生成，原单积分已退回", run_id=saved.id,
+                )
+                result = store.apply_credit_change(
+                    user_id=saved.userId, amount=saved.creditCost, transaction=jsonable_encoder(transaction),
+                    connection=connection,
+                )
+                saved.creditRefund = result["transaction"]["amount"]
+                saved.creditRefundedAt = result["transaction"]["createdAt"]
+            if saved.autoRetryRootId:
+                store.finish_agent_run_retry(saved.id, connection=connection)
+            saved.status = saved.stage = "cancelled"
+            saved.progress = 0
+            saved.error = "用户已取消排队生成"
+            saved.updatedAt = time.time()
+            for shot in shots:
+                shot.status = "failed"
+                shot.progress = 0
+                shot.error = saved.error
+                shot.externalStatus = "cancelled"
+                shot.externalQueueAhead = None
+                shot.externalQueuePosition = None
+                shot.externalQueueTotal = None
+                shot.externalEstimatedWaitSeconds = None
+                store.upsert_shot(shot_storage_payload(shot), default_run_id=saved.id, connection=connection)
+            updated = {shot.id: shot for shot in shots}
+            sync_run_from_shots(saved, persist=False, shot_lookup=updated)
+            payload = agent_run_storage_payload(saved)
+            store.upsert_agent_run(payload, connection=connection)
+        shots_db.update(updated)
+        agent_runs[saved.id] = saved
+
+    if not generation_scheduler.cancel_run(run.id, before_cancel=commit_cancellation):
         return False
-    if run.autoRetryRootId:
-        get_state_store().finish_agent_run_retry(run.id)
-    for scene in run.scenes:
-        shot = shots_db.get(scene.id)
-        if not shot or shot.status in {"completed", "failed"}:
-            continue
-        shot.status = "failed"
-        shot.progress = 0
-        shot.error = "用户已取消排队生成"
-        shot.externalStatus = "cancelled"
-        shot.externalQueueAhead = None
-        shot.externalQueuePosition = None
-        shot.externalQueueTotal = None
-        shot.externalEstimatedWaitSeconds = None
-    run.status = "failed"
-    run.stage = "cancelled"
-    run.progress = 0
-    run.error = "用户已取消排队生成"
-    sync_run_from_shots(run, persist=False)
-    # Refund while the run is temporarily marked failed; the refund service
-    # records the charge reversal atomically, then expose a distinct cancelled
-    # terminal state to the client.
-    maybe_refund_failed_run(run)
-    run.status = "cancelled"
-    run.stage = "cancelled"
-    run.updatedAt = time.time()
-    persist_runtime_state(run)
+    payload = agent_run_storage_payload(agent_runs[run.id])
+    publish_run_event(payload)
+    _publish_studio_plan_settled(payload, "queued")
+    _trim_terminal_run_cache()
     return True
+
+
+def _check_provider_credential(run: AgentRun, shot: Shot) -> None:
+    """Preflight for restart/deadline decisions. Actual GETs recheck their exact headers."""
+    if shot.providerCredentialId and shot.externalTaskId:
+        lane = run_provider(run)
+        factory = {
+            ARK_PROVIDER: ark_provider._auth_headers,
+            MINIMAX_PROVIDER: minimax_provider._auth_headers,
+            ZEXI_PROVIDER: lambda: zexi_provider._headers(run.jimengModel),
+        }.get(lane)
+        if factory:
+            poll_headers(shot, lane, shot.externalTaskId, factory)
+
+
+def _pause_for_credentials(run: AgentRun, shot: Shot, exc: ProviderCredentialsChanged) -> None:
+    if not shot.providerPausedAt:
+        logger.warning("Pausing run %s until the original provider credential is restored.", run.id)
+        shot.providerPausedAt = time.time()
+    shot.status = "waiting"
+    shot.externalStatus = "credentials_changed"
+    shot.error = str(exc)
+    run.status = "generating"
+    run.stage = "provider_credentials_changed"
+    run.error = str(exc)
+    run.updatedAt = time.time()
+    sync_run_from_shots(run, persist=False)
 
 
 def generation_run_remaining_seconds(run: AgentRun, *, now: Optional[float] = None) -> float:
@@ -1243,6 +1769,10 @@ def generation_run_remaining_seconds(run: AgentRun, *, now: Optional[float] = No
         return float(GENERATION_RUN_TIMEOUT_SECONDS)
     started_at = run.generationStartedAt or run.creditChargedAt or run.createdAt
     elapsed = (time.time() if now is None else now) - started_at
+    if run.scenes and (shot := shots_db.get(run.scenes[0].id)) and shot.providerCredentialId:
+        if shot.providerPausedAt:
+            return float(GENERATION_RUN_TIMEOUT_SECONDS)
+        elapsed -= shot.providerPausedSeconds
     return max(float(GENERATION_RUN_TIMEOUT_SECONDS) - elapsed, 0.0)
 
 
@@ -1273,6 +1803,42 @@ def can_reconcile_image_batch(run: AgentRun, shot: Shot) -> bool:
     return number is None or number == run.generateNum == len(shot.novelImageParts) + 1
 
 
+def _settle_local_result(run: AgentRun, shot: Shot, expire_reason: Optional[str] = None) -> bool:
+    """A stored local video is deliverable even if the PC is now offline."""
+    try:
+        result = comfy_provider.recover_local_result(run, shot, expire_reason=expire_reason)
+    except JimengCliTaskPending as exc:
+        # The worker committed success before the first read. Keep the debit
+        # and receipt while storage is unavailable, even past the deadline.
+        if run.stage != "result_ready" or run.error != str(exc):
+            shot.status, shot.externalStatus, shot.error = "waiting", exc.status, str(exc)
+            run.status, run.stage, run.error = "generating", "result_ready", str(exc)
+            sync_run_from_shots(run)
+        return True
+    except ExternalProviderError as exc:
+        shot.status = shot.externalStatus = shot.externalReconciliationState = "failed"
+        shot.error = str(exc)
+        shot.progress = 0
+        shot.videoUrl = None
+        shot.mediaUrls = []
+        sync_run_from_shots(run)
+        maybe_refund_failed_run(run)
+        return True
+    if not result:
+        return False
+    apply_dreamina_result_to_shot(shot, result, app_config.OUTPUTS_DIR / run.id / shot.id)
+    run.error = None
+    sync_run_from_shots(run, persist=False)
+    # Startup uses the ordinary async checkpoint and finalization path. The
+    # synchronous expiry pass must also wait for a durable write before it
+    # exposes completion. A failed write leaves result_ready for the next pass.
+    if expire_reason is not None:
+        final, snapshot = _completion_snapshot(run, shot)
+        if _write_completion(run, snapshot):
+            _publish_completion(run, final)
+    return True
+
+
 def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool:
     if run.status in {"completed", "failed", "reconciling"}:
         return False
@@ -1287,6 +1853,8 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
     ]
     if not incomplete_shots:
         return False
+    if run_provider(run) == COMFYUI_PROVIDER and _settle_local_result(run, incomplete_shots[0], reason):
+        return True
     can_reconcile = bool(incomplete_shots) and all(
         shot.externalTaskId and not shot.externalSubmissionUncertain and can_reconcile_image_batch(run, shot)
         for shot in incomplete_shots
@@ -1325,7 +1893,7 @@ def expire_generation_run(run: AgentRun, *, now: Optional[float] = None) -> bool
     run.updatedAt = expired_at
     persist_runtime_state(run)
     maybe_refund_failed_run(run)
-    if can_reconcile:
+    if can_reconcile and not runtime_state.refund_pending(run):
         run.status = "reconciling"
         run.stage = "late_reconciliation"
         run.progress = 95
@@ -1368,14 +1936,104 @@ def estimate_official_queue_wait_seconds(
     return max(0, int(round(current_position / tasks_per_second)))
 
 
+def _check_receipt(shot: Shot, submit_id: Optional[str]) -> None:
+    """A provider event cannot authorize changing an already accepted task."""
+    if shot.externalTaskId and submit_id != shot.externalTaskId:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
+
+
+def _unrelated_task_failure(shot: Shot, exc: Union[JimengCliGenerationFailed, ExternalProviderError]) -> bool:
+    # ExternalProviderError also represents local preflight and ownership
+    # failures without a receipt. CLI generation refusals are task-specific.
+    if isinstance(exc, ExternalProviderError) and exc.submit_id is None:
+        return False
+    return bool(shot.externalTaskId and exc.submit_id != shot.externalTaskId)
+
+
+def _received_media_urls(
+    result: JimengCliResult, scene_dir: Path, media_kind: str, *, require_local: bool = False, verify_mp4: bool = False,
+) -> List[str]:
+    """Accept only this scene's nonempty downloads or an explicit remote media URL."""
+    output_root = app_config.OUTPUTS_DIR
+    expected = output_root.resolve() / scene_dir.absolute().relative_to(output_root.absolute())
+    allowed = media_extensions(media_kind)
+    local: List[str] = []
+    remote: List[str] = []
+
+    def add_download(path: Path) -> None:
+        try:
+            if not path.is_absolute() and not path.is_relative_to(scene_dir):
+                path = scene_dir / path
+            # Check the lexical location before touching a provider-supplied
+            # filename, then the resolved path to catch links into another job.
+            if not (path.absolute().is_relative_to(scene_dir.absolute()) or path.absolute().is_relative_to(expected)):
+                return
+            resolved = path.resolve(strict=True)
+            if (not resolved.is_relative_to(expected) or resolved.suffix.lower() not in allowed
+                    or not resolved.is_file() or not resolved.stat().st_size):
+                return
+            if verify_mp4 and not is_mp4(resolved):
+                return
+            url = local_path_to_output_url(resolved)
+            if url and url not in local:
+                local.append(url)
+        except (OSError, ValueError, RuntimeError):
+            return
+
+    for name in result.files:
+        add_download(Path(name))
+    if local or require_local:
+        return local
+    for value in [*(result.media_urls or []), result.video_url]:
+        url = (value or "").strip()
+        if not url:
+            continue
+        try:
+            if url.startswith(("/api/outputs/", "/outputs/")):
+                if path := output_url_to_local_path(url):
+                    add_download(path)
+                continue
+            parts = urlsplit(url)
+            # CDNs can use opaque, signed URLs. Reject only a known opposite
+            # media extension in the path, never a suffix in the query string.
+            other_kind = "video" if media_kind == "image" else "image"
+            if Path(unquote(parts.path)).suffix.lower() in media_extensions(other_kind):
+                continue
+            if parts.scheme in ("http", "https") and parts.hostname and url not in remote:
+                remote.append(url)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return local or remote
+
+
 def apply_dreamina_result_to_shot(
     shot: Shot,
     result: JimengCliResult,
     scene_output_dir: Path,
     media_kind: str = "video",
 ) -> None:
+    _check_receipt(shot, result.submit_id)
+    if media_kind == "image" and shot.novelImageParts:
+        # Split images remain in the dedicated batch folder to avoid treating
+        # a partial download as a finished generation after a restart.
+        batch = novel_provider.image_batch_directory(scene_output_dir)
+        files = [str(batch / part.file) for part in shot.novelImageParts]
+        receipt = shot.novelImageParts[-1].submitId
+        if result.submit_id != receipt or list(result.files) != files:
+            raise JimengCliTaskPending(receipt, detail="批量图片与原任务回执不符，继续核对原任务")
+        media_urls = _received_media_urls(result, batch, media_kind, require_local=True)
+        if len(media_urls) != len(files):
+            raise JimengCliTaskPending(receipt, detail="批量图片尚未全部取得，继续核对原任务")
+    else:
+        media_urls = _received_media_urls(result, scene_output_dir, media_kind)
+    if not media_urls:
+        receipt = result.submit_id or shot.externalTaskId
+        if receipt:
+            raise JimengCliTaskPending(receipt, detail="尚未取得可交付的媒体，将继续查询原任务")
+        raise JimengCliSubmissionUncertain("生成服务未返回任务编号或媒体，需核对提交结果")
     if result.submit_id:
         shot.externalTaskId = result.submit_id
+    shot.externalSubmissionUncertain = False
     shot.externalStatus = "success"
     shot.externalReconciliationState = "completed"
     shot.externalQueueAhead = None
@@ -1383,20 +2041,6 @@ def apply_dreamina_result_to_shot(
     shot.externalQueueTotal = None
     shot.externalEstimatedWaitSeconds = None
     shot.externalQueueUpdatedAt = time.time()
-    allowed_extensions = media_extensions(media_kind)
-    local_media_urls: List[str] = []
-    for file_value in result.files:
-        candidate = Path(file_value).expanduser()
-        if not candidate.is_absolute():
-            candidate = scene_output_dir / candidate
-        if candidate.is_file() and candidate.suffix.lower() in allowed_extensions:
-            local_url = local_path_to_output_url(candidate)
-            if local_url and local_url not in local_media_urls:
-                local_media_urls.append(local_url)
-    remote_media_urls = [url for url in (result.media_urls or []) if url]
-    if not remote_media_urls and result.video_url:
-        remote_media_urls = [result.video_url]
-    media_urls = local_media_urls or remote_media_urls
     shot.mediaType = media_kind
     shot.mediaUrls = media_urls
     shot.videoUrl = media_urls[0] if media_urls else None
@@ -1413,16 +2057,17 @@ def _reconciliation_started_at(run: AgentRun) -> float:
     return float(run.createdAt)
 
 
-def _settle_reconciling_failure(
+def _mark_reconciling_failure(
     run: AgentRun,
     reason: str,
     *,
+    shot_lookup: Dict[str, Shot],
     now: Optional[float] = None,
     reconciliation_state: str = "expired",
 ) -> None:
     settled_at = time.time() if now is None else now
     for scene in run.scenes:
-        shot = shots_db.get(scene.id)
+        shot = shot_lookup.get(scene.id)
         if not shot or shot.status == "completed":
             continue
         shot.status = "failed"
@@ -1440,31 +2085,83 @@ def _settle_reconciling_failure(
     run.progress = 0
     run.error = reason
     run.updatedAt = settled_at
-    sync_run_from_shots(run)
+    sync_run_from_shots(run, persist=False, shot_lookup=shot_lookup)
+
+
+def _settle_reconciling_failure(
+    run: AgentRun,
+    reason: str,
+    *,
+    now: Optional[float] = None,
+    reconciliation_state: str = "expired",
+) -> None:
+    _mark_reconciling_failure(run, reason, shot_lookup=shots_db, now=now, reconciliation_state=reconciliation_state)
+    persist_runtime_state(run)
     maybe_refund_failed_run(run)
 
 
-def stop_reconciling_run(run_id: str, *, reason: Optional[str] = None) -> AgentRun:
-    run = agent_runs.get(run_id) or load_agent_run_from_store(run_id)
-    if not run:
-        raise HTTPException(status_code=404, detail="Agent run not found")
-    if run.status != "reconciling":
-        raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
-    _settle_reconciling_failure(
-        run,
-        reason or "管理员已手动终止结果回收",
-        reconciliation_state="expired",
-    )
-    return agent_run_with_queue_info(run)
+def stop_reconciling_run(
+    run_id: str, *, reason: Optional[str] = None,
+    authorize: Optional[Callable[[Any, sqlite3.Connection], object]] = None,
+) -> AgentRun:
+    """A late delivery or an authorization change takes precedence over a stale stop."""
+    store = get_state_store()
+    with run_state_lock(run_id):
+        cached = agent_runs.get(run_id)
+        try:
+            with store.transaction() as connection:
+                if authorize:
+                    authorize(store, connection)
+                run = AgentRun(**store.get_agent_run(run_id, connection=connection))
+                if run.status != "reconciling" or (cached and cached.status != "reconciling"):
+                    raise HTTPException(status_code=409, detail="仅处于结果回收中的任务可手动终止回收")
+                records = store.list_shots(run_id=run_id, connection=connection)
+                updated = {record["id"]: Shot(**record) for record in records}
+                if run.finalVideoUrl or any(
+                    shot.status == "completed" or shot.videoUrl or shot.mediaUrls for shot in updated.values()
+                ):
+                    raise HTTPException(status_code=409, detail="任务已有生成结果，请刷新后核对")
+                _mark_reconciling_failure(run, reason or "管理员已手动终止结果回收", shot_lookup=updated)
+                if run_provider(run) == COMFYUI_PROVIDER:
+                    store.cancel_worker_jobs(connection, run.id, run.error)
+                payload = agent_run_storage_payload(run)
+                store.upsert_agent_run(payload, connection=connection)
+                for shot in updated.values():
+                    store.upsert_shot(shot_storage_payload(shot), default_run_id=run_id, connection=connection)
+                notice = account_service.run_transition_notification(store, connection, payload, "reconciling")
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Agent run not found") from exc
+        except sqlite3.Error as exc:
+            logger.exception("Could not stop reconciliation for run %s", run_id)
+            raise HTTPException(status_code=503, detail="保存终止回收状态失败，请刷新后重试") from exc
+
+        # A poll may still hold the old objects. Invalidate those references
+        # only after the transaction succeeds, before publishing its result.
+        if cached:
+            cached.status = run.status
+        for shot in updated.values():
+            if previous := shots_db.get(shot.id):
+                previous.status = shot.status
+                previous.externalReconciliationState = shot.externalReconciliationState
+        agent_runs[run.id] = run
+        shots_db.update(updated)
+        publish_run_event(payload)
+        _publish_studio_plan_settled(payload, "reconciling")
+        account_service.publish_created(notice)
+        maybe_refund_failed_run(run)
+        _trim_terminal_run_cache()
+        return agent_run_with_queue_info(run)
 
 
-def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple[AgentRun, Shot]]:
+def late_reconciliation_candidates(
+    *, now: Optional[float] = None, include_all: bool = False,
+) -> List[tuple[AgentRun, Shot]]:
     checked_at = time.time() if now is None else now
     retention_seconds = float(app_config.LATE_RECONCILIATION_RETENTION_SECONDS)
     batch_limit = int(app_config.LATE_RECONCILIATION_BATCH_SIZE)
     candidates: List[tuple[AgentRun, Shot]] = []
     for run in list(agent_runs.values()):
-        if run.status not in {"failed", "reconciling"}:
+        if run.status not in {"failed", "reconciling"} or runtime_state.refund_pending(run):
             continue
         if not run.scenes:
             if run.status == "reconciling":
@@ -1506,19 +2203,58 @@ def late_reconciliation_candidates(*, now: Optional[float] = None) -> List[tuple
             reason = f"{provider_label}任务超过后台回收期限，未能取得生成结果"
             _settle_reconciling_failure(run, reason, now=checked_at, reconciliation_state="expired")
             continue
-        if len(candidates) < batch_limit:
-            for shot in run_candidates:
-                if len(candidates) >= batch_limit:
-                    break
-                candidates.append((run, shot))
-    return candidates
+        candidates.extend((run, shot) for shot in run_candidates)
+    return candidates if include_all else candidates[:batch_limit]
+
+
+# The single recovery worker rotates identifiers, never stale run snapshots.
+# New arrivals join the tail, even when every earlier poll is still pending.
+_late_poll_order: OrderedDict[tuple[str, str], None] = OrderedDict()
+
+
+def _next_recovery_batch(candidates: List[tuple[AgentRun, Shot]]) -> List[tuple[AgentRun, Shot]]:
+    current = {(run.id, shot.id): (run, shot) for run, shot in candidates}
+    for stale in _late_poll_order.keys() - current.keys():
+        del _late_poll_order[stale]
+    for key in current:
+        _late_poll_order.setdefault(key, None)
+    selected = list(islice(_late_poll_order, app_config.LATE_RECONCILIATION_BATCH_SIZE))
+    for key in selected:
+        _late_poll_order.move_to_end(key)
+    return [current[key] for key in selected]
 
 
 def late_reconciliation_account(shot: Shot) -> Optional[GenerationAccount]:
-    accounts = jimeng_account_pool.runtime_accounts()
-    if shot.accountId:
-        return next((account for account in accounts if account.id == shot.accountId), None)
-    return accounts[0] if len(accounts) == 1 else None
+    return next((account for account in jimeng_account_pool.runtime_accounts() if account.id == shot.accountId), None)
+
+
+async def _account_for_recovery(shot: Shot, provider: str) -> Optional[GenerationAccount]:
+    """Runtime slots survive disablement and reauthorization. Verify the owner for every poll."""
+    owner = shot.accountId
+    if not owner:
+        return None
+    if provider == NOVEL_PROVIDER:
+        pool_id = novel_provider.pool_account_id(owner)
+        account = novel_lane_account(pool_id)
+        if account.id != owner:
+            return None
+        if not await run_blocking("generation_account", novel_provider.is_lane_account_available, pool_id):
+            # Distinguish a deleted slot from a temporary pause or expired login.
+            await run_blocking("generation_account", get_state_store().get_jimeng_account, pool_id)
+            return None
+        if (shot.accountId == owner and not jimeng_account_pool.account_change_running(pool_id)
+                and not jimeng_account_pool.novel_login_running(pool_id)):
+            return account
+        return None
+    record = await run_blocking("generation_account", get_state_store().get_jimeng_account, owner)
+    if shot.accountId != owner or not record["enabled"] or record.get("officialLoginState") != "logged_in":
+        return None
+    account = late_reconciliation_account(shot)
+    if (account and account.backend != "legacy" and not jimeng_account_pool.account_change_running(owner)
+            and not jimeng_account_pool.official_login_running(owner)
+            and not jimeng_account_pool.login_running(owner)):
+        return account
+    return None
 
 
 def fail_late_reconciliation_run(
@@ -1557,36 +2293,82 @@ def fail_late_reconciliation_run(
 
 async def reconcile_late_official_results() -> int:
     recovered = 0
-    candidates = late_reconciliation_candidates()
+    # An accepted poll can be stuck in the scheduler with no available
+    # account. Its deadline must not depend on another successful dispatch.
+    # Only claim waiting entries here. Active executors own their timeout.
+    now = time.time()
+    active = set(generation_scheduler.active_run_ids())
+    for run in list(agent_runs.values()):
+        if runtime_state.refund_pending(run) and run.id not in active:
+            try:
+                await run_blocking("generation_refund", maybe_refund_failed_run, run)
+            except sqlite3.Error:
+                logger.exception("Refund for run %s still pending after SQLite failure.", run.id)
+            continue
+        if (run.status == "generating" and run.stage != "result_ready"
+                and generation_run_remaining_seconds(run, now=now) <= 0):
+            if run.id not in active and run.scenes and (shot := shots_db.get(run.scenes[0].id)) and shot.providerCredentialId:
+                try:
+                    await run_blocking("provider_credential", _check_provider_credential, run, shot)
+                except ProviderCredentialsChanged as exc:
+                    _pause_for_credentials(run, shot, exc)
+                    await persist_runtime_state_async(run)
+                    continue
+            if generation_scheduler.cancel_run(run.id):
+                await run_blocking("generation_expire", expire_generation_run, run)
+    candidates = late_reconciliation_candidates(include_all=True)
+    # Local finalization needs no network budget. Queue only missing files
+    # eligible for re-download alongside the ordinary late-result queries.
     for ready_run in list(agent_runs.values()):
-        if ready_run.status == "generating" and ready_run.stage == "result_ready":
-            await finalize_single_run(ready_run)
+        if ready_run.status == "generating" and ready_run.stage == "result_ready" and ready_run.id not in active:
+            if (run_provider(ready_run) == COMFYUI_PROVIDER and ready_run.scenes
+                    and (shot := shots_db.get(ready_run.scenes[0].id)) and shot.status == "waiting"
+                    and shot.externalTaskId and shot.externalStatus == "succeeded"):
+                try:
+                    await run_blocking("worker_resume", _settle_local_result, ready_run, shot)
+                except (sqlite3.Error, OSError) as exc:
+                    logger.warning("Worker result lookup failed for run %s (%s).", ready_run.id, type(exc).__name__)
+                    continue
+                if shot.status == "completed":
+                    await _persist_received_result(ready_run)
+            else:
+                await _resume_single_run(ready_run, poll_missing=False, waiting=candidates)
             if ready_run.status == "completed":
                 recovered += 1
-    for run, shot in candidates:
+    for run, shot in _next_recovery_batch(candidates):
+        if agent_runs.get(run.id) is not run or shots_db.get(shot.id) is not shot:
+            continue
+        if _is_download_checkpoint(run, shot):
+            await _resume_single_run(run, poll_missing=True)
+            if run.status == "completed":
+                recovered += 1
+            continue
+        if not should_reconcile_late_shot(run, shot):
+            continue
         provider = run_provider(run)
-        if provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+        if (
+            provider == NOVEL_PROVIDER and not (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX)
+        ) or (provider == JIMENG_PROVIDER and not shot.accountId):
             # Without the account that owns the canvas the node cannot be read.
             fail_late_reconciliation_run(
                 run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
             )
             continue
-        account = late_reconciliation_account(shot) if provider == JIMENG_PROVIDER else None
-        if provider == JIMENG_PROVIDER and not account:
-            if shot.accountId:
-                try:
-                    get_state_store().get_jimeng_account(shot.accountId)
-                except RecordNotFoundError:
+        if provider in {JIMENG_PROVIDER, NOVEL_PROVIDER}:
+            try:
+                account = await _account_for_recovery(shot, provider)
+            except RecordNotFoundError:
+                if agent_runs.get(run.id) is run and should_reconcile_late_shot(run, shot):
                     fail_late_reconciliation_run(
                         run, shot, "找不到提交该任务的即梦账号，无法回收结果", reconciliation_state="failed",
                     )
-                    continue
-            logger.warning(
-                "Late reconciliation for scene %s is waiting for its original account %s.",
-                shot.id,
-                shot.accountId,
-            )
-            continue
+                continue
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("Cannot check the owner of scene %s (%s).", shot.id, type(exc).__name__)
+                continue
+            if (not account or agent_runs.get(run.id) is not run or shots_db.get(shot.id) is not shot
+                    or not should_reconcile_late_shot(run, shot)):
+                continue
         if (
             shot.status != "reconciling"
             or shot.externalReconciliationState != "pending"
@@ -1602,8 +2384,25 @@ async def reconcile_late_official_results() -> int:
             await persist_runtime_state_async(run)
 
         async def record_late_update(update: JimengCliTaskUpdate) -> None:
+            if run.status != "reconciling" or shot.externalReconciliationState != "pending":
+                return
+            _check_receipt(shot, update.submit_id)
+            if provider == JIMENG_PROVIDER:
+                # Every CLI resume starts with a synthetic "querying" update.
+                # Keep the last upstream position until a real change arrives.
+                queue = update.queue_info
+                if update.status == "querying" and queue is None:
+                    return
+                if shot.externalStatus == update.status and (
+                    queue is None or (
+                        shot.externalQueueAhead == queue.tasks_ahead
+                        and shot.externalQueuePosition == queue.position
+                        and shot.externalQueueTotal == queue.total
+                        and shot.externalEstimatedWaitSeconds == queue.estimated_wait_seconds
+                    )
+                ):
+                    return
             updated_at = time.time()
-            shot.externalTaskId = update.submit_id
             shot.externalStatus = update.status
             if update.queue_info:
                 shot.externalQueueAhead = update.queue_info.tasks_ahead
@@ -1616,33 +2415,16 @@ async def reconcile_late_official_results() -> int:
 
         scene_output_dir = app_config.OUTPUTS_DIR / run.id / shot.id
         try:
-            if provider == MINIMAX_PROVIDER:
-                result = await minimax_provider.wait_for_minimax_task(
-                    shot.externalTaskId or "",
-                    model=run.jimengModel,
-                    resolution=run.resolution or "768p",
-                    output_dir=scene_output_dir,
-                    shot=shot,
-                    on_update=record_late_update,
-                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-                )
-            elif provider in {ARK_PROVIDER, ZEXI_PROVIDER}:
-                wait_for_task = zexi_provider.wait_for_zexi_task if provider == ZEXI_PROVIDER else ark_provider.wait_for_ark_task
-                result = await wait_for_task(
-                    shot.externalTaskId or "",
-                    model=run.jimengModel,
-                    resolution=run.resolution or "720p",
-                    has_input_video=bool(run.videoIds),
-                    output_dir=scene_output_dir,
-                    shot=shot,
-                    on_update=record_late_update,
-                    timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
-                )
+            if provider in _HTTP_RESULT_PROVIDERS:
+                result = await _query_http_result(provider, run, shot, scene_output_dir, record_late_update)
             elif provider == COMFYUI_PROVIDER:
-                result = await comfy_provider.collect_finished_job(shot.externalTaskId or "")
+                # Legacy local orders entered this phase after refunding.
+                # The durable record remains available for review, not delivery.
+                await run_blocking("worker_retire", comfy_provider.close_legacy_job, run.id)
+                raise ExternalProviderError("本地任务已结束回收，未交付视频", code="LocalJobRetired")
             elif provider == NOVEL_PROVIDER:
                 result = await novel_provider.resume_novel_task(
-                    account=novel_lane_account(novel_provider.pool_account_id(shot.accountId)),
+                    account=account,
                     task_ref=shot.externalTaskId or "",
                     media_kind=run_media_kind(run),
                     output_dir=scene_output_dir,
@@ -1662,10 +2444,23 @@ async def reconcile_late_official_results() -> int:
                     timeout_seconds=LATE_RECONCILIATION_QUERY_TIMEOUT_SECONDS,
                     media_kind=run_media_kind(run),
                 )
+        except ProviderCredentialsChanged as exc:
+            if run.status == "reconciling" and run.error != str(exc):
+                run.error = str(exc)
+                await persist_runtime_state_async(run)
+            continue
         except JimengCliTaskPending:
-            await persist_runtime_state_async(run)
+            # CLI polling can only change the shot through record_late_update,
+            # which persists it. Other adapters may also learn private IDs.
+            if run.status == "reconciling" and provider != JIMENG_PROVIDER:
+                await persist_runtime_state_async(run)
             continue
         except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+            if run.status != "reconciling":
+                continue
+            if _unrelated_task_failure(shot, exc):
+                logger.warning("Ignoring a failure for a different or missing receipt on scene %s.", shot.id)
+                continue
             if isinstance(exc, ExternalProviderError) and exc.retryable:
                 logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
                 await persist_runtime_state_async(run)
@@ -1681,23 +2476,36 @@ async def reconcile_late_official_results() -> int:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if run.status != "reconciling":
+                continue
             logger.warning("Late reconciliation query failed for scene %s; will retry: %s", shot.id, exc)
             await persist_runtime_state_async(run)
             continue
 
-        apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
-        if all(
-            (current := shots_db.get(scene.id))
-            and current.status == "completed"
-            and current.videoUrl
-            for scene in run.scenes
-        ):
-            run.status = "generating"
-            run.stage = "result_ready"
-            run.error = None
-            run.updatedAt = time.time()
-        await sync_run_from_shots_async(run)
-        await finalize_single_run(run)
+        with run_state_lock(run.id):
+            if (
+                agent_runs.get(run.id) is not run or run.status != "reconciling"
+                or shot.externalReconciliationState != "pending"
+            ):
+                continue
+            try:
+                apply_dreamina_result_to_shot(shot, result, scene_output_dir, run_media_kind(run))
+            except JimengCliTaskPending:
+                logger.info("Receipt for scene %s has no media yet. Keeping it for the next poll.", shot.id)
+                continue
+            if all(
+                (current := shots_db.get(scene.id))
+                and current.status == "completed"
+                and current.videoUrl
+                for scene in run.scenes
+            ):
+                run.status = "generating"
+                run.stage = "result_ready"
+                run.error = None
+                run.updatedAt = time.time()
+        await _persist_received_result(run)
+        if run.status != "completed":
+            continue
         recovered += 1
         logger.warning(
             "Recovered late official result for run %s scene %s; existing refund remains intact.",
@@ -1721,14 +2529,12 @@ async def late_result_reconciliation_worker() -> None:
 def bind_shot_account(shot: Shot, account: GenerationAccount, provider: str) -> None:
     """Record the executing account without ever moving a submitted Jimeng task.
 
-    The official CLI can only query a submit id on the account that created
-    it, so once a Jimeng shot has an upstream task its account is fixed; late
-    reconciliation relies on the same field.
+    Both official submissions and novel canvas nodes belong to one account.
+    Late reconciliation relies on this binding even after a failed dispatch.
     """
     if (
-        provider == JIMENG_PROVIDER
+        provider in {JIMENG_PROVIDER, NOVEL_PROVIDER}
         and shot.externalTaskId
-        and shot.accountId
         and shot.accountId != account.id
     ):
         logger.error(
@@ -1859,8 +2665,34 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
         raise RuntimeError(f"Generation task state is missing: {task.run_id}/{task.scene_id}")
+    try:
+        await _generate_scene(task, account, run, shot)
+    except (JimengCliGenerationFailed, ExternalProviderError) as exc:
+        # Validate before the scheduler can authorize a new paid submission
+        # or refund the accepted one based on another task's rejection.
+        if _unrelated_task_failure(shot, exc):
+            raise JimengCliTaskPending(shot.externalTaskId, detail="失败回执的任务编号缺失或不匹配") from exc
+        # A plan, standalone order or trial owns its retry accounting even
+        # after restart. Polling the original receipt and recreating a free,
+        # unsubmitted canvas node are safe. A replacement needs a new attempt.
+        key = run.idempotencyKey or ""
+        if PLAN_RUN_KEY.fullmatch(key) or re.fullmatch(r"studio-take:[\w-]+:\d+:.+", key):
+            if isinstance(exc, JimengCliGenerationFailed):
+                # A second saveResourceRef failure would trigger a new
+                # submission in handle_generation_failure.
+                exc.requires_director_retry = exc.retry_with_new_submission or (
+                    exc.retry_with_same_submission and (task.attempt >= 2 or not shot.externalTaskId)
+                )
+            elif getattr(exc, "clear_external_task", False) and exc.submit_id:
+                exc.requires_director_retry = not (task.provider == NOVEL_PROVIDER and exc.code == "TARGET_NOT_FOUND")
+        raise
+
+
+async def _generate_scene(task: GenerationTask, account: GenerationAccount, run: AgentRun, shot: Shot) -> None:
     if shot.status in {"completed", "failed"}:
         return
+    if shot.externalSubmissionUncertain and not shot.externalTaskId:
+        raise JimengCliSubmissionUncertain("提交响应不确定，已停止自动重试以避免重复扣费")
 
     scene = next((item for item in run.scenes if item.id == task.scene_id), None)
     if not scene:
@@ -1907,7 +2739,16 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
 
     scene_output_dir = app_config.OUTPUTS_DIR / run.id / scene.id
 
+    async def persist_accepted_progress() -> None:
+        try:
+            await persist_runtime_state_async(run)
+        except sqlite3.Error as exc:
+            # The owner and receipt are still in memory. Return the poll to
+            # the scheduler, whose failure handler persists them again.
+            raise JimengCliTaskPending(shot.externalTaskId, detail="保存外部任务编号失败，将继续查询原任务") from exc
+
     async def record_external_update(update: JimengCliTaskUpdate) -> None:
+        _check_receipt(shot, update.submit_id)
         queue_updated_at = time.time()
         shot.externalTaskId = update.submit_id
         shot.externalStatus = update.status
@@ -1943,20 +2784,32 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             else:
                 run.stage = "local_waiting_worker" if update.status == "pending" else "local_generating"
             run.updatedAt = time.time()
-        await persist_runtime_state_async(run)
+        await persist_accepted_progress()
 
     async def record_external_task(submit_id: str) -> None:
+        _check_receipt(shot, submit_id)
         shot.externalTaskId = submit_id
         shot.externalStatus = "querying"
         shot.externalSubmissionUncertain = False
-        await persist_runtime_state_async(run)
+        await persist_accepted_progress()
         await run_blocking(
             'provider_lock_release', provider_health.submission_accepted, provider, account.id, run.jimengModel or "",
         )
 
-    async def record_zexi_submission() -> None:
+    async def record_submission_started() -> None:
         shot.externalSubmissionUncertain = True
         await persist_runtime_state_async(run)
+
+    async def claim_novel_node(task_ref: str) -> None:
+        try:
+            claimed = await run_blocking(
+                'novel_node_claim', get_state_store().claim_novel_node, run.id, shot.id, account.id, task_ref,
+            )
+        except sqlite3.Error as exc:
+            raise JimengCliTaskPending(task_ref, detail="保存短剧提交状态失败，稍后核对原节点") from exc
+        if not claimed:
+            shot.novelPreparedNode = None
+            raise JimengCliTaskPending(task_ref, detail="短剧节点已提交或状态已变更，将继续查询原任务")
 
     if provider in {MINIMAX_PROVIDER, ARK_PROVIDER, ZEXI_PROVIDER}:
         image_labels = []
@@ -1981,7 +2834,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
             image_labels=image_labels,
             output_dir=scene_output_dir,
             on_submit=record_external_task,
-            **({"before_submit": record_zexi_submission} if provider == ZEXI_PROVIDER else {}),
+            before_submit=record_submission_started,
             on_update=record_external_update,
             timeout_seconds=command_timeout_seconds,
         )
@@ -2002,31 +2855,42 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     elif provider == NOVEL_PROVIDER:
         if task_type == "video_finalize":
             source_shot = follow_up_source_shot(run)
+            if not shot.externalTaskId:
+                if not source_shot or not (source_shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
+                    raise ExternalProviderError("找不到该样片对应的生成账号，无法转为正片", code="InvalidDraftOwner")
+                if source_shot.accountId != account.id:
+                    raise JimengAccountUnavailable("样片账号已变化，需在原画布上生成正片")
+                if shot.sourceTaskRef and (
+                    source_shot.accountId != shot.sourceAccountId or source_shot.externalTaskId != shot.sourceTaskRef
+                ):
+                    raise ExternalProviderError("原样片节点或生成账号已变化，无法转为正片", code="SourceChanged")
             result = await novel_provider.finalize_novel_draft(
                 shot=shot,
                 account=account,
                 source_task_ref=(source_shot.externalTaskId if source_shot else "") or "",
                 output_dir=scene_output_dir,
                 on_submit=record_external_task,
+                before_node_run=claim_novel_node,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
         elif task_type == "video_upscale":
             source_shot = follow_up_source_shot(run)
-            source_path = output_url_to_local_path(source_shot.videoUrl if source_shot else None)
-            if not source_path:
-                raise ExternalProviderError("要超分的原视频不存在或已被清理", code="SourceMissing")
-            result = await novel_provider.upscale_novel_video(
-                shot=shot,
-                account=account,
-                source_path=source_path,
-                target=run.resolution,
-                mode=getattr(run, "upscaleMode", "") or "fast",
-                output_dir=scene_output_dir,
-                on_submit=record_external_task,
-                on_update=record_external_update,
-                timeout_seconds=command_timeout_seconds,
-            )
+            source_path = follow_up_video_path(run.sourceRunId, source_shot)
+            async with _verified_upscale_source(shot, source_path) as staged_source:
+                result = await novel_provider.upscale_novel_video(
+                    shot=shot,
+                    account=account,
+                    source_path=staged_source,
+                    output_stem=source_path.stem,
+                    target=run.resolution,
+                    mode=getattr(run, "upscaleMode", "") or "fast",
+                    output_dir=scene_output_dir,
+                    on_submit=record_external_task,
+                    before_submit=record_submission_started,
+                    on_update=record_external_update,
+                    timeout_seconds=command_timeout_seconds,
+                )
         else:
             image_labels = []
             if task_type == "multimodal2video" and image_paths:
@@ -2047,6 +2911,7 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                 image_labels=image_labels,
                 output_dir=scene_output_dir,
                 on_submit=record_external_task,
+                before_node_run=claim_novel_node,
                 on_update=record_external_update,
                 timeout_seconds=command_timeout_seconds,
             )
@@ -2112,10 +2977,19 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
                     cli_backend=account.backend,
                     command_override=account.command,
                     env_overrides=account.env,
+                    before_submit=record_submission_started,
                     on_submit=record_external_task,
                     on_update=record_external_update,
                     timeout_seconds=command_timeout_seconds,
                 )
+        except JimengCliComplianceConfirmationRequired:
+            if not shot.externalTaskId:
+                raise
+            # A rejected status request does not cancel an acknowledged order.
+            # Explicit terminal failures already raise JimengCliGenerationFailed.
+            raise JimengCliTaskPending(
+                shot.externalTaskId, detail="查询受合规确认限制，请管理员在原账号完成授权",
+            ) from None
         except JimengCliOfficialLoginRequired as exc:
             replacement = await on_official_login_expired(task, account, shot, exc)
             if replacement is None:
@@ -2125,8 +2999,9 @@ async def _execute_generation_task(task: GenerationTask, account: GenerationAcco
     else:
         raise RuntimeError(f"不支持的即梦接入模式：{settings.jimengMode}")
 
-    await sync_run_from_shots_async(run)
-    await finalize_single_run(run)
+    await _persist_received_result(run)
+    if run.stage == "result_ready":
+        return
     await run_blocking('generation_refund', maybe_refund_failed_run, run)
     logger.info(
         "%s scene %s completed on account %s (attempt %s).",
@@ -2152,6 +3027,11 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         if run.status in {"completed", "failed"}:
             await run_blocking('generation_lease_release', get_state_store().release_jimeng_account_leases_for_run, run.id)
         return
+    if shot.providerCredentialId and (shot.providerPausedAt or generation_run_remaining_seconds(run) <= 0):
+        await run_blocking("provider_credential", _check_provider_credential, run, shot)
+        if shot.providerPausedAt:
+            shot.providerPausedSeconds += max(0, time.time() - shot.providerPausedAt)
+            shot.providerPausedAt = None
     # Check the post-dispatch delivery deadline before trying to acquire an
     # account lease. A task that is still in the studio queue intentionally has
     # no deadline; once dispatched, an occupied account must not requeue it
@@ -2160,7 +3040,10 @@ async def execute_generation_task(task: GenerationTask, account: GenerationAccou
         await run_blocking('generation_expire', expire_generation_run, run)
         return
 
-    if (task.provider or JIMENG_PROVIDER) != JIMENG_PROVIDER:
+    provider = task.provider or JIMENG_PROVIDER
+    if provider in {JIMENG_PROVIDER, NOVEL_PROVIDER} and shot.externalTaskId and shot.accountId != account.id:
+        raise JimengCliTaskPending(shot.externalTaskId, detail="仅可使用原生成账号查询任务")
+    if provider != JIMENG_PROVIDER:
         await _execute_generation_task(task, account)
         return
     try:
@@ -2228,6 +3111,23 @@ async def renew_generation_lease(lease_id: str) -> None:
             return
 
 
+async def hold_uncertain_submission(run: AgentRun, shot: Shot, reason: str) -> None:
+    if "提交响应不确定" not in reason:
+        reason = f"提交响应不确定，已停止自动重试以避免重复扣费。{reason}"
+    shot.status = "waiting"
+    shot.progress = max(shot.progress, 5)
+    shot.externalSubmissionUncertain = True
+    shot.externalStatus = "submission_uncertain"
+    shot.error = reason
+    sync_run_from_shots(run, persist=False)
+    run.status = "failed"
+    run.stage = "manual_reconciliation"
+    run.error = reason
+    run.updatedAt = time.time()
+    await persist_runtime_state_async(run)
+    logger.error("Scene %s has an uncertain submission and requires manual reconciliation.", shot.id)
+
+
 async def handle_generation_failure(
     task: GenerationTask,
     account: GenerationAccount,
@@ -2237,6 +3137,13 @@ async def handle_generation_failure(
     run = agent_runs.get(task.run_id)
     shot = shots_db.get(task.scene_id)
     if not run or not shot:
+        return
+    if shot.status == "completed" and shot.videoUrl and run.status != "failed":
+        # Lease cleanup and other local housekeeping can still raise after a
+        # valid result arrived. Preserve it for the ordinary completion pass.
+        logger.warning("Local bookkeeping failed after receiving scene %s. Keeping its result.", shot.id)
+        if run.status != "completed":
+            await _persist_received_result(run)
         return
     provider = task.provider or JIMENG_PROVIDER
     if isinstance(exc, JimengAccountLeaseBusy):
@@ -2250,6 +3157,12 @@ async def handle_generation_failure(
     if isinstance(exc, (JimengCliConcurrencyLimited, JimengAccountUnavailable)):
         # A submitted shot must keep its upstream task: clearing the submit id
         # would lose the official result and later submit a second paid task.
+        if provider == NOVEL_PROVIDER and getattr(exc, "clear_external_task", False):
+            # The CLI explicitly rejected the paid command without accepting
+            # it. Only the free canvas node exists.
+            shot.externalTaskId = None
+            shot.novelPreparedNode = None
+            shot.novelNodeReceipt = None
         submitted = bool(shot.externalTaskId)
         shot.status = "waiting"
         shot.attempts = task.attempt
@@ -2284,10 +3197,18 @@ async def handle_generation_failure(
                 task.scene_id,
             )
         return
+    if isinstance(exc, ProviderCredentialsChanged):
+        if not shot.providerPausedAt:
+            _pause_for_credentials(run, shot, exc)
+            await persist_runtime_state_async(run)
+        return
     if isinstance(exc, JimengCliTaskPending):
         if generation_run_remaining_seconds(run) <= 0:
             await run_blocking('generation_expire', expire_generation_run, run)
             return
+        if shot.externalTaskId and exc.submit_id != shot.externalTaskId:
+            # Ignore the unrelated task's status and queue as well as its id.
+            exc = JimengCliTaskPending(shot.externalTaskId, detail="返回的任务编号不匹配，继续核对原任务")
         shot.status = "waiting"
         shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
@@ -2313,29 +3234,20 @@ async def handle_generation_failure(
         )
         return
     if isinstance(exc, JimengCliSubmissionUncertain):
-        shot.status = "waiting"
-        shot.progress = max(shot.progress, 5)
         shot.attempts = task.attempt
         bind_shot_account(shot, account, provider)
-        shot.externalSubmissionUncertain = True
-        shot.externalStatus = "submission_uncertain"
-        shot.error = generation_error_detail(exc)
-        sync_run_from_shots(run, persist=False)
-        run.status = "failed"
-        run.stage = "manual_reconciliation"
-        run.error = generation_error_detail(exc)
-        run.updatedAt = time.time()
-        await persist_runtime_state_async(run)
-        logger.error(
-            "Jimeng scene %s has an uncertain submission and requires manual reconciliation.",
-            task.scene_id,
-        )
+        await hold_uncertain_submission(run, shot, generation_error_detail(exc))
         return
+    shot.externalSubmissionUncertain = False
     shot.progress = 0
     shot.attempts = task.attempt
     bind_shot_account(shot, account, provider)
     shot.error = generation_error_detail(exc)
     if will_retry:
+        if isinstance(exc, novel_provider.NovelVideoEditParametersRequired):
+            shot.novelFollowSourceVideo = True
+            shot.providerEstimatedCredits = None
+            shot.providerCredits = None
         if isinstance(exc, JimengCliGenerationFailed):
             retry_with_replacement = exc.retry_with_new_submission or (
                 getattr(exc, "retry_with_same_submission", False)
@@ -2353,8 +3265,10 @@ async def handle_generation_failure(
             elif getattr(exc, "retry_with_same_submission", False):
                 shot.externalStatus = "verifying_failure"
                 shot.externalQueueUpdatedAt = time.time()
-        if getattr(exc, "clear_external_task", False):
+        if isinstance(exc, novel_provider.NovelVideoEditParametersRequired) or getattr(exc, "clear_external_task", False):
             shot.externalTaskId = None
+            shot.novelPreparedNode = None
+            shot.novelNodeReceipt = None
             shot.externalStatus = "retrying"
             shot.externalQueueUpdatedAt = time.time()
         shot.status = "waiting"
@@ -2399,11 +3313,18 @@ def is_generation_account_available(account: GenerationAccount) -> bool:
     if lane == ARK_PROVIDER:
         return ark_provider.is_ark_lane_available()
     if lane == COMFYUI_PROVIDER:
-        return comfy_provider.worker_online()
+        # The local database can still settle an existing receipt while the
+        # PC is disconnected. Keep the offline lane closed to fresh orders
+        # without checking the same heartbeat for every queued scene.
+        return comfy_provider.worker_online() or any(
+            shot.externalTaskId and shot.status == "waiting" and shot.engine == COMFYUI_PROVIDER
+            for shot in tuple(shots_db.values())
+        )
     if lane == NOVEL_PROVIDER:
         pool_id = novel_provider.pool_account_id(account.id)
         return (
-            not jimeng_account_pool.novel_login_running(pool_id)
+            not jimeng_account_pool.account_change_running(pool_id)
+            and not jimeng_account_pool.novel_login_running(pool_id)
             and novel_provider.is_lane_account_available(pool_id)
         )
     return jimeng_account_pool.is_available(
@@ -2416,6 +3337,9 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     account_lane = account_provider(account)
     if (task.provider or JIMENG_PROVIDER) != account_lane:
         return False
+    if account_lane == COMFYUI_PROVIDER:
+        shot = shots_db.get(task.scene_id)
+        return bool(shot and shot.externalTaskId) or comfy_provider.worker_online()
     if account_lane == ZEXI_PROVIDER:
         run = agent_runs.get(task.run_id)
         shot = shots_db.get(task.scene_id)
@@ -2428,8 +3352,10 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
         shot = shots_db.get(task.scene_id)
         run = agent_runs.get(task.run_id)
         required_account = None
-        if shot and shot.externalTaskId and (shot.accountId or "").startswith(novel_provider.LANE_ACCOUNT_PREFIX):
-            required_account = shot.accountId
+        if shot and shot.externalTaskId:
+            # An old or missing owner is not permission to poll on an
+            # arbitrary account. Expiry never calls the provider.
+            return shot.accountId == account.id or bool(run and generation_run_remaining_seconds(run) <= 0)
         elif run and run_task_type(run) == "video_finalize":
             source_shot = follow_up_source_shot(run)
             required_account = source_shot.accountId if source_shot else None
@@ -2437,7 +3363,7 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
     if account_lane != JIMENG_PROVIDER:
         return True
     shot = shots_db.get(task.scene_id)
-    if shot and shot.externalTaskId and shot.accountId and shot.accountId != account.id:
+    if shot and shot.externalTaskId and shot.accountId != account.id:
         # The official CLI can only query a submit id on the account that
         # created it; another account would see an error or a false failure.
         # Past its delivery deadline the task only needs to expire (refund and
@@ -2455,6 +3381,11 @@ def can_account_run_generation_task(task: GenerationTask, account: GenerationAcc
 def jimeng_account_unfinished_shots(account_id: str) -> List[Shot]:
     """Submitted shots that still need this account to be queried or recovered."""
     owned_ids = {account_id, novel_provider.lane_account_id(account_id)}
+    undelivered = {
+        scene.id for run in list(agent_runs.values())
+        if run.status == "generating" and run.stage == "result_ready"
+        for scene in run.scenes
+    }
     return [
         shot
         for shot in list(shots_db.values())
@@ -2462,12 +3393,16 @@ def jimeng_account_unfinished_shots(account_id: str) -> List[Shot]:
         and shot.accountId in owned_ids
         and (
             shot.status not in {"completed", "failed"}
+            or shot.id in undelivered
             or (shot.externalReconciliationState or "").strip().lower() == "pending"
         )
     ]
 
 
-async def delete_jimeng_account(account_id: str, *, actor: str) -> None:
+async def delete_jimeng_account(
+    account_id: str, *, actor: str,
+    authorize: Optional[Callable[[Any, sqlite3.Connection], object]] = None,
+) -> None:
     """Delete a disabled pool account that no task depends on any more.
 
     Raises RecordNotFoundError, JimengAccountInUse (work or logins still
@@ -2488,10 +3423,18 @@ async def delete_jimeng_account(account_id: str, *, actor: str) -> None:
             f"该账号上还有 {len(unfinished)} 个已提交的任务未完成或正在回收结果，"
             "只能用这个账号查询，请等它们结束后再删除"
         )
-    await run_blocking('jimeng_account_delete', jimeng_account_pool.delete_account, account_id, actor=actor)
-    for lane_id in lane_ids:
-        generation_scheduler.unregister_account(lane_id)
-    novel_provider.resume_account(account_id)
+    async def remove_and_unregister():
+        await run_blocking(
+            'jimeng_account_delete', jimeng_account_pool.delete_account, account_id, actor=actor, authorize=authorize,
+        )
+        for lane_id in lane_ids:
+            generation_scheduler.unregister_account(lane_id)
+        novel_provider.resume_account(account_id)
+
+    async with jimeng_account_pool.deletion_guard(account_id):
+        # A disconnected browser must not strand either scheduler lane
+        # after the database and local login have been removed.
+        await finish_before_cancel(remove_and_unregister())
 
 
 def generation_task_slot_holder(task: GenerationTask) -> Optional[str]:
@@ -2500,7 +3443,7 @@ def generation_task_slot_holder(task: GenerationTask) -> Optional[str]:
     Such a task can only be queried on that account and counts against its
     limit while it waits to be resumed.
     """
-    if (task.provider or JIMENG_PROVIDER) not in {JIMENG_PROVIDER, NOVEL_PROVIDER}:
+    if (task.provider or JIMENG_PROVIDER) not in {JIMENG_PROVIDER, NOVEL_PROVIDER, COMFYUI_PROVIDER}:
         return None
     shot = shots_db.get(task.scene_id)
     if shot is None or not shot.externalTaskId or not shot.accountId:

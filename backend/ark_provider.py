@@ -31,7 +31,10 @@ try:
     from .dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
+    from .provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
+    from .provider_media import download_to as _download, image_url_for as _image_url
     from .provider_media import reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
@@ -40,7 +43,10 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import ARK_PROVIDER, ARK_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_media import download_to as _download, image_url_for as _image_url, is_mp4 as _is_mp4
+    from provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
+    from provider_media import download_to as _download, image_url_for as _image_url
     from provider_media import reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
@@ -287,14 +293,6 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
 
-def _parse_json(response: httpx.Response) -> Dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _error_parts(payload: Dict[str, Any]) -> Tuple[str, str]:
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
     code = str(error.get("code") or payload.get("code") or "").strip()
@@ -390,35 +388,27 @@ def classify_task_failure(task: Dict[str, Any]) -> ExternalProviderError:
     return error
 
 
-async def _create_task(body: Dict[str, Any]) -> str:
-    try:
-        async with _client() as client:
-            response = await client.post("/contents/generations/tasks", json=body, headers=_auth_headers())
-    except httpx.TimeoutException as exc:
-        logger.warning("Ark task creation timed out; the task may still have been created: %s", exc)
-        raise ExternalProviderError(
-            "方舟提交超时，稍后自动重试", reason=str(exc), code="SubmitTimeout",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise ExternalProviderError(
-            "无法连接方舟服务，稍后自动重试", reason=str(exc), code="NetworkError",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    payload = _parse_json(response)
-    if response.status_code >= 400:
-        code, message = _error_parts(payload)
-        raise classify_ark_error(response.status_code, code, message, result=payload)
-    task_id = str(payload.get("id") or "").strip()
-    if not task_id:
-        raise ExternalProviderError("方舟未返回任务编号", reason=json.dumps(payload, ensure_ascii=False)[:500], code="MissingTaskId")
-    return task_id
-
-
-async def get_ark_task(task_id: str) -> Tuple[int, Dict[str, Any]]:
+async def _create_task(
+    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None, shot: Any = None,
+) -> str:
     async with _client() as client:
-        response = await client.get(f"/contents/generations/tasks/{quote(task_id, safe='')}", headers=_auth_headers())
-    return response.status_code, _parse_json(response)
+        response = await post_paid_task(
+            client, "/contents/generations/tasks", label="方舟", body=body,
+            headers=submission_headers(shot, "ark", _auth_headers()), before_submit=before_submit,
+        )
+    payload = task_payload(response, submission=True)
+    status = response.status_code
+    if not (payload.get("id") or payload.get("task_id")) and 400 <= status < 500 and status != 408:
+        code, message = _error_parts(payload)
+        raise classify_ark_error(status, code, message, result=payload)
+    return task_receipt("方舟", status, payload.get("id"), payload.get("task_id"))
+
+
+async def get_ark_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str, Any]]:
+    headers = poll_headers(shot, "ark", task_id, _auth_headers)
+    async with _client() as client:
+        response = await client.get(f"/contents/generations/tasks/{quote(task_id, safe='')}", headers=headers)
+    return response.status_code, task_payload(response)
 
 
 async def _collect_success(
@@ -434,20 +424,19 @@ async def _collect_success(
     content = task.get("content") if isinstance(task.get("content"), dict) else {}
     video_url = str(content.get("video_url") or "").strip()
     if not video_url:
-        raise ExternalProviderError("方舟任务成功但未返回视频地址", code="MissingVideoUrl", submit_id=task_id, result=task)
+        raise ExternalTaskPending(task_id, "方舟已完成生成，等待原任务提供下载地址", status="succeeded")
     destination = Path(output_dir) / f"ark-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await _download(video_url, destination)
-    except httpx.HTTPError as exc:
-        raise ExternalTaskPending(task_id, "方舟视频下载暂时失败，将重新查询原任务", status="succeeded", detail=str(exc)) from exc
-    if not _is_mp4(destination) or destination.stat().st_size == 0:
-        destination.unlink(missing_ok=True)
-        raise ExternalTaskPending(task_id, "方舟视频文件不完整，将重新下载", status="succeeded", detail="invalid mp4")
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise ExternalTaskPending(
+            task_id, "方舟视频下载暂时失败，将重新查询原任务", status="succeeded", detail=type(exc).__name__,
+        ) from exc
     last_frame_url = str(content.get("last_frame_url") or "").strip()
     if last_frame_url:
         try:
             await _download(last_frame_url, Path(output_dir) / "last_frame.png")
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError):
             logger.info("Ark last frame download failed for task %s", task_id)
     usage = task.get("usage") if isinstance(task.get("usage"), dict) else {}
     tokens = usage.get("completion_tokens")
@@ -476,17 +465,10 @@ async def wait_for_ark_task(
     last_status: Optional[str] = None
     while True:
         try:
-            status_code, task = await get_ark_task(task_id)
-        except httpx.HTTPError as exc:
-            raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
-        if status_code == 404:
-            raise ExternalProviderError("方舟任务不存在或已过期", code="TaskNotFound", submit_id=task_id, result=task)
-        if status_code >= 400:
-            code, message = _error_parts(task)
-            error = classify_ark_error(status_code, code, message, submit_id=task_id, result=task)
-            if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False):
-                raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
-            raise error
+            status_code, task = await get_ark_task(task_id, shot=shot)
+        except httpx.HTTPError:
+            raise ExternalTaskPending(task_id, "方舟任务状态查询暂时异常，将继续查询原任务") from None
+        check_poll_receipt("方舟", task_id, status_code, task.get("id"), task.get("task_id"))
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
@@ -516,6 +498,7 @@ async def generate_ark_media(
     audio_paths: Iterable[Path] = (),
     image_labels: Iterable[str] = (),
     output_dir: Path,
+    before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
@@ -552,7 +535,7 @@ async def generate_ark_media(
                 user_id=run.userId,
                 remaining_seconds=timeout_seconds,
             )
-            task_id = await _create_task(body)
+            task_id = await _create_task(body, before_submit=before_submit, shot=shot)
             logger.info("Ark task %s created for run %s scene %s (%s %s).", task_id, run.id, scene.id, model, resolution)
             if on_submit:
                 await on_submit(task_id)

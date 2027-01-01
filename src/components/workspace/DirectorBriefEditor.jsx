@@ -4,7 +4,6 @@ import useAssetThumb from '../../hooks/useAssetThumb';
 import { apiRequest } from '../../utils/api';
 import { ASSET_CATEGORIES, ASSET_IMAGE_ACCEPT, assetCategory, isAssetImageFile } from '../../utils/assetLibrary';
 import { rememberAssetBlob, sessionIdentity } from '../../utils/assetBlobs';
-import { MAX_DIRECTOR_ATTACHMENTS } from '../../utils/studioAgentAttachments';
 import { createUploadKey } from '../../utils/uploads';
 import { formatUserError } from '../../utils/userErrors';
 
@@ -34,7 +33,6 @@ export default function DirectorBriefEditor({
   const uploading = draft.referenceUpload?.status === 'uploading';
   const uploadFailure = draft.referenceUpload?.status === 'error' ? draft.referenceUpload : null;
   const references = draft.references || [];
-  const atLimit = references.length >= MAX_DIRECTOR_ATTACHMENTS;
   const direction = draft.direction ?? item.creativeDirection ?? '';
   const characters = draft.characters ?? item.characters ?? '';
   const notes = draft.notes ?? '';
@@ -68,7 +66,7 @@ export default function DirectorBriefEditor({
   }
 
   function addReference(asset) {
-    changeReferences((current) => current.length >= MAX_DIRECTOR_ATTACHMENTS || current.some(({ id }) => id === asset.id)
+    changeReferences((current) => current.some(({ id }) => id === asset.id)
       ? current : [
         ...current,
         { id: asset.id, name: asset.name, category: assetCategory(asset), role: '', ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}) },
@@ -80,7 +78,7 @@ export default function DirectorBriefEditor({
   }
 
   async function uploadReference(file, key) {
-    if (uploadActive.current || uploading || atLimit) return;
+    if (uploadActive.current || uploading) return;
     if (!isAssetImageFile(file)) {
       onChange((current) => ({ ...current, referenceUpload: { status: 'error', message: '请选择 JPG、PNG 或 WebP 图片。' } }));
       return;
@@ -125,7 +123,7 @@ export default function DirectorBriefEditor({
       <div className="inspiration-brief-reference">
         <div className="inspiration-brief-reference-heading">
           <strong>参考图</strong>
-          <span className="inspiration-note">{references.length} / {MAX_DIRECTOR_ATTACHMENTS} 张</span>
+          <span className="inspiration-note">{references.length} 张</span>
         </div>
         {references.length ? (
           <ul className="inspiration-reference-list">
@@ -171,7 +169,7 @@ export default function DirectorBriefEditor({
                                 <label key={asset.id} className="inspiration-library-choice" title={asset.name}>
                                   <ReferenceThumbnail asset={asset} token={token} />
                                   <span>{asset.name}</span>
-                                  <input type="checkbox" checked={checked} disabled={!checked && (atLimit || uploading)} onChange={() => checked ? removeReference(asset.id) : addReference(asset)} />
+                                  <input type="checkbox" checked={checked} disabled={!checked && (uploading)} onChange={() => checked ? removeReference(asset.id) : addReference(asset)} />
                                 </label>
                               );
                             })}
@@ -190,7 +188,7 @@ export default function DirectorBriefEditor({
           if (file) uploadReference(file, createUploadKey());
         }} />
         <div className="inspiration-brief-upload">
-          <button className="inspiration-button" type="button" disabled={atLimit || uploading || (!catalog.error && catalog.assets === null)} onClick={() => input.current?.click()}>
+          <button className="inspiration-button" type="button" disabled={uploading || (!catalog.error && catalog.assets === null)} onClick={() => input.current?.click()}>
             {uploading ? <Loader2 size={15} className="spin" /> : <ImagePlus size={15} />}
             {uploading ? '正在上传…' : '上传参考图'}
           </button>
@@ -199,7 +197,7 @@ export default function DirectorBriefEditor({
         {uploadFailure ? (
           <div className="inspiration-error" role="alert">
             {uploadFailure.message}
-            {uploadFailure.file ? <button className="inspiration-button" type="button" disabled={atLimit || uploading} onClick={() => uploadReference(uploadFailure.file, uploadFailure.key)}>重试上传</button> : null}
+            {uploadFailure.file ? <button className="inspiration-button" type="button" disabled={uploading} onClick={() => uploadReference(uploadFailure.file, uploadFailure.key)}>重试上传</button> : null}
           </div>
         ) : null}
       </div>

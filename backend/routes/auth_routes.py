@@ -10,12 +10,15 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 try:
     from .. import account_service, app_config, email_service
@@ -27,7 +30,6 @@ try:
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
-        AVATARS_DIR,
         MAX_AVATAR_BYTES,
         get_state_store,
     )
@@ -52,7 +54,7 @@ try:
     from ..security_utils import verify_download_signature
     from ..billing import FIRST_REGISTER_BONUS_CREDITS
     from ..billing_service import create_credit_transaction, revoke_user_sessions
-    from ..deps import get_current_user
+    from ..deps import get_current_user, revalidate_session, session_events
     from ..email_service import EmailDeliveryError
     from ..roles import is_admin_role
     from ..schemas import (
@@ -78,7 +80,7 @@ try:
     )
     from ..settings_service import load_submission_control
     from ..security_utils import detect_image_type, verify_download_signature
-    from ..state_store import RecordNotFoundError, UserUpdateConflictError
+    from ..state_store import RecordNotFoundError, StateStore, UserUpdateConflictError
     from ..totp import (
         build_otpauth_uri,
         consume_recovery_code,
@@ -100,7 +102,6 @@ except ImportError:  # pragma: no cover - flat layout fallback
         EMAIL_VERIFICATION_RATE_WINDOW_SECONDS,
         EMAIL_VERIFICATION_RESEND_SECONDS,
         EMAIL_VERIFICATION_TTL_SECONDS,
-        AVATARS_DIR,
         MAX_AVATAR_BYTES,
         get_state_store,
     )
@@ -124,7 +125,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from billing import FIRST_REGISTER_BONUS_CREDITS
     from billing_service import create_credit_transaction, revoke_user_sessions
-    from deps import get_current_user
+    from deps import get_current_user, revalidate_session, session_events
     from email_service import EmailDeliveryError
     from roles import is_admin_role
     from schemas import (
@@ -150,7 +151,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     )
     from settings_service import load_submission_control
     from security_utils import detect_image_type, verify_download_signature
-    from state_store import RecordNotFoundError, UserUpdateConflictError
+    from state_store import RecordNotFoundError, StateStore, UserUpdateConflictError
     from totp import (
         build_otpauth_uri,
         consume_recovery_code,
@@ -174,12 +175,34 @@ AVATAR_IMAGE_SPECS = {
 }
 
 
-def avatar_path_for_user(user_id: str):
+def _avatar_files(user_id: str, stored_url: Optional[str]) -> Iterator[Path]:
+    """Only a server-issued version in committed metadata selects an image.
+
+    Older installations used a timestamp for caching and an unversioned file.
+    Never use a client-supplied URL or query parameter to select a path.
+    """
+    version = re.search(r"[?&]v=([0-9a-f]{32})(?:&|$)", stored_url or "")
+    stem = f"{user_id}.{version[1]}" if version else user_id
     for extension, _mime_type in AVATAR_IMAGE_SPECS.values():
-        candidate = AVATARS_DIR / f"{user_id}{extension}"
-        if candidate.is_file():
+        yield app_config.AVATARS_DIR / f"{stem}{extension}"
+
+
+def avatar_path_for_user(user_id: str) -> Optional[Path]:
+    try:
+        owner = get_state_store().get_user(user_id=user_id)
+    except RecordNotFoundError:
+        return None
+    for candidate in _avatar_files(user_id, owner.get("avatarUrl")):
+        if not candidate.is_symlink() and candidate.is_file():
             return candidate
     return None
+
+
+def _discard_avatar(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove a retired avatar file", exc_info=True)
 
 
 @router.get("/submission-control", response_model=SubmissionControlPublic)
@@ -345,6 +368,19 @@ def _check_new_password(password: str) -> None:
         raise HTTPException(status_code=400, detail="密码不能全为空格")
 
 
+@contextmanager
+def _session_write(store: StateStore, user: UserRecord) -> Iterator[sqlite3.Connection]:
+    """Do not carry an earlier authentication decision across a revocation."""
+    with store.transaction() as connection:
+        try:
+            current = store.get_user(user_id=user.id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=401, detail="账号不可用，请重新登录") from exc
+        if current["status"] != "active" or int(current.get("tokenVersion") or 0) != user.tokenVersion:
+            raise HTTPException(status_code=409, detail="登录状态已变更，请重新登录")
+        yield connection
+
+
 @router.post("/auth/password-reset", status_code=204)
 def reset_password(payload: PasswordResetPayload):
     _check_new_password(payload.newPassword)
@@ -499,6 +535,7 @@ def login_user(payload: AuthPayload, request: Request):
         raise HTTPException(status_code=403, detail="User has been disabled")
 
     totp_record = store.get_user_totp(user.id)
+    verification = {}
     if totp_record and totp_record["enabled"]:
         if not payload.totpCode:
             raise HTTPException(
@@ -513,7 +550,7 @@ def login_user(payload: AuthPayload, request: Request):
             last_used_step=totp_record.get("lastUsedStep"),
         )
         if matched_step is not None:
-            store.update_user_totp_verification(user.id, last_used_step=matched_step)
+            verification["last_used_step"] = matched_step
         else:
             remaining_recovery = consume_recovery_code(
                 payload.totpCode,
@@ -527,7 +564,7 @@ def login_user(payload: AuthPayload, request: Request):
                     detail="两步验证码或备用恢复码无效",
                     headers={"X-MFA-Required": "totp"},
                 )
-            store.update_user_totp_verification(user.id, recovery_hashes=remaining_recovery)
+            verification["recovery_hashes"] = remaining_recovery
 
     changes = {}
     if password_hash_needs_rehash(user.passwordHash):
@@ -535,10 +572,18 @@ def login_user(payload: AuthPayload, request: Request):
     logged_in_at = time.time()
     changes["lastLoginAt"] = logged_in_at
     try:
-        user = UserRecord(**store.update_user_metadata(
-            user.id, changes=changes, increments=("loginCount",),
-            expected_password_hash=user.passwordHash, require_active=True,
-        ))
+        # Verification is computed outside the write lock. Consume exactly
+        # the snapshot we verified and commit it with the successful login.
+        with _session_write(store, user) as connection:
+            if verification:
+                if store.get_user_totp(user.id, connection=connection) != totp_record:
+                    raise HTTPException(status_code=401, detail="两步验证状态已更新，请重新验证",
+                                        headers={"X-MFA-Required": "totp"})
+                store.update_user_totp_verification(user.id, connection=connection, **verification)
+            user = UserRecord(**store.update_user_metadata(
+                user.id, changes=changes, increments=("loginCount",), connection=connection,
+                expected_password_hash=user.passwordHash, require_active=True,
+            ))
     except UserUpdateConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     clear_login_failures(request, email)
@@ -551,20 +596,22 @@ def get_me(current_user: UserRecord = Depends(get_current_user)):
     return user_to_public(current_user)
 
 
-@router.get("/auth/me/settings", response_model=AccountSettings)
+class AccountSettingsResponse(AccountSettings):
+    """Older servers reset omitted notification switches to their defaults."""
+    supportsNotificationPatch: bool = True
+
+
+@router.get("/auth/me/settings", response_model=AccountSettingsResponse)
 def get_my_settings(current_user: UserRecord = Depends(get_current_user)):
     return account_service.load_settings(get_state_store().get_user(user_id=current_user.id))
 
 
-@router.patch("/auth/me/settings", response_model=AccountSettings)
+@router.patch("/auth/me/settings", response_model=AccountSettingsResponse)
 def update_my_settings(
     payload: AccountSettingsUpdate,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    try:
-        return account_service.save_settings(current_user.id, payload)
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
+    return account_service.save_settings(current_user, payload)
 
 
 @router.get("/auth/me/logins", response_model=List[LoginEvent])
@@ -599,16 +646,14 @@ def update_me(
     changes = {"name": next_name} if payload.name is not None else {}
     if wants_password_change:
         changes["passwordHash"] = hash_password(payload.newPassword or "")
+    store = get_state_store()
     try:
-        stored = UserRecord(**get_state_store().update_user_metadata(
-            current_user.id, changes=changes, require_active=True,
-            expected_password_hash=current_user.passwordHash if wants_password_change else None,
-            # A new password signs out every other device; the response
-            # carries a fresh token for this one.
-            increments=("tokenVersion",) if wants_password_change else (),
-        ))
-    except RecordNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="用户不存在") from exc
+        with _session_write(store, current_user) as connection:
+            stored = UserRecord(**store.update_user_metadata(
+                current_user.id, changes=changes, require_active=True, connection=connection,
+                expected_password_hash=current_user.passwordHash if wants_password_change else None,
+                increments=("tokenVersion",) if wants_password_change else (),
+            ))
     except UserUpdateConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -635,21 +680,33 @@ async def upload_my_avatar(
         raise HTTPException(status_code=400, detail="头像仅支持 JPG、PNG 或 WebP 图片")
 
     extension, _mime_type = spec
-    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
-    next_path = AVATARS_DIR / f"{current_user.id}{extension}"
-    next_path.write_bytes(content)
-    for other_extension, _other_mime in AVATAR_IMAGE_SPECS.values():
-        old_path = AVATARS_DIR / f"{current_user.id}{other_extension}"
-        if old_path != next_path and old_path.is_file():
-            old_path.unlink()
-
-    updated_at = time.time()
-    stored = UserRecord(**get_state_store().update_user_metadata(
-        current_user.id, changes={
-            "avatarUpdatedAt": updated_at,
-            "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={int(updated_at * 1000)}",
-        },
-    ))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", current_user.id):
+        raise HTTPException(status_code=400, detail="账号不支持上传头像")
+    app_config.AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+    version = secrets.token_hex(16)
+    next_path = app_config.AVATARS_DIR / f"{current_user.id}.{version}{extension}"
+    store = get_state_store()
+    # Write a new immutable file. The metadata commit is its publication point.
+    stream = next_path.open("xb")
+    try:
+        with stream:
+            stream.write(content)
+        with _session_write(store, current_user) as connection:
+            previous = store.get_user(user_id=current_user.id, connection=connection).get("avatarUrl")
+            stored = UserRecord(**store.update_user_metadata(
+                current_user.id, changes={
+                    "avatarUpdatedAt": time.time(),
+                    "avatarUrl": f"/api/auth/avatars/{current_user.id}?v={version}",
+                }, connection=connection,
+            ))
+    except BaseException:
+        _discard_avatar(next_path)
+        raise
+    # A concurrent update may already have published its own new file. Remove
+    # only the version this transaction replaced, never every matching file.
+    for old_path in _avatar_files(current_user.id, previous):
+        if old_path != next_path:
+            _discard_avatar(old_path)
     return AuthResponse(
         token=create_auth_token(stored.email, stored.tokenVersion),
         user=user_to_public(stored),
@@ -667,16 +724,28 @@ def get_user_avatar(user_id: str, expires: int, signature: str):
         avatar_url_signing_key(),
     ):
         raise HTTPException(status_code=403, detail="Avatar link is invalid or expired")
-    avatar_path = avatar_path_for_user(user_id)
-    if not avatar_path:
+    # Replacing an avatar can retire the old file between lookup and open.
+    # Read at most one bounded avatar and retry a single concurrent change.
+    for _ in range(2):
+        avatar_path = avatar_path_for_user(user_id)
+        if avatar_path:
+            try:
+                with avatar_path.open("rb") as stream:
+                    content = stream.read(MAX_AVATAR_BYTES + 1)
+                if len(content) > MAX_AVATAR_BYTES:
+                    raise HTTPException(status_code=404, detail="头像不存在")
+                break
+            except FileNotFoundError:
+                continue
+    else:
         raise HTTPException(status_code=404, detail="头像不存在")
     media_type = next(
         mime_type
         for extension, mime_type in AVATAR_IMAGE_SPECS.values()
         if avatar_path.suffix == extension
     )
-    return FileResponse(
-        avatar_path,
+    return Response(
+        content=content,
         media_type=media_type,
         headers={
             "Cache-Control": "private, max-age=86400",
@@ -693,7 +762,8 @@ def refresh_auth(current_user: UserRecord = Depends(get_current_user)):
 def revoke_own_sessions(current_user: UserRecord = Depends(get_current_user)):
     """Revokes every outstanding session for this user, then issues a fresh
     token so the calling device stays signed in."""
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(get_state_store(), current_user) as connection:
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),
@@ -720,12 +790,14 @@ def setup_my_mfa(response: Response, current_user: UserRecord = Depends(get_curr
     secret = generate_totp_secret()
     recovery_codes = generate_recovery_codes()
     recovery_hashes = [hash_recovery_code(code, app_config.AUTH_SECRET) for code in recovery_codes]
-    store.upsert_user_totp_setup(
-        current_user.id,
-        secret_enc=encrypt_totp_secret(secret, app_config.AUTH_SECRET),
-        recovery_hashes=recovery_hashes,
-        now=time.time(),
-    )
+    secret_enc = encrypt_totp_secret(secret, app_config.AUTH_SECRET)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != existing:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.upsert_user_totp_setup(
+            current_user.id, secret_enc=secret_enc, recovery_hashes=recovery_hashes,
+            now=time.time(), connection=connection,
+        )
     response.headers["Cache-Control"] = "no-store"
     return {
         "secret": secret,
@@ -746,8 +818,11 @@ def enable_my_mfa(payload: TotpConfirmPayload, current_user: UserRecord = Depend
     matched_step = verify_totp_code(secret, payload.code)
     if matched_step is None:
         raise HTTPException(status_code=400, detail="验证码无效，请核对验证器当前 6 位数字")
-    store.enable_user_totp(current_user.id, last_used_step=matched_step, now=time.time())
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != record:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.enable_user_totp(current_user.id, last_used_step=matched_step, now=time.time(), connection=connection)
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),
@@ -776,8 +851,11 @@ def disable_my_mfa(payload: TotpDisablePayload, current_user: UserRecord = Depen
         )
         if remaining is None:
             raise HTTPException(status_code=400, detail="两步验证码或备用恢复码无效")
-    store.delete_user_totp(current_user.id)
-    updated = revoke_user_sessions(current_user.id)
+    with _session_write(store, current_user) as connection:
+        if store.get_user_totp(current_user.id, connection=connection) != record:
+            raise HTTPException(status_code=409, detail="两步验证设置已更新，请刷新后重试")
+        store.delete_user_totp(current_user.id, connection=connection)
+        updated = revoke_user_sessions(current_user.id, connection=connection)
     return AuthResponse(
         token=create_auth_token(updated.email, updated.tokenVersion),
         user=user_to_public(updated),
@@ -802,8 +880,7 @@ def get_my_notifications(
 
 @router.post("/notifications/read-all")
 def read_all_notifications(current_user: UserRecord = Depends(get_current_user)):
-    count = get_state_store().mark_all_notifications_read(recipient_user_id=current_user.id)
-    return {"updated": count}
+    return {"updated": account_service.mark_all_notifications_read(current_user)}
 
 
 @router.get("/notifications/banner", response_model=Optional[SiteBannerRecord])
@@ -814,8 +891,11 @@ def get_my_banner(response: Response, current_user: UserRecord = Depends(get_cur
 
 @router.post("/notifications/banner/{notification_id}/dismiss", status_code=204)
 def dismiss_my_banner(notification_id: str, current_user: UserRecord = Depends(get_current_user)):
+    store = get_state_store()
     try:
-        get_state_store().dismiss_banner(notification_id, current_user.id)
+        with store.transaction() as connection:
+            revalidate_session(store, current_user, connection)
+            store.dismiss_banner(notification_id, current_user.id, connection=connection)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="横幅不存在") from exc
     event_bus.publish(user_topic(current_user.id), {"type": "banner_changed"})
@@ -828,10 +908,7 @@ def read_notification(
     current_user: UserRecord = Depends(get_current_user),
 ):
     try:
-        notification = get_state_store().mark_notification_read(
-            notification_id,
-            recipient_user_id=current_user.id,
-        )
+        notification = account_service.mark_notification_read(current_user, notification_id)
     except RecordNotFoundError as exc:
         raise HTTPException(status_code=404, detail="通知不存在") from exc
     return NotificationRecord(**notification)
@@ -845,10 +922,15 @@ async def stream_notifications(
 ):
     """Server-sent notifications.
 
-    Uses the in-process event bus for live delivery and only touches the
-    database once, for the initial catch-up from the client's cursor.
+    The in-process event bus pushes updates without polling the inbox.
     """
     user_id = current_user.id
+    session: Dict[str, Any] = {}
+
+    def capture_session(verified: UserRecord) -> None:
+        # The first check runs after subscription. Earlier grants may have
+        # missed our queue and won't be reflected in the request's user.
+        session.update(creditBalance=verified.creditBalance, role=verified.role)
 
     def encode(notification: Dict[str, Any]) -> str:
         return json.dumps(
@@ -857,19 +939,41 @@ async def stream_notifications(
             separators=(",", ":"),
         )
 
+    async def replay(cursor: float):
+        store = get_state_store()
+        recent = await asyncio.to_thread(
+            store.list_notifications, recipient_user_id=user_id,
+            after_created_at=cursor, limit=101 if cursor > 0 else 100,
+        )
+        if len(recent) <= 100:
+            for item in reversed(recent):
+                yield item
+            return
+        # A reconnect with a real cursor must start at the oldest unseen item.
+        # Bound the scan at the original high-water mark; live writes are queued.
+        through = recent[0]["createdAt"]
+        last_id = None
+        while True:
+            page = await asyncio.to_thread(
+                store.notification_replay_page, user_id, after=cursor, after_id=last_id, through=through,
+            )
+            for item in page:
+                yield item
+            if len(page) < 100:
+                return
+            cursor, last_id = page[-1]["createdAt"], page[-1]["id"]
+
     async def event_stream():
         topic = user_topic(user_id)
-        queue = event_bus.subscribe(topic)
+        queue = event_bus.subscribe(
+            topic, types={"notification", "account_changed", "site_control", "banner_changed"},
+            reconnect_on_overflow=True,
+        )
         cursor = max(float(after), 0.0)
         try:
             yield "retry: 2000\n\n"
             yield "event: banner\ndata: {}\n\n"
-            catch_up = get_state_store().list_notifications(
-                recipient_user_id=user_id,
-                after_created_at=cursor,
-                limit=100,
-            )
-            for notification in reversed(catch_up):
+            async for notification in replay(cursor):
                 cursor = max(cursor, float(notification["createdAt"]))
                 yield f"event: notification\ndata: {encode(notification)}\n\n"
             # A resume has no inbox notice. Resync on every reconnect, after
@@ -879,7 +983,6 @@ async def stream_notifications(
             # Grants and role changes need not create an inbox record. Allow
             # this authenticated client to detect missed changes on reconnect,
             # without forcing a token refresh on every healthy new connection.
-            session = {"creditBalance": current_user.creditBalance, "role": current_user.role}
             yield f"event: session\ndata: {json.dumps(session)}\n\n"
             while not await request.is_disconnected():
                 try:
@@ -887,6 +990,8 @@ async def stream_notifications(
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
+                if event is None:
+                    return
                 notification = event.get("notification") or {}
                 if event.get("type") == "account_changed":
                     yield "event: account\ndata: {}\n\n"
@@ -908,7 +1013,7 @@ async def stream_notifications(
             event_bus.unsubscribe(topic, queue)
 
     return StreamingResponse(
-        event_stream(),
+        session_events(request, current_user, event_stream(), on_verified=capture_session),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

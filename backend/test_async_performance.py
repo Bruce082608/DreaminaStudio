@@ -38,6 +38,14 @@ class AsyncPerformanceTest(unittest.IsolatedAsyncioTestCase):
         runtime_state.shots_db[scene.id] = Shot(id=scene.id, prompt='test', status='waiting')
         return run
 
+    async def wait_for_worker(self, started, operation):
+        # Cancelling to_thread() cannot interrupt an unbounded Event.wait().
+        # A failed preflight would hang the executor shutdown and hide its error.
+        if not await asyncio.to_thread(started.wait, 2):
+            if operation.done():
+                await operation
+            self.fail("Worker did not reach the injected delay within two seconds")
+
     async def test_slow_persistence_does_not_stop_event_loop_and_uses_captured_snapshot(self):
         run = self.add_run()
         started = threading.Event()
@@ -49,7 +57,7 @@ class AsyncPerformanceTest(unittest.IsolatedAsyncioTestCase):
             return original(*args, **kwargs)
         with patch.object(agent_service, '_persist_snapshot', side_effect=slow):
             operation = asyncio.create_task(agent_service.persist_runtime_state_async(run))
-            await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=2)
+            await self.wait_for_worker(started, operation)
             runtime_state.shots_db['async-shot'].progress = 99
             ticks = 0
             for _ in range(5):
@@ -77,7 +85,7 @@ class AsyncPerformanceTest(unittest.IsolatedAsyncioTestCase):
             release.wait(timeout=3)
             completed.set()
         operation = asyncio.create_task(performance.run_blocking('test_write', write))
-        await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=2)
+        await self.wait_for_worker(started, operation)
         operation.cancel()
         await asyncio.sleep(.01)
         self.assertFalse(operation.done())
@@ -101,7 +109,7 @@ class AsyncPerformanceTest(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(agent_service, 'generation_scheduler', scheduler), patch.object(agent_service, 'assert_account_pool_supports_task_type'), patch.object(self.store, 'apply_credit_change', side_effect=slow_charge):
                 request = asyncio.create_task(video_service.create_run(payload, self.user, 'disconnect-key'))
-                await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=2)
+                await self.wait_for_worker(started, request)
                 request.cancel()
                 release.set()
                 with self.assertRaises(asyncio.CancelledError): await request
@@ -134,7 +142,7 @@ class AsyncPerformanceTest(unittest.IsolatedAsyncioTestCase):
             return original(*args, **kwargs)
         with patch.object(agent_service, '_persist_snapshot', side_effect=delayed):
             pending = asyncio.create_task(agent_service.persist_runtime_state_async(run))
-            await asyncio.wait_for(asyncio.to_thread(started.wait), timeout=2)
+            await self.wait_for_worker(started, pending)
             await asyncio.to_thread(video_service.delete_run, run.id, self.user)
             release.set()
             await pending

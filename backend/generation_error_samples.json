@@ -109,7 +109,7 @@
   },
   {
     "input": "内容可能涉及版权限制，未通过方舟审核，请修改提示词或参考素材\n{\"fail_reason\": \"内容可能涉及版权限制，未通过方舟审核，请修改提示词或参考素材（InputTextSensitiveContentDetected.PolicyViolation）\", \"upstream\": {\"error\": {\"code\": \"InputTextSensitiveContentDetected.PolicyViolation\", \"message\": \"The request failed because the input text may be related to copyright restrictions.\"}}}",
-    "kind": "ark_copyright"
+    "kind": "ark_input_copyright"
   },
   {
     "input": "生成结果未通过方舟内容审核，请调整提示词或参考素材\n{\"fail_reason\": \"生成结果未通过方舟内容审核，请调整提示词或参考素材（OutputVideoSensitiveContentDetected）\", \"upstream\": {\"status\": \"failed\", \"error\": {\"code\": \"OutputVideoSensitiveContentDetected\", \"message\": \"The request failed because the output video may contain sensitive information.\"}}}",
@@ -170,5 +170,21 @@
   {
     "input": "MiniMax 参数校验未通过：invalid params (2013)\n{\"fail_reason\": \"MiniMax 参数校验未通过：invalid params (2013)（2013）\", \"upstream\": null}",
     "kind": "minimax_parameter"
+  },
+  {
+    "input": "即梦参数校验未通过：图片尺寸超出模型限制（INVALID_ARGUMENT）",
+    "kind": "novel_parameter"
+  },
+  {
+    "input": "泽西参数校验未通过，请检查模型、时长及参考素材（InvalidParameter）",
+    "kind": "zexi_parameter"
+  },
+  {
+    "input": "输入内容未通过泽西审核，请修改提示词或参考素材（ContentRejected）",
+    "kind": "zexi_input_moderation"
+  },
+  {
+    "input": "内容可能涉及版权限制，未通过方舟审核，请修改提示词或参考素材（OutputVideoSensitiveContentDetected.PolicyViolation）",
+    "kind": "ark_copyright"
   }
 ]

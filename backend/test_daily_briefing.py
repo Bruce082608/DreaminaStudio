@@ -149,6 +149,19 @@ class DailyBriefingTest(IsolatedDataMixin, unittest.TestCase):
         for private_value in (self.user.email, "secret-", "secret prompt", "provider-id-private", "status-private"):
             self.assertNotIn(private_value, str(report))
 
+    def test_current_error_catalog_classifies_nested_video_edit_error(self):
+        import json
+
+        self.create_run("private-video-edit", "2026-12-12T08:00:00+08:00", "failed",
+                        json.dumps({"message": "success", "data": {
+                            "error_message": "VideoEditParametersRequired: request_id=private-video-edit",
+                        }}))
+        generation = self.get_report()["generation"]
+        self.assertEqual(generation["topFailureCategories"], [
+            {"category": "video_edit_parameters", "count": 1},
+        ])
+        self.assertNotIn("private-video-edit", str(generation))
+
     def test_retry_chain_counts_retained_runs_not_unresolved_requests(self):
         root = "private-retry-root"
         for i in range(3):

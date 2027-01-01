@@ -1,3 +1,5 @@
+import { backendFetch } from './desktopSession';
+
 export const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
 const RETRYABLE_RESPONSE_STATUSES = new Set([408, 425, 500, 502, 503, 504]);
@@ -171,7 +173,7 @@ async function fetchApiResponse(path, options = {}, bodyKind = 'json') {
   for (let attempt = 0; attempt <= policy.maxRetries; attempt += 1) {
     const attemptSignal = createAttemptSignal(callerSignal, policy.timeoutMs);
     try {
-      const response = await fetch(`${API_BASE_URL}${path}`, {
+      const response = await backendFetch(`${API_BASE_URL}${path}`, {
         ...fetchOptions,
         headers,
         signal: attemptSignal.signal,

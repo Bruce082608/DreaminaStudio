@@ -19,20 +19,31 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(null);
-  const form = draft || saved;
+  // Re-reading a failed section can also refresh settings from another device.
+  // Keep only local edits so untouched fields follow the server's new values.
+  const form = {
+    notifications: { ...saved.notifications, ...draft?.notifications },
+    threshold: draft?.threshold ?? saved.threshold,
+  };
   const threshold = Number(form.threshold);
   const thresholdValid = /^\d+$/.test(form.threshold) && threshold <= MAX_THRESHOLD;
-  const changed = form.threshold !== saved.threshold
-    || Object.keys(DEFAULT_PREFERENCES).some((key) => form.notifications[key] !== saved.notifications[key]);
+  const notificationEdits = Object.entries(draft?.notifications || {})
+    .filter(([key, value]) => value !== saved.notifications[key]);
+  const notificationsChanged = notificationEdits.length > 0;
+  const thresholdChanged = thresholdValid && threshold !== Number(saved.threshold);
+  const changed = notificationsChanged || thresholdChanged || (form.notifications.lowBalance && !thresholdValid);
 
   function toggle(key, value) {
     setStatus(null);
-    setDraft({ ...form, notifications: { ...form.notifications, [key]: value } });
+    const notifications = { ...draft?.notifications };
+    if (value === saved.notifications[key]) delete notifications[key];
+    else notifications[key] = value;
+    setDraft({ ...draft, notifications });
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !changed) return;
     if (form.notifications.lowBalance && !thresholdValid) {
       setStatus({ tone: 'error', text: '提醒线请填写 0 到 1,000,000 之间的整数。' });
       return;
@@ -40,7 +51,13 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
     setBusy(true);
     setStatus(null);
     try {
-      await onSave({ notifications: form.notifications, lowBalanceThreshold: thresholdValid ? threshold : Number(saved.threshold) });
+      await onSave({
+        ...(notificationsChanged && {
+          notifications: settings?.supportsNotificationPatch === true
+            ? Object.fromEntries(notificationEdits) : form.notifications,
+        }),
+        ...(thresholdChanged && { lowBalanceThreshold: threshold }),
+      });
       setDraft((current) => current === draft ? null : current);
       setStatus({ tone: 'success', text: '通知设置已保存' });
     } catch (requestError) {
@@ -85,7 +102,8 @@ export default function NotificationSettingsCard({ id, onSave, settings }) {
               maxLength={7}
               onChange={(event) => {
                 setStatus(null);
-                setDraft({ ...form, threshold: event.target.value.replace(/[^\d]/g, '') });
+                const value = event.target.value.replace(/[^\d]/g, '');
+                setDraft({ ...draft, threshold: value === saved.threshold ? undefined : value });
               }}
               value={form.threshold}
             />

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from backend.state_store import (
     IdempotencyConflictError,
@@ -70,6 +71,29 @@ class StateStoreTest(unittest.TestCase):
                 "studio_agent_actions",
             }.issubset(tables)
         )
+
+    def test_legacy_retry_switches_keep_their_backoff_and_cannot_reuse_a_pre_upgrade_enable(self):
+        self.add_user()
+        for rid in ("stopped", "deferred", "other"):
+            self.store.upsert_agent_run({"id": rid, "userId": "user-1", "status": "failed", "updatedAt": 5000})
+        with self.store.transaction() as connection:
+            fields = [row["name"] for row in connection.execute("PRAGMA table_info(agent_runs)")]
+            if "retry_revision" in fields:
+                connection.execute("ALTER TABLE agent_runs DROP COLUMN retry_revision")
+            connection.executemany(
+                """INSERT INTO agent_run_auto_retries(root_run_id,run_id,enabled,attempts,max_credit_cost,retry_after)
+                   VALUES(?,?,?,2,10,2000000000)""", [(rid, rid, rid == "deferred") for rid in ("stopped", "deferred")],
+            )
+        before = [self.store.get_agent_run_retry(rid) for rid in ("stopped", "deferred")]
+        migrated = StateStore(self.database_path)
+        self.assertEqual(before, [migrated.get_agent_run_retry(rid) for rid in ("stopped", "deferred")])
+        # A runtime progress snapshot must not overwrite a stop marker.
+        migrated.upsert_agent_run(migrated.get_agent_run("stopped"))
+        with StateStore(self.database_path).connection() as connection:
+            self.assertEqual(dict(connection.execute("SELECT id, retry_revision FROM agent_runs")),
+                             {"deferred": 1, "stopped": 1, "other": 0})
+            self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_existing_conversation_migrates_and_options_survive_reopen(self):
         self.add_user()
@@ -560,6 +584,55 @@ class StateStoreTest(unittest.TestCase):
         self.assertEqual(self.store.get_user(user_id=user["id"])["creditBalance"], 90)
         self.assertEqual(len(self.store.list_credit_transactions()), 1)
 
+    def test_novel_node_claim_is_bound_to_owner_and_not_revived_by_a_stale_snapshot(self):
+        user = self.add_user()
+        self.store.upsert_agent_run({"id": "run", "userId": user["id"], "status": "generating"})
+        ref = "novel:p1:ds/node"
+        saved = self.store.upsert_shot({
+            "id": "shot", "runId": "run", "status": "generating", "accountId": "novel:a",
+            "externalTaskId": ref, "novelPreparedNode": ref,
+        })
+
+        def claim(account):
+            return self.store.claim_novel_node("run", "shot", account, ref)
+
+        self.assertFalse(claim("novel:other"))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sum(pool.map(claim, ["novel:a"] * 8)), 1)
+        self.store.upsert_shot(saved)
+        self.assertFalse(claim("novel:a"))
+        self.assertFalse(self.store.get_shot("shot").get("novelPreparedNode"))
+
+    def test_retiring_a_paid_key_is_atomic_and_keeps_only_a_private_digest(self):
+        user = self.add_user()
+        run = {"id": "original", "userId": user["id"], "idempotencyKey": "custom:key:1", "status": "completed"}
+        self.store.apply_credit_change(
+            user_id=user["id"], amount=-10, transaction={"id": "first", "type": "debit"}, run=run,
+        )
+        with self.assertRaises(sqlite3.OperationalError):
+            with self.store.transaction() as connection:
+                self.store.delete_agent_run(run["id"], connection=connection)
+                raise sqlite3.OperationalError("rollback")
+        self.assertEqual(self.store.find_agent_run_by_idempotency(user["id"], run["idempotencyKey"])["id"], run["id"])
+        with self.store.connection() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM retired_run_keys").fetchone()[0], 0)
+        self.assertTrue(self.store.delete_agent_run(run["id"]))
+        reopened = StateStore(self.database_path)
+        with self.assertRaises(IdempotencyConflictError):
+            reopened.apply_credit_change(
+                user_id=user["id"], amount=-10, transaction={"id": "second", "type": "debit"},
+                run={**run, "id": "replacement"},
+            )
+        self.assertEqual(reopened.get_user(user_id=user["id"])["creditBalance"], 90)
+        self.assertEqual(len(reopened.list_credit_transactions()), 1)
+        self.assertFalse(reopened.list_agent_runs())
+        with reopened.connection() as connection:
+            rows = connection.execute("SELECT * FROM retired_run_keys").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].keys(), ["digest"])
+            self.assertIsInstance(rows[0][0], bytes)
+            self.assertEqual(len(rows[0][0]), 32)
+
     def test_legacy_json_migration_is_idempotent_and_preserves_payloads(self):
         users_path = Path(self.temp_dir.name) / "users.json"
         transactions_path = Path(self.temp_dir.name) / "credit_transactions.json"
@@ -684,6 +757,43 @@ class StateStoreTest(unittest.TestCase):
             reopened.get_uploaded_reference("reference-1")["contentType"],
             "image/png",
         )
+
+    def test_recovery_filters_refunded_history_in_one_query(self):
+        user = self.add_user()
+        with self.store.transaction() as connection:
+            for i in range(64):
+                run_id = f"run-{i}"
+                self.store.upsert_agent_run({
+                    "id": run_id, "userId": user["id"], "status": "failed",
+                    "creditCost": 10, "creditChargedAt": 100, "creditRefundedAt": 110,
+                    "updatedAt": 200 + i, "error": "视频生成超过 10 分钟",
+                }, connection=connection)
+                self.store.upsert_shot({
+                    "id": f"shot-{i}", "runId": run_id, "status": "failed",
+                    "externalTaskId": "upstream" if i else None,
+                    "externalReconciliationState": " PENDING " if i < 3 else "expired",
+                }, connection=connection)
+        statements = []
+        connect = self.store._connect
+
+        def traced_connection():
+            connection = connect()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(self.store, "_connect", traced_connection):
+            recovered = self.store.list_agent_runs_for_recovery()
+        self.assertEqual([row["id"] for row in recovered], ["run-1", "run-2"])
+        self.assertEqual(sum(sql.lstrip().upper().startswith("SELECT") for sql in statements), 1)
+
+    def test_recovery_includes_legacy_image_timeout_only_with_receipt(self):
+        user = self.add_user()
+        self.store.upsert_agent_run({"id": "legacy", "userId": user["id"], "status": "failed"})
+        shot = {"id": "image", "runId": "legacy", "status": "failed", "error": "图片生成超过 30 分钟"}
+        self.store.upsert_shot(shot)
+        self.assertEqual(self.store.list_agent_runs_for_recovery(), [])
+        self.store.upsert_shot({**shot, "externalTaskId": "upstream"})
+        self.assertEqual([row["id"] for row in self.store.list_agent_runs_for_recovery()], ["legacy"])
 
     def test_recovery_query_includes_active_and_unsettled_failed_runs(self):
         user = self.add_user()

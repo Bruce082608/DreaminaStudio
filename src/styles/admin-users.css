@@ -81,7 +81,7 @@
   border: 1px dashed rgba(148, 163, 184, 0.28);
   border-radius: 0.62rem;
   color: #64748b;
-  font-size: 0.74rem;
+  font-size: var(--dt-note, 0.74rem);
   font-weight: 700;
 }
 
@@ -97,7 +97,7 @@
   background: #f5efff;
   color: #5b21b6;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
   font-weight: 800;
   cursor: pointer;
   transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
@@ -138,7 +138,7 @@
   padding: 0.7rem 0.8rem;
   border: 1px solid;
   border-radius: 0.7rem;
-  font-size: 0.8rem;
+  font-size: var(--dt-text, 0.8rem);
   font-weight: 750;
 }
 
@@ -156,7 +156,7 @@
 
 .user-credit-balance {
   color: #bae6fd;
-  font-size: 0.92rem !important;
+  font-size: var(--dt-text, 0.92rem) !important;
 }
 
 .user-credit-grant-button {
@@ -170,7 +170,7 @@
   background: rgba(14, 116, 144, 0.14);
   color: #bae6fd;
   font: inherit;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   font-weight: 850;
   cursor: pointer;
   transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
@@ -232,7 +232,7 @@
 .admin-user-grant-dialog header p {
   margin: 0;
   color: #8090a3;
-  font-size: 0.73rem;
+  font-size: var(--dt-note, 0.73rem);
 }
 
 .admin-user-grant-dialog header h2 {
@@ -263,7 +263,7 @@
   border-radius: 0.72rem;
   background: rgba(14, 116, 144, 0.08);
   color: #8fa0b3;
-  font-size: 0.78rem;
+  font-size: var(--dt-note, 0.78rem);
 }
 
 .admin-user-grant-balance strong {
@@ -280,7 +280,7 @@
 .admin-user-grant-dialog form label {
   margin-top: 0.2rem;
   color: #b9c5d3;
-  font-size: 0.76rem;
+  font-size: var(--dt-note, 0.76rem);
   font-weight: 800;
 }
 
@@ -304,13 +304,13 @@
 .admin-user-grant-dialog form > p {
   margin: 0.25rem 0 0;
   color: #718096;
-  font-size: 0.73rem;
+  font-size: var(--dt-note, 0.73rem);
   line-height: 1.55;
 }
 
 .admin-user-grant-error {
   color: #fca5a5;
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
   font-weight: 750;
 }
 
@@ -333,7 +333,7 @@
   background: rgba(255, 255, 255, 0.04);
   color: #bdc8d5;
   font: inherit;
-  font-size: 0.78rem;
+  font-size: var(--dt-note, 0.78rem);
   font-weight: 850;
   cursor: pointer;
 }

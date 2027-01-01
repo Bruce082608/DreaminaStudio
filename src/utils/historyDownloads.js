@@ -1,10 +1,12 @@
 import { apiRequest, apiRequestPolicies } from './api.js';
+import { backendFetch } from './desktopSession';
 import { discardEmptyDownload, reserveDownloadFile, writableDownloadDirectory } from './downloadDirectory.js';
 import { buildFolderItem, buildHistoryItems } from './historyGroups.js';
 import { isNativeAndroid, isNativeDesktop, isRealDesktopHost, saveNativeMedia, shareNativeMedia, showNativeToast } from './nativeBridge.js';
 
 function mediaKind(run) {
-  return run.mediaType || (/image/.test(run.taskType || '') ? 'image' : 'video');
+  const task = run.taskType || '';
+  return run.mediaType || (task.includes('image') && !task.includes('video') ? 'image' : 'video');
 }
 
 function safeName(value, fallback) {
@@ -40,7 +42,22 @@ export function getRunDownloadFiles(run, title = run.idea || '生成结果') {
   }));
 }
 
-export function getHistoryDownloadFiles(item) {
+function archiveShots(plan) {
+  // Keep the attempt cards in submission order. A selected trial might not
+  // have a regular attempt card at all, as it lives in a different folder.
+  const shots = new Map(plan.shots.map(shot => [shot.index, shot]));
+  for (const selection of plan.selections || []) {
+    const shot = shots.get(selection.index);
+    if (!shot && !selection.preferredTake && !selection.reselectTake) continue;
+    shots.set(selection.index, {
+      ...shot, ...selection,
+      title: selection.title || shot?.title || `镜头 ${selection.index + 1}`,
+    });
+  }
+  return [...shots.values()].sort((a, b) => (a.videoPosition ?? a.index + 1) - (b.videoPosition ?? b.index + 1));
+}
+
+export function getHistoryDownloadFiles(item, { requireSelected = false } = {}) {
   if (item.kind === 'run') return getRunDownloadFiles(item.run);
   if (item.kind === 'folder') {
     // Number the files so two records with the same prompt never collide in the ZIP.
@@ -48,14 +65,18 @@ export function getHistoryDownloadFiles(item) {
       getRunDownloadFiles(run, `${String(index + 1).padStart(2, '0')}_${run.idea || '生成结果'}`)
     ));
   }
-  return item.plans.flatMap((plan, planIndex) => plan.shots.flatMap((shot) => {
-    // One delivered result per shot; retain a previous success if a later retry failed.
-    const run = [shot.run, ...(shot.olderRuns || [])].find(
-      (candidate) => mediaKind(candidate) === 'video' && getRunDownloadFiles(candidate).length,
+  return item.plans.flatMap((plan, planIndex) => archiveShots(plan).flatMap((shot) => {
+    // Only fall back to an earlier success when no particular version was chosen.
+    const run = !shot.reselectTake && [shot.run, ...(shot.olderRuns || []), shot.preferredTake].find(
+      (candidate) => candidate && (!shot.preferredRunId || candidate.id === shot.preferredRunId)
+        && mediaKind(candidate) === 'video' && getRunDownloadFiles(candidate).length,
     );
+    if (requireSelected && !run && (shot.reselectTake || shot.preferredRunId)) {
+      throw new Error(`「${shot.title}」已采用的视频不可用，请在 AI 导演中重新选择版本后再下载。`);
+    }
     if (!run) return [];
     const prefix = item.plans.length > 1 ? `方案${String(planIndex + 1).padStart(2, '0')}_` : '';
-    return getRunDownloadFiles(run, `${prefix}镜头${String(shot.index + 1).padStart(2, '0')}_${shot.title}`);
+    return getRunDownloadFiles(run, `${prefix}镜头${String(shot.videoPosition ?? shot.index + 1).padStart(2, '0')}_${shot.title}`);
   }));
 }
 
@@ -73,43 +94,43 @@ async function refreshItem(item, authToken, signal) {
     }
     return { ...item, ...buildFolderItem(item.id, { ...item, runs }), summaryOnly: false };
   }
-  if (item.kind === 'director' && item.summaryOnly) {
+  if (item.kind === 'director') {
+    // Another tab may have changed the selected versions since this folder
+    // opened. Fetch the choices and renewed URLs in the same group request.
     const group = await apiRequest('/agent/history/group?' + new URLSearchParams({ key: item.id }), { authToken, signal });
-    item = buildHistoryItems(group.runs, group.plans)[0];
-    if (!item) throw new Error('历史记录已删除');
-    // The group response already hydrates every shot and signs its media URLs.
-    return item;
+    const fresh = buildHistoryItems(group.runs, group.plans).find(entry => entry.kind === 'director' && entry.id === item.id);
+    if (!fresh) throw new Error('历史记录已删除或发生变化，请刷新后重试。');
+    return { ...fresh, title: group.title || fresh.title };
   }
-  const runs = new Map();
-  for (const id of new Set(getHistoryDownloadFiles(item).map((file) => file.runId))) {
-    // History can stay open longer than a signed output URL is valid.
-    runs.set(id, await apiRequest(`/agent/runs/${encodeURIComponent(id)}`, {
-      authToken, signal, requestPolicy: apiRequestPolicies.agentRunStatus,
-    }));
-  }
-  const refreshed = (run) => runs.get(run.id) || run;
-  return item.kind === 'run'
-    ? { ...item, run: refreshed(item.run) }
-    : { ...item, plans: item.plans.map((plan) => ({
-      ...plan,
-      shots: plan.shots.map((shot) => ({
-        ...shot, run: refreshed(shot.run), olderRuns: (shot.olderRuns || []).map(refreshed),
-      })),
-    })) };
+  // History can stay open longer than a signed output URL is valid.
+  const run = await apiRequest(`/agent/runs/${encodeURIComponent(item.run.id)}`, {
+    authToken, signal, requestPolicy: apiRequestPolicies.agentRunStatus,
+  });
+  return { ...item, run };
 }
 
 async function fetchMedia(url, signal) {
-  const response = await fetch(url, { signal });
+  const response = await backendFetch(url, { signal });
   if (!response.ok) {
     throw new Error(response.status === 403
       ? '下载链接已过期，请刷新历史记录后重试。'
       : `视频或图片下载失败（HTTP ${response.status}），请稍后重试。`);
   }
-  const type = response.headers.get('content-type') || '';
-  if (/text\/|application\/json/i.test(type)) {
+  const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (type.startsWith('text/') || type === 'application/json' || type.endsWith('+json') || type === 'multipart/byteranges') {
     throw new Error('下载地址未返回媒体文件，请刷新历史记录后重试。');
   }
   return response;
+}
+
+// A proxy can return 200 and still forward a partial Content-Range.
+function checkMediaRange(response, size) {
+  const value = response.headers.get('content-range');
+  if (response.status !== 206 && value == null) return;
+  const range = value?.trim().match(/^bytes\s+0-(\d+)\/(\d+)$/i);
+  if (!range || Number(range[1]) !== size - 1 || Number(range[2]) !== size) {
+    throw new Error('媒体文件不完整，请刷新历史记录后重试。');
+  }
 }
 
 export async function createDownloadBlob(files, { archive = false, signal, onProgress = () => {}, sink = null } = {}) {
@@ -118,6 +139,7 @@ export async function createDownloadBlob(files, { archive = false, signal, onPro
     const response = await fetchMedia(files[0].url, signal);
     const blob = await response.blob();
     if (!blob.size) throw new Error('媒体文件为空，请稍后重试。');
+    checkMediaRange(response, blob.size);
     onProgress(1, 1);
     return blob;
   }
@@ -167,6 +189,7 @@ export async function createDownloadBlob(files, { archive = false, signal, onPro
         await flush();
       }
       if (!size) throw new Error(`「${file.filename}」文件为空，请稍后重试。`);
+      checkMediaRange(response, size);
       entry.push(new Uint8Array(), true);
       if (zipError) throw zipError;
       await flush();
@@ -265,7 +288,8 @@ export async function downloadHistoryItem(item, options = {}) {
   let sink = null;
   try {
     const fresh = await refreshItem(item, options.authToken, options.signal);
-    const available = getHistoryDownloadFiles(fresh);
+    if (options.signal?.aborted) throw new DOMException('下载已取消', 'AbortError');
+    const available = getHistoryDownloadFiles(fresh, { requireSelected: true });
     const files = singleFile ? available.slice(options.fileIndex, options.fileIndex + 1) : available;
     if (!files.length) throw new Error('暂无可下载的文件，请等待生成完成。');
     const archive = archiveRequested || fresh.kind !== 'run' || files.length > 1;
@@ -298,6 +322,7 @@ export async function downloadHistoryItem(item, options = {}) {
         blob,
         filename,
         mimeType: 'application/zip',
+        signal: options.signal,
       });
       if (saved?.cancelled) return { outcome: 'cancelled' };
       const label = saved?.locationLabel || (nativeDesktop ? '本地下载目录' : '系统下载目录');

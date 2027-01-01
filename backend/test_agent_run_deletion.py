@@ -38,7 +38,8 @@ class AgentRunDeletionTest(unittest.TestCase):
             creditBalance=100,
             createdAt=time.time(),
         )
-        main.save_users({self.user.email: self.user})
+        self.other = self.user.model_copy(update={"id": "someone-else", "email": "other@example.test"})
+        main.save_users({self.user.email: self.user, self.other.email: self.other})
         self.store = main.get_state_store()
 
     def tearDown(self):
@@ -52,7 +53,7 @@ class AgentRunDeletionTest(unittest.TestCase):
         run = main.AgentRun(
             id=run_id,
             userId=user_id or self.user.id,
-            userEmail=self.user.email,
+            userEmail=self.other.email if user_id == self.other.id else self.user.email,
             idea="待删除记录",
             duration=5,
             style="写实",
@@ -65,7 +66,7 @@ class AgentRunDeletionTest(unittest.TestCase):
             updatedAt=time.time(),
         )
         main.agent_runs[run.id] = run
-        main.persist_agent_run(run)
+        self.assertTrue(main.persist_agent_run(run))
         return run
 
     def attach_shot(self, run):
@@ -150,6 +151,7 @@ class AgentRunDeletionTest(unittest.TestCase):
             creditBalance=0,
             createdAt=time.time(),
         )
+        main.save_users({admin.email: admin})
         with self.assertRaises(HTTPException) as caught:
             delete_agent_run_record("run-ordinary-admin-target", current_user=admin)
         self.assertEqual(caught.exception.status_code, 403)
@@ -165,7 +167,8 @@ class AgentRunDeletionTest(unittest.TestCase):
             creditBalance=0,
             createdAt=time.time(),
         )
-
+        main.save_users({super_admin.email: super_admin})
+        self.assertEqual(self.store.get_agent_run(run.id)["userId"], self.other.id)
         result = delete_agent_run_record(run.id, current_user=super_admin)
 
         self.assertIsNone(result)

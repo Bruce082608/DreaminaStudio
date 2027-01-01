@@ -105,6 +105,35 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValidationError):
                 self.payload(maxCreditCost=invalid)
 
+    async def test_cleanup_winning_after_file_validation_prevents_the_debit(self):
+        store = main.get_state_store()
+        directory = app_config.UPLOADS_DIR / self.user.id
+        directory.mkdir(parents=True, exist_ok=True)
+        reference = self.add_reference("swept", str(directory / "swept.png"))
+        payload = self.payload(imageIds=[reference.id], imageNames=["swept.png"], imageRoles=["人物"])
+        queue = []
+
+        async def sweep_before_admission(tasks, before_enqueue):
+            self.assertTrue(reference.contentSha256, "the image was checked outside the transaction")
+            detached = store.detach_unused_uploads(user_id=self.user.id, cutoff=float("inf"))
+            self.assertEqual([item["id"] for item in detached], [reference.id])
+            # The cleanup transaction has won. The stale cache and the file
+            # both still exist until the post-commit unlink finishes.
+            self.assertIn(reference.id, main.uploaded_references)
+            self.assertTrue(Path(reference.path).is_file())
+            await before_enqueue()
+            queue.extend(tasks)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=sweep_before_admission):
+            with self.assertRaises(HTTPException) as stale:
+                await main.create_agent_run(payload, self.user, "sweep-at-charge")
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertIn("素材", stale.exception.detail)
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
+        self.assertEqual(store.list_credit_transactions(user_id=self.user.id), [])
+        self.assertEqual(store.list_agent_runs(user_id=self.user.id), [])
+        self.assertEqual(queue, [])
+
     async def test_mini_reference_submission_charges_once_and_is_idempotent(self):
         reference = self.add_reference("ref-1", "person.jpg")
         payload = self.payload(
@@ -375,14 +404,25 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             createdAt=main.time.time(),
             updatedAt=main.time.time(),
         )
+        # The original legacy-shaped fixture had no debit. A run snapshot
+        # alone must not create credit when an old ledger is incomplete.
+        store = main.get_state_store()
         main.persist_agent_run(run)
-
+        with self.assertLogs("dreamina_backend", level="ERROR") as messages:
+            main.maybe_refund_failed_run(run)
+        self.assertIn("missing debit", str(messages.output))
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 200)
+        self.assertIsNone(run.creditRefundedAt)
+        store.apply_credit_change(
+            user_id=self.user.id, amount=-30, transaction={"id": "original-debit", "type": "debit", "runId": run.id},
+        )
+        self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 170)
         main.maybe_refund_failed_run(run)
         main.maybe_refund_failed_run(run)
 
         self.assertEqual(run.creditRefund, 30)
         self.assertIsNotNone(run.creditRefundedAt)
-        self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 230)
+        self.assertEqual(main.get_state_store().get_user(user_id=self.user.id)["creditBalance"], 200)
         refunds = main.get_state_store().list_credit_transactions(
             run_id=run.id,
             transaction_type="refund",
@@ -496,6 +536,39 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get_user(user_id=self.user.id)["creditBalance"], 170)
         self.assertEqual(len(store.list_credit_transactions(user_id=self.user.id, transaction_type="refund")), 2)
 
+    async def test_workspace_retry_checks_a_late_scene_error_inside_the_charge(self):
+        run = await self.create_run(self.payload(), "late-error-workspace-retry")
+        task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)
+        account = GenerationAccount(id="test-account", max_concurrency=1)
+        failure = JimengCliGenerationFailed(submit_id="failed", reason="测试生成失败", result={})
+        await main.handle_generation_failure(task, account, failure, will_retry=False)
+        run_retries.set_enabled(run.id, self.user, True)
+        store = main.get_state_store()
+        submit = self.scheduler.submit_many
+
+        async def corrected_reason(tasks, before_enqueue):
+            prior = store.get_agent_run(run.id)
+            prior["scenes"][0]["error"] = "missing duration metadata"
+            store.upsert_agent_run(prior)
+            return await submit(tasks, before_enqueue)
+
+        with (
+            patch.object(self.scheduler, "submit_many", side_effect=corrected_reason),
+            patch.object(agent_service, "generate_media", AsyncMock(return_value=JimengCliResult(
+                video_url="https://example.test/unwanted.mp4", files=[], submit_id="unwanted",
+            ))) as generate,
+        ):
+            await run_retries.dispatch_ready_retries()
+            await self.scheduler.wait_idle(timeout=3)
+            await run_retries.dispatch_ready_retries()
+            await self.scheduler.wait_idle(timeout=3)
+            generate.assert_not_awaited()
+        self.assertEqual([row["id"] for row in store.list_agent_runs(user_id=self.user.id)], [run.id])
+        self.assertEqual(len(store.list_credit_transactions(user_id=self.user.id)), 2)
+        state = store.get_agent_run_retry(run.id)
+        self.assertFalse(state["enabled"])
+        self.assertIn("修改", state["error"])
+
     async def test_stopping_workspace_retry_during_admission_discards_the_queued_attempt(self):
         run = await self.create_run(self.payload(), "stop-workspace-retry")
         task = GenerationTask(run_id=run.id, scene_id=run.scenes[0].id)
@@ -597,6 +670,66 @@ class SingleClipFlowTest(unittest.IsolatedAsyncioTestCase):
             ),
             "不能同时使用",
         )
+
+    async def test_post_upload_edits_keep_client_labels_bound_to_the_dispatched_files(self):
+        # These payloads correspond to the phone browser and Android draft
+        # tests after failed uploads, explicit reordering and mixed media.
+        rows = (
+            ("@图2 走进画面", ["b", "c"], ["图2", "图3"], [], [], "图2@image_file_1 走进画面"),
+            ("@图2 走向 @同伴，运镜参考 @视频1", ["b", "a"], ["图2", "同伴"], ["v"], [],
+             "图2@image_file_1 走向 同伴@image_file_2"),
+            ("@图2走向 @同伴", ["up_b", "up_a"], ["图2", "同伴"], [], [],
+             "图2@image_file_1走向 同伴@image_file_2"),
+            ("@图20 跟随 @主角，运镜参考 @视频1", ["up_a", "up_c"], ["主角", "图20"], ["up_v"], ["up_s"],
+             "图20@image_file_2 跟随 主角@image_file_1"),
+        )
+        for kind, suffix, ids in (
+            ("image", ".png", ("a", "b", "c", "up_a", "up_b", "up_c")),
+            ("video", ".mp4", ("v", "up_v")), ("audio", ".wav", ("up_s",)),
+        ):
+            for rid in ids:
+                reference = self.add_reference(rid, rid + suffix, media_type=kind)
+                Path(reference.path).write_bytes(rid.encode())
+
+        calls = []
+
+        async def generate(**kwargs):
+            receipt = f"paid-{len(calls)}"
+            await kwargs["before_submit"]()
+            await kwargs["on_submit"](receipt)
+            calls.append(kwargs)
+            return JimengCliResult(f"https://media.example/{receipt}.mp4", [], receipt)
+
+        with (
+            patch.object(agent_service, "load_agent_settings", return_value=AgentSettings(jimengMode="cli")),
+            patch.object(agent_service, "generate_media", side_effect=generate),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=main.app), base_url="http://testserver",
+                headers={"Authorization": f"Bearer {main.create_auth_token(self.user.email)}"},
+            ) as client:
+                for index, (text, images, roles, videos, audio, expected_prompt) in enumerate(rows):
+                    with self.subTest(text=text):
+                        params = self.payload(
+                            taskType="multimodal2video", idea=text, resolution="720p",
+                            imageIds=images, imageRoles=roles, imageNames=[i + ".png" for i in images],
+                            videoIds=videos, videoNames=[i + ".mp4" for i in videos],
+                            audioIds=audio, audioNames=[i + ".wav" for i in audio],
+                        ).model_dump()
+                        key = {"Idempotency-Key": f"post-edit-{index}"}
+                        response = await client.post("/agent/runs", headers=key, json=params)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        await self.scheduler.wait_idle(timeout=5)
+                        replay = await client.post("/agent/runs", headers=key, json=params)
+                        self.assertEqual(replay.json()["id"], response.json()["id"])
+                        self.assertEqual(replay.json()["status"], "completed")
+                        self.assertEqual(len(calls), index + 1)
+                        call = calls[-1]
+                        self.assertIn(expected_prompt, call["prompt"])
+                        for kind, expected in (("image", images), ("video", videos), ("audio", audio)):
+                            self.assertEqual([Path(p).read_bytes().decode() for p in call[kind + "_paths"]], expected)
+                        ledger = main.get_state_store().list_credit_transactions(run_id=response.json()["id"])
+                        self.assertEqual([tx["type"] for tx in ledger], ["debit"])
 
     async def test_multimodal_reference_roles_default_to_library_name_or_index(self):
         local_ref = self.add_reference("ref-local-1", "IMG_001.png")

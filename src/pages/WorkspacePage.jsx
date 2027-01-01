@@ -12,9 +12,10 @@ import { formatNumber } from '../utils/formatters';
 import { isAdminRole } from '../utils/roles';
 import { formatGenerationError } from '../utils/generationErrors';
 import { formatUserError } from '../utils/userErrors';
-import { apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
+import { API_BASE_URL, apiBlobRequest, apiRequest, apiRequestPolicies } from '../utils/api';
 import { AGENT_POLL_FALLBACK_INTERVAL, AGENT_POLL_INTERVAL, SUBMISSION_PAUSED_MESSAGE, activeRunStatuses, runStageLabel, runStatusLabels } from '../utils/appConstants';
-import { createSubmissionIdempotencyKey, formatProjectDuration } from '../utils/queueFormat';
+import { formatProjectDuration } from '../utils/queueFormat';
+import { pendingSubmission, retiredSubmissionMessage, submissionError } from '../utils/pendingSubmission';
 import WorkspaceHistory from '../components/WorkspaceHistory';
 import RunFollowUps from '../components/RunFollowUps';
 import RunMedia from '../components/RunMedia';
@@ -36,9 +37,11 @@ import {
 } from '../utils/desktopTaskPrefs';
 import ReferenceMentionTextarea, { PromptResizeHandle } from '../components/ReferenceMentionTextarea';
 import DesktopReferencePicker from '../components/desktop/DesktopReferencePicker';
+import DesktopTaskTypePicker from '../components/desktop/DesktopTaskTypePicker';
 import AssetLibraryPanel from '../components/AssetLibraryPanel';
 import { loadAssetThumbUrl } from '../utils/assetBlobs';
 import {
+  changedReferenceMention,
   hasDuplicateExplicitRoleNames,
   isAssetDrag,
   readDraggedAsset,
@@ -254,15 +257,22 @@ const PROMPT_TEMPLATES = [
   },
 ];
 
-// How often in-flight cards are re-read when the event stream may have missed
-// an update: often while the stream is down, rarely as a safety net otherwise.
-
-
+function staleRunSnapshot(existing, run) {
+  if (!existing || existing.id !== run.id) return false;
+  const previous = Number(existing.updatedAt);
+  const incoming = Number(run.updatedAt);
+  if (incoming === previous && Number.isSafeInteger(existing.autoRetry?.revision)
+    && Number.isSafeInteger(run.autoRetry?.revision) && run.autoRetry.revision < existing.autoRetry.revision) return true;
+  return previous > incoming || (
+    previous === incoming && ['completed', 'cancelled'].includes(existing.status)
+    && activeRunStatuses.has(run.status)
+  );
+}
 
 // Merge one run snapshot into the history list, ignoring older snapshots.
 function mergeRunSnapshot(current, run) {
   const existing = current.find((project) => project.id === run.id);
-  if (existing && Number(existing.updatedAt) > Number(run.updatedAt)) return current;
+  if (staleRunSnapshot(existing, run)) return current;
   return [
     run,
     ...current.filter((project) => project.id !== run.id),
@@ -332,13 +342,14 @@ function Workspace({
   const timers = useRef([]);
   const pollFailureRef = useRef({ runId: '', attempts: 0 });
   const pollVersionRef = useRef(0);
+  const latestRunVersionRef = useRef(null);
   const activeRunIdRef = useRef('');
   const sseHealthyRef = useRef(false);
   const pollAgentRunRef = useRef(null);
   const removeProjectRef = useRef(null);
   const imageUrls = useRef(new Set());
   const restoreDraftRequestRef = useRef(0);
-  const submissionAttemptRef = useRef({ signature: '', key: '' });
+  const submissionAttemptRef = useRef(null);
   const { taskType, setTaskType, idea, setIdea, draftDuration, setDuration, ratio, setRatio,
     selectedModel, setJimengModel, draftResolution, setResolution, generateNum, setGenerateNum,
     useCustomSize, setUseCustomSize, customWidth, setCustomWidth, customHeight, setCustomHeight,
@@ -358,7 +369,14 @@ function Workspace({
   const retryChangeRef = useRef('');
   const [retryChangingRunId, setRetryChangingRunId] = useState('');
   const [retryRequestError, setRetryRequestError] = useState(null);
-  const activeDownloads = useRef(new Set());
+  const activeDownloads = useRef(new Map());
+  useEffect(() => {
+    const downloads = activeDownloads.current;
+    return () => {
+      for (const download of downloads.values()) download.abort();
+      downloads.clear();
+    };
+  }, [auth?.user?.id]);
   const [resultDownloads, setResultDownloads] = useState(() => new Set());
   const [resultDownloadStatus, setResultDownloadStatus] = useState(null);
   const [resultImagePreview, setResultImagePreview] = useState(null);
@@ -831,8 +849,17 @@ function Workspace({
     query.addEventListener('change', handleChange);
     return () => query.removeEventListener('change', handleChange);
   }, [desktop]);
-  // Library images waiting to be attached to the AI director's next message.
+  // Keep the two destinations separate even while the side panel is loading.
   const [agentAssetQueue, setAgentAssetQueue] = useState([]);
+  const [localAgentSelected, setLocalAgentSelected] = useState(false);
+  const [localAssetQueue, setLocalAssetQueue] = useState([]);
+  const [libraryCatalog, setLibraryCatalog] = useState({ items: [], loading: true, error: '' });
+  const clearLocalAssets = useCallback((taken) => setLocalAssetQueue((current) => (
+    current.filter((item) => !taken.includes(item))
+  )), []);
+  const localLibrary = useMemo(() => ({
+    ...libraryCatalog, refresh: refreshAssetLibrary, pending: localAssetQueue, clearPending: clearLocalAssets,
+  }), [libraryCatalog, refreshAssetLibrary, localAssetQueue, clearLocalAssets]);
   const [assetDropActive, setAssetDropActive] = useState(false);
   const imageReferenceLimit = referenceLimits.image[1];
   const suggestedReferenceType = taskType === 'text2video' ? 'image2video' : taskType === 'text2image' ? 'image2image' : '';
@@ -926,7 +953,8 @@ function Workspace({
 
   function sendAssetToAgent(asset) {
     if (!asset?.id) return;
-    setAgentAssetQueue((current) => (
+    const enqueue = localAgentSelected ? setLocalAssetQueue : setAgentAssetQueue;
+    enqueue((current) => (
       current.some((item) => item.id === asset.id)
         ? current
         : [...current, { id: asset.id, name: asset.name, ...(asset.thumbUrl ? { thumbUrl: asset.thumbUrl } : {}) }]
@@ -940,7 +968,9 @@ function Workspace({
     updateAgentOpen(true);
   }
 
-  const handleLibraryAssetsChange = useCallback((readyAssets) => {
+  const handleLibraryAssetsChange = useCallback((readyAssets, state) => {
+    setLibraryCatalog({ ...state, items: readyAssets.filter((asset) => !asset.mediaType || asset.mediaType === 'image')
+      .map(({ id, name, category, thumbUrl }) => ({ id, name, category, thumbUrl })) });
     const previous = libraryAssetNamesRef.current;
     const next = new Map();
     for (const asset of readyAssets || []) {
@@ -964,8 +994,8 @@ function Workspace({
     // A deleted asset may no longer exist on the server, so drop it from the draft too.
     const affected = references.filter((item) => item.uploadId === asset.id && item.file === null);
     if (affected.length === 0) return;
-    affected.forEach(releaseReference);
-    setReferences((current) => current.filter((item) => !affected.includes(item)));
+    const ids = new Set(affected.map(item => item.id));
+    if (editReferences(items => items.filter(item => !ids.has(item.id)))) affected.forEach(releaseReference);
   }
 
   function handleComposerDragOver(event) {
@@ -1393,6 +1423,10 @@ function Workspace({
   }, [refreshBilling]);
 
   function syncAgentRun(latestRun) {
+    // Multiple SSE records can arrive in one network chunk before React renders.
+    latestRunVersionRef.current = {
+      id: latestRun.id, updatedAt: latestRun.updatedAt, status: latestRun.status, autoRetry: latestRun.autoRetry,
+    };
     if (activeRunIdRef.current !== latestRun.id) {
       activeRunIdRef.current = latestRun.id;
       setActiveRunId(latestRun.id);
@@ -1478,20 +1512,34 @@ function Workspace({
     pollAgentRunRef.current = pollAgentRun;
   });
 
-  useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef, timers,
-    poll: (id) => pollAgentRunRef.current?.(id), remove: (id) => removeProjectRef.current?.(id),
+  useRunEvents({ authToken: auth?.token, projects, activeRunIdRef, sseHealthyRef,
+    remove: (id) => removeProjectRef.current?.(id),
     merge: (run) => setProjects((current) => mergeRunSnapshot(current, run)),
     syncActive: (run) => {
       if (submissionInFlightRef.current || retryChangeRef.current === run.id) return;
-      if (activeProject && activeProject.id === run.id && Number(activeProject.updatedAt) > Number(run.updatedAt)) return;
-      pollVersionRef.current += 1;
-      pollFailureRef.current = { runId: run.id, attempts: 0 };
-      const isFinished = syncAgentRun(run);
-      if (isFinished) {
-        clearTaskTimers();
-      } else {
+      if (staleRunSnapshot(activeProject, run) || staleRunSnapshot(latestRunVersionRef.current, run)) return;
+      // Ignoring stale progress must leave the current fallback poll intact.
+      clearTaskTimers();
+      if (!Array.isArray(run.scenes) || !['generating', 'reconciling', 'completed', 'cancelled'].includes(run.status)) {
+        // Queue details and retry successors are only available via the status endpoint.
+        pollAgentRunRef.current?.(run.id);
+        return;
+      }
+      const previous = latestRunVersionRef.current?.id === run.id ? latestRunVersionRef.current : activeProject;
+      const progressOnly = activeRunStatuses.has(run.status) && !run.autoRetry && run.autoRetryRootId;
+      if (progressOnly && (!previous?.autoRetry || previous.id !== run.id || previous.updatedAt === run.updatedAt)) {
+        // A reconnect or an older server can signal a switch with a tied timestamp.
+        pollAgentRunRef.current?.(run.id);
+        return;
+      }
+      // A normal progress event omits the switch. Keep the stop control and
+      // use the scheduled detail refresh instead of a GET per progress tick.
+      if (!syncAgentRun(progressOnly ? { ...run, autoRetry: previous.autoRetry } : run)) {
         const nextDelay = sseHealthyRef.current ? AGENT_POLL_FALLBACK_INTERVAL : AGENT_POLL_INTERVAL;
         timers.current = [setTimeout(() => pollAgentRunRef.current?.(run.id), nextDelay)];
+      }
+      if (['completed', 'cancelled'].includes(run.status)) {
+        refreshBilling().catch((error) => setBillingError(error.message));
       }
     },
     refreshBilling, billingError: setBillingError });
@@ -1533,9 +1581,9 @@ function Workspace({
         dropped.push(item);
       }
     });
-    if (dropped.length > 0) {
+    if (dropped.length > 0 || (isMultimodal && idea.includes('@'))) {
       dropped.forEach(releaseReference);
-      setReferences(kept);
+      setReferences(keepMentionNames(kept));
     }
   }
 
@@ -1685,7 +1733,7 @@ function Workspace({
       clearTaskTimers();
       references.forEach(releaseReference);
       restoredReferences.forEach((item) => imageUrls.current.add(item.url));
-      submissionAttemptRef.current = { signature: '', key: '' };
+      submissionAttemptRef.current = null;
 
       applyProjectDraftFields(project);
       setReferences(restoredReferences);
@@ -1859,18 +1907,22 @@ function Workspace({
     const key = resultDownloadKey(fileIndex);
     const downloads = activeDownloads.current;
     if (downloads.has(key)) return;
-    downloads.add(key);
+    const controller = new AbortController();
+    downloads.set(key, controller);
     setResultDownloads((current) => new Set(current).add(key));
     setResultDownloadStatus(null);
     try {
       const result = await downloadHistoryItem(
         { kind: 'run', run: activeProject },
-        { authToken: auth?.token, userId: auth?.user?.id, fileIndex, preferShare: isPhoneRef.current && shareSupported },
+        { authToken: auth?.token, userId: auth?.user?.id, signal: controller.signal,
+          fileIndex, preferShare: isPhoneRef.current && shareSupported },
       );
+      if (controller.signal.aborted) return;
       if (result?.outcome === 'needs-tap') setPendingShare({ runId: activeProject.id, file: result.file });
       const message = downloadLocationMessage(result);
       if (message) setResultDownloadStatus({ runId: activeProject.id, message, filePath: result?.filePath || '' });
     } catch (error) {
+      if (controller.signal.aborted) return;
       setResultDownloadStatus({
         runId: activeProject.id,
         error: true,
@@ -1970,18 +2022,38 @@ function Workspace({
     )));
   }
 
+  // Only materialise implicit labels when changing a selection with mentions.
+  // Otherwise deleting an earlier failed upload can silently redirect @图2.
+  function keepMentionNames(items) {
+    if (!isMultimodal || !idea.includes('@')) return items;
+    const roles = new Map(imageRefs.map((item, index) => [item.id, resolvedImageRoles[index]]));
+    return items.map(item => roles.has(item.id) && !item.roleName.trim()
+      ? { ...item, roleName: roles.get(item.id) } : item);
+  }
+
+  function editReferences(change) {
+    if (isMultimodal || imageRefs.some(item => item.roleName)) {
+      const before = keepMentionNames(references);
+      const conflict = changedReferenceMention(idea, before, change(before));
+      if (conflict) {
+        setApiError('请先修改提示词中的 ' + conflict + '，避免引用到其他素材。');
+        return false;
+      }
+      setApiError(current => current.startsWith('请先修改提示词中的 @') ? '' : current);
+    }
+    setReferences(current => change(keepMentionNames(current)));
+    return true;
+  }
+
   function removeReference(referenceId) {
-    const removedError = references.find(item => item.id === referenceId)?.uploadError;
-    if (removedError) setApiError(current => current === removedError ? '' : current);
-    setReferences((current) => {
-      const itemToRemove = current.find((item) => item.id === referenceId);
-      if (itemToRemove) releaseReference(itemToRemove);
-      return current.filter((item) => item.id !== referenceId);
-    });
+    const removed = references.find(item => item.id === referenceId);
+    if (!removed || !editReferences(items => items.filter(item => item.id !== referenceId))) return;
+    releaseReference(removed);
+    if (removed.uploadError) setApiError(current => current === removed.uploadError ? '' : current);
   }
 
   function moveReference(referenceId, direction) {
-    setReferences((current) => {
+    editReferences((current) => {
       const index = current.findIndex((item) => item.id === referenceId);
       const target = index + direction;
       if (index < 0 || target < 0 || target >= current.length) return current;
@@ -2019,10 +2091,14 @@ function Workspace({
         file: item.file, kind: item.mediaKind, key: item.uploadKey,
         onStatus: (uploadStatus) => patch({ uploadStatus, uploadError: '' }),
       });
-      const durationPatch = uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {};
-      patch({ uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '', ...durationPatch });
+      const update = {
+        uploadId: uploaded.id, uploadStatus: 'ready', uploadError: '',
+        ...(uploaded.durationSeconds ? { durationSeconds: uploaded.durationSeconds } : {}),
+        ...(item.uploadId ? { submissionUploadId: item.submissionUploadId || item.uploadId } : {}),
+      };
+      patch(update);
       if (item.uploadError) setApiError(current => current === item.uploadError ? '' : current);
-      return { ...item, uploadId: uploaded.id, uploadStatus: 'ready', ...durationPatch };
+      return { ...item, ...update };
     } catch (error) {
       patch({ uploadStatus: 'error', uploadError: error.message });
       throw error;
@@ -2067,6 +2143,7 @@ function Workspace({
     const controller = submission.begin();
     if (!controller) return;
     let outcome = 'failed';
+    let attempt;
 
     setIsGenerating(true);
     setProgress(2);
@@ -2118,35 +2195,40 @@ function Workspace({
         payload.width = Number(customWidth);
         payload.height = Number(customHeight);
       }
+      // Restoring a local file after a 404 can issue a new server ID. Keep its
+      // original identity for retries, but always send the current IDs below.
+      const identity = item => item.submissionUploadId || item.uploadId;
+      const intent = {
+        ...payload,
+        imageIds: uploadedImages.map(identity),
+        videoIds: uploadedVideos.map(identity),
+        audioIds: uploadedAudios.map(identity),
+      };
+      attempt = await pendingSubmission(API_BASE_URL, auth.user.id, ['create', intent], submissionAttemptRef.current);
+      controller.signal.throwIfAborted();
+      submissionAttemptRef.current = attempt;
+      // A folder is a filing preference and may be unavailable after reload.
       if (outputFolders.selectedKey !== UNFILED_FOLDER_KEY) payload.folderKey = outputFolders.selectedKey;
-
-      const submissionSignature = JSON.stringify(payload);
-      if (submissionAttemptRef.current.signature !== submissionSignature) {
-        submissionAttemptRef.current = {
-          signature: submissionSignature,
-          key: createSubmissionIdempotencyKey(),
-        };
-      }
-
       submission.setPhase('submitting');
       const agentRun = await apiRequest('/agent/runs', {
         signal: controller.signal,
         method: 'POST',
         authToken: auth?.token,
-        headers: { 'Idempotency-Key': submissionAttemptRef.current.key },
+        headers: { 'Idempotency-Key': attempt.key },
         requestPolicy: apiRequestPolicies.createAgentRun,
         // Keep the cost out of the idempotency signature. A lost response
         // followed by a price change must still recover the original run.
         body: JSON.stringify({ ...payload, maxCreditCost: estimatedCreditCost ?? 0 }),
       });
 
+      await attempt.acknowledge(agentRun);
       outcome = 'accepted';
       setRevisedQuote(null);
       setActiveRunId(agentRun.id);
       activeRunIdRef.current = agentRun.id;
       // A successful deliberate click starts a fresh generation, even when
       // its inputs match the preceding task. Failed requests retain the key.
-      submissionAttemptRef.current = { signature: '', key: '' };
+      submissionAttemptRef.current = null;
       setApiStatus(`任务已创建：${agentRun.id}`);
       if (desktop) requestDesktopStageBottom(true);
       syncAgentRun(agentRun);
@@ -2155,7 +2237,13 @@ function Workspace({
       outputFolders.refresh();
     } catch (error) {
       clearTaskTimers();
-      setApiError(controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message);
+      const message = controller.signal.aborted ? '上传或提交已取消，已成功上传的素材可继续使用。' : error.message;
+      if (attempt?.retire(error)) {
+        if (submissionAttemptRef.current === attempt) submissionAttemptRef.current = null;
+        setApiError(retiredSubmissionMessage);
+      } else {
+        setApiError(error.status ? message : submissionError(message, attempt));
+      }
       // The chosen folder may have been deleted in another tab; reload the list.
       outputFolders.refresh();
       if (error.message === SUBMISSION_PAUSED_MESSAGE) {
@@ -2195,7 +2283,7 @@ function Workspace({
     }
   }
 
-  async function setRunAutoRetry(runId, enabled) {
+  async function setRunAutoRetry(runId, enabled, revision) {
     if (!runId || retryChangeRef.current) return false;
     if (activeRunIdRef.current === runId) clearTaskTimers();
     retryChangeRef.current = runId;
@@ -2205,7 +2293,7 @@ function Workspace({
       const updated = await apiRequest(`/agent/runs/${encodeURIComponent(runId)}/auto-retry`, {
         method: 'PATCH',
         authToken: auth?.token,
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify(enabled && Number.isSafeInteger(revision) ? { enabled, expectedRevision: revision } : { enabled }),
         requestPolicy: { requestLabel: '更新自动重试', timeoutMs: 12000 },
       });
       if (activeRunIdRef.current === runId && !submissionInFlightRef.current) {
@@ -2242,7 +2330,7 @@ function Workspace({
     restoreDraftRequestRef.current += 1;
     setRestoringProjectId('');
     clearTaskTimers();
-    submissionAttemptRef.current = { signature: '', key: '' };
+    submissionAttemptRef.current = null;
     const fresh = { ...defaultDraft(), ...creationDraftFromDefaults(creationDefaults, modelSettings.availability, isAdmin) };
     window.clearTimeout(undoTimer.current);
     clearedDraft?.previous.references.forEach(releaseReference);
@@ -2662,16 +2750,26 @@ function Workspace({
               </div>
             ) : null}
             {autoRetry?.canStart && !autoRetry.enabled ? (
-              <button
-                aria-busy={retryChangingRunId === activeRunId}
-                className="single-result-action"
-                disabled={Boolean(retryChangingRunId)}
-                onClick={() => setRunAutoRetry(activeRunId, true)}
-                type="button"
-              >
-                {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
-                自动重试
-              </button>
+              <>
+                <p id="workspace-retry-price" className="single-stage-copy">
+                  沿用原任务的参数和素材。
+                  {Number.isSafeInteger(autoRetry.revision) && Number.isSafeInteger(activeProject.creditCost)
+                    ? (activeProject.creditCost > 0 ? `每次最多扣 ${activeProject.creditCost} 积分。` : '需要积分时会暂停。')
+                    : '每次提交可能扣除积分。'}
+                  失败后继续尝试，可随时停止。
+                </p>
+                <button
+                  aria-busy={retryChangingRunId === activeRunId}
+                  aria-describedby="workspace-retry-price"
+                  className="single-result-action"
+                  disabled={Boolean(retryChangingRunId)}
+                  onClick={() => setRunAutoRetry(activeRunId, true, autoRetry.revision)}
+                  type="button"
+                >
+                  {retryChangingRunId === activeRunId ? <Loader2 className="spin" size={16} /> : <RotateCcw size={16} />}
+                  自动重试
+                </button>
+              </>
             ) : null}
             {autoRetry?.attempts > 0 ? (
               <p className="single-stage-copy">已重试 {autoRetry.attempts} 次</p>
@@ -2740,6 +2838,7 @@ function Workspace({
                 pricing={billing?.pricing}
                 run={activeProject}
                 token={auth?.token}
+                userId={auth?.user?.id}
               />
             </div>
           ) : null}
@@ -2900,6 +2999,15 @@ function Workspace({
     </>
   );
 
+  const taskTypeProps = {
+    disabled: runLocked,
+    isAvailable: (value) => isTaskAvailable(value, modelSettings.availability),
+    lockMessage: (value) => taskLockMessage(value, modelSettings.availability),
+    onChange: applyTaskType,
+    options: taskTypeOptions,
+    value: taskType,
+  };
+
   return (
     <div className={`workspace-shell ${desktop ? 'dt-shell dt-workspace' : ''} ${isPhone ? 'has-mobile-tabbar' : ''}`}>
       {desktop ? desktopChrome({
@@ -3010,6 +3118,7 @@ function Workspace({
         onSwitchReferenceMode={handleReferenceMode}
         onUseInComposer={handleUseAssetInComposer}
         onSendToAgent={handleSendAssetToAgent}
+        agentTarget="AI 导演"
         onAssetDeleted={handlePanelAssetDeleted}
         onAssetsChange={handleLibraryAssetsChange}
       />
@@ -3055,14 +3164,7 @@ function Workspace({
               <h1>你好，想创作什么？</h1>
             </div> : null}
 
-            <TaskTypeSwitch
-              disabled={runLocked}
-              isAvailable={(value) => isTaskAvailable(value, modelSettings.availability)}
-              lockMessage={(value) => taskLockMessage(value, modelSettings.availability)}
-              onChange={applyTaskType}
-              options={taskTypeOptions}
-              value={taskType}
-            />
+            {!desktop ? <TaskTypeSwitch {...taskTypeProps} /> : null}
 
             <div
               className={`single-composer is-${composerSize} ${assetDropActive ? 'asset-drop-active' : ''}`}
@@ -3326,6 +3428,7 @@ function Workspace({
 
             {desktop ? (
               <div className="dt-composer-foot">
+                <DesktopTaskTypePicker {...taskTypeProps} />
                 <FolderPicker
                   disabled={runLocked}
                   folders={outputFolders.folders}
@@ -3500,6 +3603,8 @@ function Workspace({
             requestedConversation={agentConversationRequest}
             onHistoryChange={desktop ? setDesktopAgentHistory : undefined}
             pendingAssets={agentAssetQueue}
+            localLibrary={localLibrary}
+            onLocalModeChange={setLocalAgentSelected}
             onPendingAssetsTaken={handleClearPendingAssets}
             pendingInspiration={agentInspiration}
             onPendingInspirationTaken={clearAgentInspiration}

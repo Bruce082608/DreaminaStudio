@@ -41,6 +41,18 @@ class AccountTestBase(StudioActionTestBase, unittest.TestCase):
 
 
 class SettingsApiTest(AccountTestBase):
+    def test_notification_patches_keep_other_devices_choices_without_storing_capabilities(self):
+        first = self.save_settings(notifications={"taskFailed": False, "lowBalance": False})
+        second = self.save_settings(notifications={"taskCompleted": False})
+        self.assertEqual(second["notifications"], {
+            "taskCompleted": False, "taskFailed": False, "lowBalance": False,
+        })
+        self.assertTrue(first["supportsNotificationPatch"])
+        self.assertTrue(second["supportsNotificationPatch"])
+        loaded = self.client.get("/auth/me/settings", headers=headers_for(self.user)).json()
+        self.assertEqual(loaded, second)
+        self.assertNotIn("supportsNotificationPatch", self.store.get_user(user_id=self.user.id)["settings"])
+
     def test_defaults_then_partial_updates_are_kept(self):
         response = self.client.get("/auth/me/settings", headers=headers_for(self.user))
         self.assertEqual(response.status_code, 200)
@@ -228,7 +240,9 @@ class TaskNotificationTest(AccountTestBase):
         agent_service.persist_agent_run(failed)
         self.assertEqual(self.notifications("task_failed"), [])
 
-        asyncio.run(run_retries._finish(failed, "原任务参数已无法重新提交"))
+        with self.store.connection() as connection:
+            revision = self.store.retry_revision(run.id, connection=connection)
+        asyncio.run(run_retries._finish(failed, revision, "原任务参数已无法重新提交"))
         self.assertEqual(len(self.notifications("task_failed")), 1)
 
 

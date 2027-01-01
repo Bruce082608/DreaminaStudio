@@ -71,7 +71,7 @@ fun ArtworkGalleryCard(
         else -> null
     }
     val imageRequest = remember(context, previewUrl) {
-        previewUrl?.let { url -> ImageRequest.Builder(context).data(url).crossfade(true).build() }
+        previewUrl?.let { url -> ImageRequest.Builder(context).data(url).crossfade(false).build() }
     }
     val shape = RoundedCornerShape(12.dp)
     Surface(
@@ -96,9 +96,9 @@ fun ArtworkGalleryCard(
                     ) {
                         Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = colors.dangerInk)
                         Text("生成失败", style = MaterialTheme.typography.labelLarge, color = colors.dangerInk)
-                        if (!run.error.isNullOrBlank()) {
+                        run.displayError?.let { message ->
                             Text(
-                                text = run.error.orEmpty(),
+                                text = message,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.dangerInk,
                                 textAlign = TextAlign.Center,

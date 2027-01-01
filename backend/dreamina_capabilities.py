@@ -737,15 +737,22 @@ def _validate_media_counts(request: GenerationRequest) -> None:
 
 ARK_REFERENCE_VIDEO_DURATION = (2.0, 15.0)
 ARK_REFERENCE_VIDEO_TOTAL_SECONDS = 15.0
+NOVEL_REFERENCE_VIDEO_DURATION = {"novel_seedance2.0fast_vip": (1.8, 15.2)}
+NOVEL_REFERENCE_VIDEO_TOTAL_SECONDS = {"novel_wan3.0": 15.0}
 
 
 PER_SECOND_VIDEO_INPUT_PROVIDERS = {ARK_PROVIDER: "方舟", MINIMAX_PROVIDER: "MiniMax", ZEXI_PROVIDER: "泽西"}
 
 
 def _validate_external_provider_media(request: GenerationRequest) -> None:
+    if not (request.video_count or request.reference_video_durations):
+        return
     provider = provider_for_model(request.model)
+    if provider == NOVEL_PROVIDER:
+        _validate_novel_reference_video_durations(request)
+        return
     label = PER_SECOND_VIDEO_INPUT_PROVIDERS.get(provider)
-    if not label or not (request.video_count or request.reference_video_durations):
+    if not label:
         return
     try:
         durations = [float(value) for value in request.reference_video_durations]
@@ -764,6 +771,22 @@ def _validate_external_provider_media(request: GenerationRequest) -> None:
         raise CapabilityError(f"{label}通道的每个参考视频时长必须在 {minimum:g}-{maximum:g} 秒之间")
     if total_limit is not None and sum(durations) > total_limit:
         raise CapabilityError(f"{label}通道的参考视频总时长不能超过 {total_limit:g} 秒")
+
+
+def _validate_novel_reference_video_durations(request: GenerationRequest) -> None:
+    bounds = NOVEL_REFERENCE_VIDEO_DURATION.get(request.model)
+    total_limit = NOVEL_REFERENCE_VIDEO_TOTAL_SECONDS.get(request.model)
+    if bounds is None and total_limit is None:
+        return
+    # Older uploads can lack duration metadata. Reject proven violations and
+    # let the provider validate any reference whose duration is unknown.
+    known_durations = [value for value in request.reference_video_durations if value > 0]
+    if bounds is not None:
+        minimum, maximum = bounds
+        if any(not minimum <= value <= maximum for value in known_durations):
+            raise CapabilityError(f"所选即梦模型的单个参考视频时长必须在 {minimum:g}-{maximum:g} 秒之间")
+    if total_limit is not None and sum(known_durations) > total_limit:
+        raise CapabilityError(f"所选即梦模型的参考视频总时长不能超过 {total_limit:g} 秒")
 
 
 def _validate_multiframe(request: GenerationRequest) -> GenerationRequest:

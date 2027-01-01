@@ -208,10 +208,10 @@ fun CreateScreen(
             emptyList()
         } else {
             buildList {
-                uiState.imageRefs.forEachIndexed { idx, item ->
+                uiState.imageRefs.forEach { item ->
                     add(
                         MentionChipItem(
-                            tag = CreateDraftReducer.buildMentionTag("image", idx + 1),
+                            tag = "@" + item.imageRole,
                             mediaType = "image",
                             name = item.name,
                         ),

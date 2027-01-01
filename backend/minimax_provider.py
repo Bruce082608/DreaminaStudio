@@ -10,7 +10,6 @@ Official references (checked 2026-11-12): platform.minimax.cn video generation
 guide, API reference and price overview.
 """
 import asyncio
-import json
 import logging
 import re
 import time
@@ -28,7 +27,10 @@ try:
     from .dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from .provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
+    from .provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
+    from .provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
@@ -36,7 +38,10 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from dreamina_capabilities import MINIMAX_PROVIDER, MINIMAX_VIDEO_MODELS
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from provider_errors import ExternalProviderBusy, ExternalProviderError, ExternalTaskPending
-    from provider_media import download_to, image_url_for, is_mp4, reference_prompt, signed_provider_media_url
+    from provider_submission import (
+        check_poll_receipt, poll_headers, post_paid_task, submission_headers, task_payload, task_receipt,
+    )
+    from provider_media import download_to, image_url_for, reference_prompt, signed_provider_media_url
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -264,14 +269,6 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
 
-def _parse_json(response: httpx.Response) -> Dict[str, Any]:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _error_parts(payload: Dict[str, Any]) -> Tuple[str, str]:
     """(internal code, message) from the error envelope, task error or base_resp."""
     error = payload.get("error")
@@ -347,39 +344,31 @@ def classify_task_failure(task: Dict[str, Any]) -> ExternalProviderError:
     return error
 
 
-async def _create_task(body: Dict[str, Any]) -> str:
-    try:
-        async with _client() as client:
-            response = await client.post("/v2/video_generation", json=body, headers=_auth_headers())
-    except httpx.TimeoutException as exc:
-        logger.warning("MiniMax task creation timed out; the task may still have been created: %s", exc)
-        raise ExternalProviderError(
-            "MiniMax 提交超时，稍后自动重试", reason=str(exc), code="SubmitTimeout",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise ExternalProviderError(
-            "无法连接 MiniMax 服务，稍后自动重试", reason=str(exc), code="NetworkError",
-            retryable=True, retry_delay_seconds=15.0,
-        ) from exc
-    payload = _parse_json(response)
-    code, message = _error_parts(payload)
-    if response.status_code >= 400 or code:
-        raise classify_minimax_error(response.status_code, code, message, result=payload)
-    task_id = str(payload.get("task_id") or "").strip()
-    if not task_id:
-        raise ExternalProviderError(
-            "MiniMax 未返回任务编号", reason=json.dumps(payload, ensure_ascii=False)[:500], code="MissingTaskId",
+async def _create_task(
+    body: Dict[str, Any], *, before_submit: Optional[Callable[[], Awaitable[Any]]] = None, shot: Any = None,
+) -> str:
+    async with _client() as client:
+        response = await post_paid_task(
+            client, "/v2/video_generation", label="MiniMax", body=body,
+            headers=submission_headers(shot, "minimax", _auth_headers()), before_submit=before_submit,
         )
-    return task_id
+    payload = task_payload(response, submission=True)
+    status = response.status_code
+    code, message = _error_parts(payload)
+    if not (payload.get("task_id") or payload.get("id")) and (
+        (400 <= status < 500 and status != 408) or status == 529 or (response.is_success and code)
+    ):
+        raise classify_minimax_error(status, code, message, result=payload)
+    return task_receipt("MiniMax", status, payload.get("task_id"), payload.get("id"))
 
 
-async def get_minimax_task(task_id: str) -> Tuple[int, Dict[str, Any]]:
+async def get_minimax_task(task_id: str, *, shot: Any = None) -> Tuple[int, Dict[str, Any]]:
+    headers = poll_headers(shot, "minimax", task_id, _auth_headers)
     async with _client() as client:
         response = await client.get(
-            f"/v2/query/video_generation/{quote(task_id, safe='')}", headers=_auth_headers(),
+            f"/v2/query/video_generation/{quote(task_id, safe='')}", headers=headers,
         )
-    return response.status_code, _parse_json(response)
+    return response.status_code, task_payload(response)
 
 
 async def _collect_success(
@@ -394,15 +383,14 @@ async def _collect_success(
     content = task.get("content") if isinstance(task.get("content"), dict) else {}
     video_url = str(content.get("url") or "").strip()
     if not video_url:
-        raise ExternalProviderError("MiniMax 任务成功但未返回视频地址", code="MissingVideoUrl", submit_id=task_id, result=task)
+        raise ExternalTaskPending(task_id, "MiniMax 已完成生成，等待原任务提供下载地址", status="succeeded")
     destination = Path(output_dir) / f"minimax-{re.sub(r'[^A-Za-z0-9_-]', '', task_id)[:80]}.mp4"
     try:
         await download_to(video_url, destination)
-    except httpx.HTTPError as exc:
-        raise ExternalTaskPending(task_id, "MiniMax 视频下载暂时失败，将重新查询原任务", status="succeeded", detail=str(exc)) from exc
-    if not is_mp4(destination) or destination.stat().st_size == 0:
-        destination.unlink(missing_ok=True)
-        raise ExternalTaskPending(task_id, "MiniMax 视频文件不完整，将重新下载", status="succeeded", detail="invalid mp4")
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise ExternalTaskPending(
+            task_id, "MiniMax 视频下载暂时失败，将重新查询原任务", status="succeeded", detail=type(exc).__name__,
+        ) from exc
     usage = task.get("usage") if isinstance(task.get("usage"), dict) else {}
     if usage:
         tokens = usage.get("total_tokens")
@@ -430,18 +418,16 @@ async def wait_for_minimax_task(
     last_status: Optional[str] = None
     while True:
         try:
-            status_code, payload = await get_minimax_task(task_id)
-        except httpx.HTTPError as exc:
-            raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=str(exc)) from exc
+            status_code, payload = await get_minimax_task(task_id, shot=shot)
+        except httpx.HTTPError:
+            raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务") from None
         task = payload.get("task") if isinstance(payload.get("task"), dict) else None
-        if status_code >= 400 or task is None:
-            code, message = _error_parts(payload)
-            if status_code == 404 or "invalid task_id" in message.lower():
-                raise ExternalProviderError("MiniMax 任务不存在或已超过 7 天查询期限", code="TaskNotFound", submit_id=task_id, result=payload)
-            error = classify_minimax_error(status_code, code, message, submit_id=task_id, result=payload)
-            if isinstance(error, ExternalProviderBusy) or getattr(error, "retryable", False) or status_code < 400:
-                raise ExternalTaskPending(task_id, "MiniMax 任务状态查询暂时异常，将继续查询原任务", detail=f"{code}: {message}")
-            raise error
+        check_poll_receipt(
+            "MiniMax", task_id, status_code, payload.get("task_id"),
+            (task or {}).get("id"), (task or {}).get("task_id"),
+        )
+        if task is None:
+            raise ExternalTaskPending(task_id, "MiniMax 查询未返回任务状态，将继续查询原任务")
         task_status = str(task.get("status") or "").lower() or "querying"
         if task_status != last_status and on_update:
             await on_update(JimengCliTaskUpdate(submit_id=task_id, status=task_status))
@@ -470,6 +456,7 @@ async def generate_minimax_media(
     audio_paths: Iterable[Path] = (),
     image_labels: Iterable[str] = (),
     output_dir: Path,
+    before_submit: Optional[Callable[[], Awaitable[Any]]] = None,
     on_submit: Optional[Callable[[str], Awaitable[Any]]] = None,
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]] = None,
     timeout_seconds: float = 1800,
@@ -495,7 +482,7 @@ async def generate_minimax_media(
             ratio=run.ratio,
             duration=int(scene.duration or run.duration or 5),
         )
-        task_id = await _create_task(body)
+        task_id = await _create_task(body, before_submit=before_submit, shot=shot)
         logger.info("MiniMax task %s created for run %s scene %s (%s %s).", task_id, run.id, scene.id, model, resolution)
         if on_submit:
             await on_submit(task_id)

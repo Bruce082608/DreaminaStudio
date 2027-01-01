@@ -19,7 +19,8 @@ try:
     from .jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from .media_probe import probe_image_size
     from .provider_errors import ExternalProviderError, ExternalTaskPending
-    from .state_store import RecordNotFoundError
+    from .provider_media import is_mp4
+    from .state_store import IdempotencyConflictError
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
@@ -27,7 +28,8 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from jimeng_cli import JimengCliResult, JimengCliTaskUpdate
     from media_probe import probe_image_size
     from provider_errors import ExternalProviderError, ExternalTaskPending
-    from state_store import RecordNotFoundError
+    from provider_media import is_mp4
+    from state_store import IdempotencyConflictError
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -136,13 +138,21 @@ def notify_job_changed(job_id: str) -> None:
         waiter.set()
 
 
+async def _wait(event: asyncio.Event, timeout: float) -> None:
+    # wait_for(event.wait()) can swallow task cancellation when a claim or
+    # progress signal wakes the inner task in the same event-loop turn.
+    timer = asyncio.get_running_loop().call_later(timeout, event.set)
+    try:
+        await event.wait()
+    finally:
+        timer.cancel()
+
+
 async def wait_for_new_job(timeout: float) -> None:
     waiter = _LoopEvent()
     _job_waiters.add(waiter)
     try:
-        await asyncio.wait_for(waiter.event.wait(), timeout=timeout)
-    except asyncio.TimeoutError:
-        pass
+        await _wait(waiter.event, timeout)
     finally:
         _job_waiters.discard(waiter)
 
@@ -177,15 +187,20 @@ def wan22_job_spec(task_type: str, ratio: str, image_paths: Iterable[Path]) -> D
     raise ExternalProviderError("本地 Wan2.2 仅支持文生视频与图生视频", code="UnsupportedTask")
 
 
+def _bound_job(run, scene_id, **options):
+    try:
+        return get_state_store().bind_worker_job(
+            provider=COMFYUI_PROVIDER, run_id=run.id, scene_id=scene_id, user_id=run.userId, **options,
+        )
+    except IdempotencyConflictError as exc:
+        raise ExternalProviderError(str(exc), code="LocalJobMismatch") from exc
+
+
 def create_local_job(*, run: Any, scene: Any, task_type: str, image_paths: Iterable[Path]) -> Dict[str, Any]:
     spec = wan22_job_spec(task_type, run.ratio, image_paths)
-    job = get_state_store().create_worker_job(
-        {
+    job = _bound_job(
+        run, scene.id, create={
             "id": f"wjob-{int(time.time() * 1000)}-{secrets.token_hex(6)}",
-            "provider": COMFYUI_PROVIDER,
-            "runId": run.id,
-            "sceneId": scene.id,
-            "userId": run.userId,
             "template": spec["template"],
             "params": {
                 "prompt": scene.prompt,
@@ -202,21 +217,40 @@ def create_local_job(*, run: Any, scene: Any, task_type: str, image_paths: Itera
     return job
 
 
-def fail_local_job(job_id: str, message: str) -> None:
-    get_state_store().update_worker_job(
-        job_id,
-        expected_statuses=ACTIVE_JOB_STATUSES,
+def fail_local_job(job: Dict[str, Any], message: str) -> bool:
+    updated = get_state_store().update_worker_job(
+        job["id"],
+        expected_statuses=(job["status"],),
+        expected_progress_at=job.get("progressAt"),
         status="failed",
         error=message[:500],
         stage="failed",
     )
-    notify_job_changed(job_id)
+    if updated:
+        notify_job_changed(job["id"])
+    return bool(updated)
 
 
 def _job_result(job: Dict[str, Any]) -> JimengCliResult:
+    try:
+        from .upload_service import fingerprint_video
+    except ImportError:  # pragma: no cover - flat layout fallback
+        from upload_service import fingerprint_video
+
     result_path = Path(str(job.get("resultPath") or ""))
-    if not result_path.is_file():
-        raise ExternalProviderError("本地 ComfyUI 结果文件缺失", code="ResultMissing", submit_id=job["id"])
+    expected = app_config.OUTPUTS_DIR.resolve() / job["runId"] / job["sceneId"] / f"wan22-{job['id']}.mp4"
+    digest = job.get("resultDigest")
+    try:
+        valid = (
+            result_path.is_file() and result_path.resolve() == expected and is_mp4(result_path)
+            and (digest is None or fingerprint_video(result_path)[0] == digest)
+        )
+    except (OSError, ValueError, RuntimeError):
+        valid = False
+    if not valid:
+        raise ExternalTaskPending(
+            job["id"], "本地任务已上传，但文件缺失或内容有变，请检查原文件和存储。", status="succeeded",
+        )
     return JimengCliResult(video_url=str(result_path), files=[str(result_path)], submit_id=job["id"], media_type="video")
 
 
@@ -228,6 +262,21 @@ def _job_failure(job: Dict[str, Any]) -> ExternalProviderError:
     else:
         message = f"本地 ComfyUI 生成失败：{reason[:200]}"
     return ExternalProviderError(message, reason=reason, code="LocalJobFailed", submit_id=job["id"], result=job)
+
+
+def recover_local_result(run, shot, *, expire_reason=None) -> Optional[JimengCliResult]:
+    """Read durable results without a live PC. At expiry, retire active work before refunding."""
+    job = _bound_job(run, shot.id, job_id=shot.externalTaskId, expire_reason=expire_reason)
+    if not job:
+        return None
+    shot.externalTaskId = job["id"]
+    if job["status"] == "succeeded":
+        if getattr(shot, "receivedMediaUnverified", False) and not job.get("resultDigest"):
+            return None
+        return _job_result(job)
+    if job["status"] in {"failed", "cancelled"}:
+        raise _job_failure(job)
+    return None
 
 
 async def generate_local_media(
@@ -247,10 +296,7 @@ async def generate_local_media(
     job: Optional[Dict[str, Any]] = None
     job_id = (getattr(shot, "externalTaskId", None) or "").strip()
     if job_id:
-        try:
-            job = await asyncio.to_thread(store.get_worker_job, job_id)
-        except RecordNotFoundError:
-            job = None
+        job = await asyncio.to_thread(_bound_job, run, scene.id, job_id=job_id)
     if job is None:
         job = await asyncio.to_thread(create_local_job, run=run, scene=scene, task_type=task_type, image_paths=image_paths)
         job_id = job["id"]
@@ -273,7 +319,7 @@ async def generate_local_media(
                 if on_update:
                     await on_update(JimengCliTaskUpdate(submit_id=job_id, status=status))
             if status == "succeeded":
-                return _job_result(job)
+                return await asyncio.to_thread(_job_result, job)
             if status in {"failed", "cancelled"}:
                 raise _job_failure(job)
             now = time.time()
@@ -281,7 +327,8 @@ async def generate_local_media(
                 progress_at = float(job.get("progressAt") or job.get("claimedAt") or now)
                 if now - progress_at > app_config.COMFY_JOB_STALL_SECONDS:
                     message = "本地 ComfyUI 长时间没有进度，任务已取消"
-                    await asyncio.to_thread(fail_local_job, job_id, message)
+                    if not await asyncio.to_thread(fail_local_job, job, message):
+                        continue  # Claim, progress or upload won. Read the current state.
                     raise ExternalProviderError(f"{message}，已自动退回积分", code="LocalJobStalled", submit_id=job_id)
             elif status == "pending":
                 if worker_online(now):
@@ -290,26 +337,20 @@ async def generate_local_media(
                     offline_since = offline_since or now
                     if now - offline_since > app_config.COMFY_JOB_STALL_SECONDS:
                         message = "本地 ComfyUI 通道离线，任务未被领取"
-                        await asyncio.to_thread(fail_local_job, job_id, message)
+                        if not await asyncio.to_thread(fail_local_job, job, message):
+                            continue
                         raise ExternalProviderError(f"{message}，已自动退回积分", code="LocalWorkerOffline", submit_id=job_id)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ExternalTaskPending(job_id, "本地 ComfyUI 任务仍在处理中，将继续等待", status=status)
             event.clear()
-            try:
-                await asyncio.wait_for(event.wait(), timeout=min(JOB_POLL_SECONDS, remaining))
-            except asyncio.TimeoutError:
-                pass
+            await _wait(event, min(JOB_POLL_SECONDS, remaining))
     finally:
         _job_events.pop(job_id, None)
 
 
-async def collect_finished_job(job_id: str) -> JimengCliResult:
-    """Late reconciliation: return a finished result or give up on the job."""
-    job = await asyncio.to_thread(get_state_store().get_worker_job, job_id)
-    if job["status"] == "succeeded":
-        return _job_result(job)
-    if job["status"] in ACTIVE_JOB_STATUSES:
-        await asyncio.to_thread(fail_local_job, job_id, "任务超过生成期限，已取消")
-        job = await asyncio.to_thread(get_state_store().get_worker_job, job_id)
-    raise _job_failure(job)
+def close_legacy_job(run_id: str) -> None:
+    """Older versions could already have refunded a still-active local job."""
+    store = get_state_store()
+    with store.transaction() as connection:
+        store.cancel_worker_jobs(connection, run_id, "任务已退款，已停止处理")

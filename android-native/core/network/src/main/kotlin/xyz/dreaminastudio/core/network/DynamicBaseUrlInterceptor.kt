@@ -9,7 +9,7 @@ import okhttp3.Response
  * to the currently configured upstream ServerConfigStore URL + API prefix.
  */
 class DynamicBaseUrlInterceptor(
-    private val serverConfigStore: ServerConfigStore,
+    private val serverConfigStore: ServerSettings,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {

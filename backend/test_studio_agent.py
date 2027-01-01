@@ -114,11 +114,6 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         self.api_patches = [
             patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
             patch.object(app_config, "DEEPSEEK_API_KEY", "sk-test"),
-            patch.object(
-                studio_agent_routes,
-                "message_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
         ]
         for active_patch in self.api_patches:
             active_patch.start()
@@ -300,6 +295,26 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIn("get_my_balance", dumped)
         self.assertIn("你目前有 120 积分。", dumped)
 
+    def test_revoked_session_cannot_perform_a_delayed_director_tool_call(self):
+        store = main.get_state_store()
+        user = self.alice
+
+        class RevokeDuringReply(ScriptedModel):
+            async def stream(self, messages, info):
+                if not self.seen_messages:
+                    store.update_user_metadata(user.id, increments=["tokenVersion"])
+                async for event in super().stream(messages, info):
+                    yield event
+
+        model = RevokeDuringReply([("create_output_folder", {"name": "迟到的命令"}), "请重新登录。"])
+        body = {**chat_body("conv-revoked-1", [user_message("新建文件夹")]), "executionMode": "auto"}
+        response = self.post_chat(user, body, model)
+        self.assertEqual(response.status_code, 200)
+        outputs = [item["output"] for item in stream_events(response.text) if item["type"] == "tool-output-available"]
+        self.assertIn("重新登录", outputs[0].get("error", ""))
+        with store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM history_folders WHERE user_id=?", (user.id,)).fetchone()[0], 0)
+
     def test_second_turn_uses_server_history_and_ignores_client_history(self):
         self.post_chat(
             self.alice,
@@ -382,13 +397,6 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
         cases = [
             (chat_body("bad id!", [user_message("你好")]), 400),
             (chat_body("conv-empty-1", []), 400),
-            (
-                chat_body(
-                    "conv-long-1",
-                    [user_message("长" * (studio_agent_routes.MAX_USER_MESSAGE_CHARS + 1))],
-                ),
-                400,
-            ),
             ({**chat_body("conv-regen-1", [user_message("你好")], "regenerate-message"), "messageId": "m"}, 400),
             ({"messages": "not-a-list"}, 422),
         ]
@@ -397,24 +405,17 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
                 self.assertEqual(self.post_chat(self.alice, body, scripted).status_code, expected_status)
         self.assertEqual(scripted.seen_messages, [])
 
-    def test_hourly_message_limit(self):
-        limiter = studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=1)
-        with patch.object(studio_agent_routes, "message_limiter", limiter):
-            ok = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("做个视频")]), ScriptedModel(["好"]))
-            limited = self.post_chat(self.alice, chat_body("conv-rate-1", [user_message("生成一张图片")]), ScriptedModel(["好"]))
-        self.assertEqual(ok.status_code, 200)
-        self.assertEqual(limited.status_code, 429)
-        self.assertIn("Retry-After", limited.headers)
-
-    def test_busy_conversation_is_rejected_and_marker_is_released_after_stream(self):
+    def test_overlapping_conversation_markers_are_released_per_stream(self):
         studio_agent_routes.active_conversations.add("conv-busy-1")
         busy = self.post_chat(self.alice, chat_body("conv-busy-1", [user_message("你好")]), ScriptedModel(["好"]))
-        self.assertEqual(busy.status_code, 409)
+        self.assertEqual(busy.status_code, 200)
+        self.assertIn("conv-busy-1", studio_agent_routes.active_conversations)
+        studio_agent_routes.active_conversations.discard("conv-busy-1")
 
         self.post_chat(self.alice, chat_body("conv-release-1", [user_message("帮我拍短片")]), ScriptedModel(["好"]))
         self.assertNotIn("conv-release-1", studio_agent_routes.active_conversations)
 
-    def test_long_conversation_must_start_fresh(self):
+    def test_long_conversation_can_continue(self):
         store = main.get_state_store()
         store.create_studio_conversation(conversation_id="conv-full-1", user_id=self.alice.id, title="长对话")
         store.save_studio_conversation_messages(
@@ -423,8 +424,8 @@ class StudioAgentApiTest(IsolatedDataMixin, unittest.TestCase):
             messages_json="[]",
             message_count=app_config.STUDIO_AGENT_MAX_STORED_MESSAGES,
         )
-        response = self.post_chat(self.alice, chat_body("conv-full-1", [user_message("继续")]), ScriptedModel(["好"]))
-        self.assertEqual(response.status_code, 409)
+        response = self.post_chat(self.alice, chat_body("conv-full-1", [user_message("继续" * 3000)]), ScriptedModel(["好"]))
+        self.assertEqual(response.status_code, 200)
 
 
 class StudioAgentToolTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):

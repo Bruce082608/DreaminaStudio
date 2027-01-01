@@ -49,6 +49,12 @@ enum class DirectorVideoMode(
 }
 
 @Serializable
+enum class DirectorExecutionMode {
+    @SerialName("confirm") CONFIRM,
+    @SerialName("auto") AUTO,
+}
+
+@Serializable
 enum class DirectorModelChoice(
     val raw: String,
     val label: String,
@@ -447,6 +453,9 @@ data class StudioPlanShot(
     val qualityRetakes: Int = 0,
     val approvalRequired: Boolean = false,
     val preferredRunId: String? = null,
+    val reselectTake: Boolean = false,
+    val refundPending: Boolean = false,
+    val manualSettlement: String? = null,
     val takes: List<StudioShotTake> = emptyList(),
     val status: String = "waiting",
     val state: String = "waiting",
@@ -490,8 +499,12 @@ data class StudioActionView(
     val remainingCredits: Int? = null,
     val creditBalance: Int? = null,
     val autoFollow: Boolean = false,
+    val autoExecute: Boolean = false,
+    val retryNotice: String? = null,
     val maxAutoRetries: Int = 30,
     val pauseReason: String? = null,
+    val awaitingRetryFollowup: Boolean = false,
+    val awaitingDelivery: Boolean = false,
     val replacedBy: String? = null,
     val directorBusy: Boolean = false,
     val delivered: Boolean = false,
@@ -515,10 +528,12 @@ data class ActionApprovalPayload(
     val phase: String? = null,
     val expectedCredits: Int? = null,
     val reviewRetries: Int? = null,
+    val expectedUpdatedAt: Double? = null,
 )
 
 @Serializable
 data class ShotEditPayload(
+    val expectedUpdatedAt: Double? = null,
     val title: String? = null,
     val prompt: String? = null,
     val composition: String? = null,
@@ -528,7 +543,8 @@ data class ShotEditPayload(
 
 @Serializable
 data class TakeQuoteResponse(
-    val credits: Int = 0,
+    val credits: Int,
+    val updatedAt: Double? = null,
 )
 
 @Serializable
@@ -536,16 +552,19 @@ data class TakeGeneratePayload(
     val kind: String,
     val expectedCredits: Int,
     val nonce: String,
+    val expectedUpdatedAt: Double,
 )
 
 @Serializable
 data class TakeSelectPayload(
     val runId: String,
+    val expectedUpdatedAt: Double,
 )
 
 @Serializable
 data class AutopilotUpdatePayload(
     val enabled: Boolean,
+    val expectedUpdatedAt: Double? = null,
 )
 
 @Serializable
@@ -576,6 +595,8 @@ data class DirectorChatRequest(
     val reasoningEffort: String = DirectorReasoningEffort.HIGH.raw,
     val videoMode: String = DirectorVideoMode.PRESET.raw,
     val modelChoice: String = DirectorModelChoice.NORMAL.raw,
+    // Omitting this field can inherit another client's automatic spending mode.
+    val executionMode: DirectorExecutionMode = DirectorExecutionMode.CONFIRM,
 )
 
 object DirectorToolLabels {

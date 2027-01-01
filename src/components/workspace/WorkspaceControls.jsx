@@ -128,6 +128,7 @@ const TASK_STAGE_NOTES = {
   provider_retrying: '等待重试',
   late_reconciliation: '已退款，正在找回结果',
   manual_reconciliation: '待人工核对',
+  manual_refunded: '已核实退款',
   local_waiting_worker: '等待领取',
   result_ready: '整理结果中',
 };
@@ -219,6 +220,7 @@ export function SingleDropdownControl({
   const menu = usePresence(isOpen, menuRef);
   const selectedIndex = Math.max(options.findIndex((option) => option.value === value), 0);
   const selectedOption = options[selectedIndex] || options[0];
+  const triggerDescription = selectedOption?.triggerLabel ? selectedOption.description : undefined;
   const triggerLogo = type === 'model' ? providerLogos[selectedOption?.group] : null;
   // Compact triggers have no label, so the choice's own icon says what it is.
   const TriggerIcon = (compact && selectedOption?.icon) || Icon;
@@ -432,6 +434,7 @@ export function SingleDropdownControl({
     >
       <button
         aria-controls={menuId}
+        aria-description={triggerDescription}
         aria-describedby={[describedBy, selectedOption?.riskHint && menuId + '-risk'].filter(Boolean).join(' ') || undefined}
         aria-expanded={isOpen}
         aria-haspopup={grouped ? 'menu' : 'listbox'}
@@ -447,7 +450,7 @@ export function SingleDropdownControl({
         onBlur={!isOpen && selectedOption?.riskHint ? () => setHint(null) : undefined}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
-        title={selectedOption?.riskHint ? undefined : `${label}：${selectedOption?.label || ''}`}
+        title={selectedOption?.riskHint ? undefined : [`${label}：${selectedOption?.label || ''}`, triggerDescription].filter(Boolean).join('\n')}
         type="button"
       >
         {triggerLogo ? (
@@ -458,7 +461,7 @@ export function SingleDropdownControl({
           <TriggerIcon className="single-dropdown-trigger-icon" size={18} aria-hidden="true" />
         )}
         {!compact ? <span>{label}</span> : null}
-        <strong>{selectedOption?.series ? selectedOption.menuLabel : selectedOption?.label}</strong>
+        <strong>{selectedOption?.triggerLabel ?? (selectedOption?.series ? selectedOption.menuLabel : selectedOption?.label)}</strong>
         <ChevronDown className="single-dropdown-chevron" size={14} />
       </button>
 

@@ -5,6 +5,11 @@ import { createUploadKey, createUploadQueue, uploadMedia, validateUploadFile } f
 const policy = { maxFileBytes: { image: 10, video: 200, audio: 30 }, maxTotalBytes: 500 };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+test('picking another reference gets a distinct key even when randomUUID is denied', t => {
+  t.mock.method(globalThis.crypto, 'randomUUID', () => { throw new Error('restricted'); });
+  assert.notEqual(createUploadKey(), createUploadKey());
+});
+
 test('upload limits respect exact boundaries, empty files and smaller total quotas', () => {
   assert.equal(validateUploadFile({ name: 'a', size: 10 }, 'image', policy), '');
   assert.match(validateUploadFile({ name: 'a', size: 11 }, 'image', policy), /大小限制/);

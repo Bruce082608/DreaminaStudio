@@ -17,6 +17,7 @@ import subprocess
 import threading
 from pathlib import Path
 from typing import Optional
+from weakref import WeakValueDictionary
 
 try:
     from . import app_config
@@ -45,7 +46,7 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
 _encode_slots = threading.BoundedSemaphore(MAX_PARALLEL_ENCODES)
-_target_locks: dict[str, threading.Lock] = {}
+_target_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 _target_locks_guard = threading.Lock()
 
 
@@ -128,7 +129,8 @@ def _encode(source: Path, destination: Path) -> bool:
 
 
 def _target_lock(key: str) -> threading.Lock:
-    # One small lock per output file ever asked for; outputs number in thousands.
+    # Holders and waiters keep the lock alive. Guard creation so parallel
+    # misses for the same cover still share a single encoder.
     with _target_locks_guard:
         return _target_locks.setdefault(key, threading.Lock())
 

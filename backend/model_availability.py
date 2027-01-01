@@ -1,6 +1,7 @@
 """Durable, site-wide model listing controls, independent of pricing."""
+import sqlite3
 import time
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -19,6 +20,7 @@ try:
     from .generation_errors import MAINTENANCE_MESSAGE
     from .provider_health import RECOVERY_HINT, locked_models
     from .roles import is_admin_role
+    from .state_store import StateStore
 except ImportError:  # pragma: no cover - flat layout fallback
     from app_config import get_state_store
     from dreamina_capabilities import (
@@ -32,6 +34,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
     from generation_errors import MAINTENANCE_MESSAGE
     from provider_health import RECOVERY_HINT, locked_models
     from roles import is_admin_role
+    from state_store import StateStore
 
 MODEL_AVAILABILITY_KEY = "model-availability-v1"
 # Models added from the official catalog (see ``novel_model_catalog.py``).
@@ -88,13 +91,18 @@ def load_model_availability() -> ModelAvailability:
     return _with_live_state(_parse_availability(get_state_store().get_metadata(MODEL_AVAILABILITY_KEY)))
 
 
-def set_model_availability(model: str, enabled: bool) -> ModelAvailability:
+def set_model_availability(
+    model: str, enabled: bool, *,
+    authorize: Optional[Callable[[StateStore, sqlite3.Connection], object]] = None,
+) -> ModelAvailability:
     if model not in model_ids():
         raise HTTPException(status_code=404, detail="模型不存在")
     store = get_state_store()
     # Read and modify inside one SQLite transaction so simultaneous switches
     # (including switches from different administrators) cannot lose updates.
     with store.transaction() as connection:
+        if authorize is not None:
+            authorize(store, connection)
         settings = _parse_availability(store.get_metadata(MODEL_AVAILABILITY_KEY, connection=connection))
         settings.enabled[model] = enabled
         settings.updatedAt = time.time()

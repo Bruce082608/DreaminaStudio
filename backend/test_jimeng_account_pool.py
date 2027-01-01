@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend import jimeng_login
 from backend.generation_scheduler import GenerationAccount, GenerationScheduler, GenerationTask
-from backend.jimeng_account_pool import JimengAccountPoolService
+from backend.jimeng_account_pool import JimengAccountPoolError, JimengAccountPoolService
 from backend.jimeng_cli import JimengCliOfficialLoginRequired
 from backend.state_store import StateStore
 
@@ -218,6 +218,39 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
         await self.service.stop()
         self.temp_dir.cleanup()
 
+    async def test_shared_profiles_stop_initialization_before_any_account_is_probed(self):
+        shared = self.root / "private-folder"
+        for label, accounts in (
+            ("normalized", [GenerationAccount(id="group/a"), GenerationAccount(id="group a")]),
+            ("home", [GenerationAccount(id=i, env={"HOME": str(shared)}) for i in ("left", "right")]),
+            ("token", [GenerationAccount(id=i, env={"TOKEN_POOL_FILE": str(shared / "pool")})
+                       for i in ("left", "right")]),
+        ):
+            with self.subTest(label=label):
+                store = StateStore(self.root / (label + ".sqlite3"))
+                pool = JimengAccountPoolService(
+                    store_factory=lambda: store, accounts_dir=self.root / label, configured_accounts=accounts,
+                )
+                with patch.object(pool, "refresh_account", AsyncMock()) as refresh:
+                    with self.assertRaises(JimengAccountPoolError) as failure:
+                        await pool.initialize()
+                    refresh.assert_not_awaited()
+                self.assertNotIn(str(shared), str(failure.exception))
+                self.assertFalse(store.list_jimeng_accounts())
+                self.assertFalse(shared.exists())
+
+    async def test_environment_account_cannot_silently_adopt_an_admin_profile(self):
+        existing = self.service.create_account(display_name="old", region="cn", actor="admin@example.test")
+        configured = GenerationAccount(id="added", env={"HOME": existing["homeDir"]})
+        pool = JimengAccountPoolService(
+            store_factory=lambda: self.store, accounts_dir=self.service.accounts_dir, configured_accounts=[configured],
+        )
+        with patch.object(pool, "refresh_account", AsyncMock()) as refresh:
+            with self.assertRaises(JimengAccountPoolError):
+                await pool.initialize()
+            refresh.assert_not_awaited()
+        self.assertEqual(self.store.list_jimeng_accounts(), [existing])
+
     async def test_implicit_primary_account_reuses_authenticated_cli_home(self):
         runtime_home = self.root / "runtime-home"
         token_pool = runtime_home / ".jimeng" / "token-pool.json"
@@ -276,6 +309,8 @@ class JimengAccountPoolServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(migrated["homeDir"], str(runtime_home.resolve()))
         runtime = service.runtime_accounts()[0]
         self.assertEqual(runtime.env["HOME"], str(runtime_home.resolve()))
+        self.assertEqual(runtime.env["USERPROFILE"], str(runtime_home.resolve()))
+        self.assertEqual(runtime.env["XDG_DATA_HOME"], str(runtime_home.resolve() / ".local" / "share"))
         self.assertEqual(
             runtime.env["JIMENG_BROWSER_COOKIES_FILE"],
             str((runtime_home / ".jimeng" / "browser-cookies.json").resolve()),

@@ -65,6 +65,7 @@ function AssetTile({
   onUseInComposer,
   onPreview,
   onSendToAgent,
+  agentTarget,
   onRename,
   onDelete,
   onRetry,
@@ -159,8 +160,8 @@ function AssetTile({
           <button
             type="button"
             onClick={() => onSendToAgent(asset)}
-            title="发给 AI 导演"
-            aria-label={`将 ${asset.name} 发给 AI 导演`}
+            title={`发给 ${agentTarget}`}
+            aria-label={`将 ${asset.name} 发给 ${agentTarget}`}
           >
             <Bot size={13} />
           </button>
@@ -393,6 +394,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   onSwitchReferenceMode,
   onUseInComposer,
   onSendToAgent,
+  agentTarget = 'AI 导演',
   onAssetDeleted,
   onAssetsChange,
 }) {
@@ -455,8 +457,8 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
   }, [refresh, revision]);
 
   useEffect(() => {
-    onAssetsChange?.(assets.filter((item) => item.status === 'ready'));
-  }, [assets, onAssetsChange]);
+    onAssetsChange?.(assets.filter((item) => item.status === 'ready'), { loading, error: loadError });
+  }, [assets, loading, loadError, onAssetsChange]);
 
   useEffect(() => () => {
     previewUrls.current.forEach((url) => URL.revokeObjectURL(url));
@@ -1042,6 +1044,7 @@ const AssetLibraryPanel = memo(function AssetLibraryPanel({
                 onUseInComposer={onUseInComposer}
                 onPreview={setPreviewAssetId}
                 onSendToAgent={onSendToAgent}
+                agentTarget={agentTarget}
                 onRename={renameAsset}
                 onDelete={deleteAsset}
                 onRetry={uploadOne}

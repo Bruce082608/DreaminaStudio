@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, billing as billing_models, email_service, main, recharge_codes
+from backend import app_config, billing as billing_models, deps, email_service, main, recharge_codes
 from backend.email_service import EmailDeliveryReceipt
 
 
@@ -29,6 +29,8 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.patches = [
             patch.object(app_config, "DATA_DIR", self.data_dir),
             patch.object(app_config, "DATABASE_URL", ""),
+            patch.object(app_config, "PRICING_FILE", ""),
+            patch.object(app_config, "SETTINGS_FILE", self.data_dir / "agent_settings.json"),
             patch.object(app_config, "USERS_FILE", self.data_dir / "users.json"),
             patch.object(
                 app_config,
@@ -94,6 +96,118 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         )
         main.save_users({user.email: user})
         return user
+
+    def test_revocation_after_admin_authentication_blocks_sensitive_writes(self):
+        actor = self.add_user(user_id="stale-root", email="root@example.test", role="super_admin")
+        member = self.add_user(user_id="target", email="target@example.test")
+        store = main.get_state_store()
+        grant = {"amount": 25, "reason": "本地测试补发", "idempotencyKey": "stale-grant"}
+        package = {"credits": 100, "priceCny": 4}
+        root_headers = self.auth_headers(actor.email)
+        self.assertEqual(self.client.put(
+            "/admin/recharge-packages/starter_100", headers=root_headers, json=package,
+        ).status_code, 200)
+        batch = {"packageId": "starter_100", "quantity": 1, **package}
+        code = self.client.post("/admin/recharge-codes/batches", headers=root_headers, json=batch).json()["codes"][0]
+        pricing = self.client.get("/admin/pricing", headers=root_headers).json()
+        before_file = app_config.get_pricing_file_path().read_bytes()
+        before_control = self.client.get("/submission-control").json()
+        model = "seedance2.0fast"
+        listed = self.client.get("/models/availability").json()["enabled"][model]
+        previous_check = deps._require_admin_2fa_if_enforced
+
+        def revoke_after_check(user):
+            previous_check(user)
+            store.update_user_metadata(user.id, increments=["tokenVersion"])
+
+        for method, path, payload in [
+            ("POST", "/admin/billing/self-grant", grant),
+            ("POST", "/admin/users/target/credits", grant),
+            ("PUT", "/admin/users/target/role", {"role": "admin"}),
+            ("POST", "/admin/users/target/revoke-sessions", None),
+            ("PATCH", f"/admin/models/availability/{model}", {"enabled": not listed}),
+            ("PUT", "/admin/agent/config", {"jimengMode": "mock", "jimengModel": model, "jimengRegion": "cn"}),
+            ("PUT", "/admin/notification-config", {"qqBotEnabled": False}),
+            ("PUT", "/admin/submission-control", {
+                "paused": True, "registrationEnabled": False, "rechargeEnabled": False,
+            }),
+            ("POST", "/admin/notifications", {
+                "audience": "user", "recipientUserId": member.id, "title": "测试提醒",
+                "message": "请查看任务记录", "idempotencyKey": "stale-notification",
+            }),
+            ("POST", "/admin/recharge-codes/batches", batch),
+            ("POST", "/admin/recharge-codes/revoke", {"code": code}),
+            ("PUT", "/admin/pricing", pricing),
+            ("PUT", "/admin/pricing/snapshot", {"version": 1, "pricing": pricing}),
+            ("PUT", "/admin/recharge-packages/starter_100", {"credits": 150, "priceCny": 6}),
+            ("PATCH", "/admin/recharge-packages/starter_100/enabled", {"enabled": False}),
+        ]:
+            with self.subTest(path=path):
+                current = store.get_user(user_id=actor.id)
+                token = main.create_auth_token(actor.email, current.get("tokenVersion", 0))
+                with patch.object(deps, "_require_admin_2fa_if_enforced", side_effect=revoke_after_check):
+                    response = self.client.request(method, path, headers={"Authorization": f"Bearer {token}"}, json=payload)
+                self.assertEqual(response.status_code, 401)
+        self.assertEqual(store.get_user(user_id=actor.id)["creditBalance"], actor.creditBalance)
+        after = store.get_user(user_id=member.id)
+        self.assertEqual((after["creditBalance"], after["role"], after.get("tokenVersion", 0)), (15, "user", 0))
+        self.assertEqual(store.list_credit_transactions(), [])
+        self.assertEqual(self.client.get("/submission-control").json(), before_control)
+        self.assertEqual(self.client.get("/models/availability").json()["enabled"][model], listed)
+        self.assertFalse(app_config.SETTINGS_FILE.exists())
+        self.assertFalse(app_config.NOTIFICATION_SETTINGS_FILE.exists())
+        self.assertEqual(self.client.get("/notifications", headers=self.auth_headers(member.email)).json(), [])
+        self.assertEqual(len(recharge_codes.list_recharge_code_batches()), 1)
+        self.assertEqual(app_config.get_pricing_file_path().read_bytes(), before_file)
+        response = self.client.post("/billing/redeem", headers=self.auth_headers(member.email), json={"code": code})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_notification_config_waits_for_validation_before_final_permission_check(self):
+        actor = self.add_user(user_id="notice-admin", email="notice-admin@example.test", role="admin")
+        store = main.get_state_store()
+        path = "/admin/notification-config"
+        headers = self.auth_headers(actor.email)
+        saved = self.client.put(path, headers=headers, json={"qqBotEnabled": False})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        before = app_config.NOTIFICATION_SETTINGS_FILE.read_bytes()
+
+        async def rotate_during_validation(settings, *, force_refresh):
+            self.assertTrue(force_refresh)
+            store.update_user_metadata(actor.id, increments=["tokenVersion"])
+            return "mock-result"
+
+        with patch("backend.routes.admin_routes.get_qq_bot_access_token", side_effect=rotate_during_validation):
+            response = self.client.put(path, headers=headers, json={
+                "qqBotEnabled": True, "qqBotAppId": "local-fixture",
+                "qqBotClientSecret": "unused-fixture", "qqBotGroupOpenId": "local-only",
+            })
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertEqual(app_config.NOTIFICATION_SETTINGS_FILE.read_bytes(), before)
+
+    def test_redeem_after_session_rotation_leaves_the_code_unused(self):
+        actor = self.add_user(user_id="issuer", email="issuer@example.test", role="super_admin")
+        buyer = self.add_user(user_id="buyer", email="buyer@example.test")
+        store = main.get_state_store()
+        admin_headers = self.auth_headers(actor.email)
+        package = {"credits": 100, "priceCny": 4}
+        self.client.put("/admin/recharge-packages/starter_100", headers=admin_headers, json=package)
+        batch = {"packageId": "starter_100", "quantity": 1, **package}
+        code = self.client.post("/admin/recharge-codes/batches", headers=admin_headers, json=batch).json()["codes"][0]
+        redeem = recharge_codes.redeem_recharge_code
+
+        def rotated(payload, user):
+            store.update_user_metadata(user.id, increments=["tokenVersion"])
+            return redeem(payload, user)
+
+        with patch.object(recharge_codes, "redeem_recharge_code", side_effect=rotated):
+            response = self.client.post("/billing/redeem", headers=self.auth_headers(buyer.email), json={"code": code})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(store.get_user(user_id=buyer.id)["creditBalance"], buyer.creditBalance)
+        self.assertEqual(store.list_credit_transactions(user_id=buyer.id), [])
+        token = main.create_auth_token(buyer.email, 1)
+        response = self.client.post("/billing/redeem", headers={"Authorization": f"Bearer {token}"}, json={"code": code})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(store.get_user(user_id=buyer.id)["creditBalance"], buyer.creditBalance + 100)
 
     def test_admin_funding_pages_filter_before_limiting_results(self):
         admin = self.add_user(user_id="ledger-admin", email="operator@example.org", role="admin")
@@ -1159,6 +1273,27 @@ class BackendSecurityRegressionTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         stored_user = main.get_state_store().get_user(email=user.email)
         self.assertTrue(stored_user["passwordHash"].startswith("$argon2id$"))
+
+    def test_allowed_web_client_can_validate_the_range_of_a_signed_download(self):
+        output = self.outputs_dir / "range.mp4"
+        output.write_bytes(b"full content")
+        url = main.sign_output_url("/api/outputs/range.mp4").removeprefix("/api")
+        origin = "http://localhost:5173"
+        preflight = self.client.options(url, headers={
+            "Origin": origin, "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization,range",
+        })
+        self.assertEqual(preflight.status_code, 200)
+        for offset, expected in ((0, b"full content"), (5, b"content")):
+            response = self.client.get(url, headers={"Origin": origin, "Range": f"bytes={offset}-"})
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response.content, expected)
+            self.assertEqual(response.headers["content-range"], f"bytes {offset}-11/12")
+            self.assertEqual(response.headers["access-control-allow-origin"], origin)
+            exposed = response.headers.get("access-control-expose-headers", "").lower()
+            self.assertIn("content-range", {header.strip() for header in exposed.split(",")})
+        other = self.client.get(url, headers={"Origin": "https://other.example", "Range": "bytes=0-"})
+        self.assertNotIn("access-control-allow-origin", other.headers)
 
     def test_output_url_accepts_valid_signature_and_rejects_expired_or_tampered(self):
         output_file = self.outputs_dir / "nested" / "final.mp4"

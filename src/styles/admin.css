@@ -487,6 +487,19 @@
 .admin-shell .admin-task-meta .admin-task-author { color: var(--a-text-2); font-weight: 550; }
 .admin-shell .admin-task-meta .admin-task-id { max-width: 14rem; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .admin-task-side { display: grid; justify-items: end; gap: 0.35rem; }
+.admin-shell .admin-manual-refund {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.65rem; margin: 0.6rem 0 0; padding: 0.85rem;
+  min-width: 0; border: 1px solid var(--a-border-strong); border-radius: var(--a-radius-sm);
+  color: var(--a-text); font-size: 0.8rem; overflow-wrap: anywhere;
+}
+.admin-shell .admin-manual-refund legend { font-weight: 600; padding-inline: 0.3rem; }
+.admin-shell .admin-manual-refund strong { color: var(--a-bad); font-weight: 550; }
+.admin-shell .admin-manual-refund textarea {
+  display: block; width: 100%; min-width: 0; margin-top: 0.3rem; padding: 0.5rem; color: inherit; resize: vertical;
+  border: 1px solid var(--a-border-strong); border-radius: var(--a-radius-sm); background: var(--a-sunken);
+}
+.admin-shell .admin-manual-refund input { margin-inline-end: 0.4rem; }
+.admin-shell .admin-manual-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
 .admin-task-side time { color: var(--a-faint); font-size: 0.72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .admin-shell .admin-task-queue-grid { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.15rem 0 0; padding: 0; }

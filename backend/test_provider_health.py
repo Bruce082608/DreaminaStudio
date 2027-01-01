@@ -200,6 +200,7 @@ class ProviderHealthTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
             provider_health.record_failure("novel", "novel:a1", "novel_wan3.0", detail)
         self.assertEqual(provider_health.describe_locks(), [])
 
+    @patch.object(app_config, "NOVEL_NATIVE_WINDOWS", False)  # independent per-HOME credentials
     def test_novel_lane_locks_only_when_every_account_is_out_of_credits(self):
         self.add_novel_account("n1", novelCredit=20)
         self.add_novel_account("n2", novelCredit=20)

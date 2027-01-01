@@ -69,6 +69,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +77,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +101,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -148,6 +151,10 @@ fun DirectorScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.setForeground(true)
+        onPauseOrDispose { viewModel.setForeground(false) }
+    }
     val colors = DreaminaTheme.colors
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -208,7 +215,7 @@ fun DirectorScreen(
     }
 
     val pinnedPlanView = uiState.pinnedPlanActionId?.let { uiState.actionViews[it] }
-        ?.takeIf { it.kind == "generation_plan" }
+        ?.takeIf { !uiState.isLoadingConversation && it.kind == "generation_plan" }
 
     var topChromeHeightPx by remember { mutableIntStateOf(0) }
     var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
@@ -234,7 +241,7 @@ fun DirectorScreen(
                     activeConversationId = uiState.conversationId,
                     isLoading = uiState.isLoadingConversations,
                     onSelect = viewModel::openConversation,
-                    onNewConversation = viewModel::newConversation,
+                    onNewConversation = viewModel::requestNewConversation,
                     onTogglePin = viewModel::togglePinConversation,
                     onRename = viewModel::renameConversation,
                     onDelete = viewModel::deleteConversation,
@@ -260,7 +267,7 @@ fun DirectorScreen(
             Box(Modifier.fillMaxSize().background(colors.bg.copy(alpha = 0.68f)))
 
             when {
-                uiState.isLoadingConversation && uiState.messages.isEmpty() -> {
+                uiState.isLoadingConversation -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -397,30 +404,43 @@ fun DirectorScreen(
                     .background(colors.bg)
                     .onSizeChanged { bottomOverlayHeightPx = it.height },
             ) {
-                DirectorComposer(
-                    draftInput = uiState.draftInput,
-                    attachments = uiState.attachments,
-                    isStreaming = uiState.isStreaming,
-                    directorWorking = uiState.directorWorking,
-                    canSend = uiState.canSend,
-                    reasoningEffort = uiState.reasoningEffort,
-                    videoMode = uiState.videoMode,
-                    modelChoice = uiState.modelChoice,
-                    modelAvailability = uiState.modelAvailability,
-                    contextUsage = uiState.contextUsage,
-                    activeClarification = uiState.activeClarification,
-                    onDraftChange = viewModel::updateDraftInput,
-                    onSend = { viewModel.sendMessage() },
-                    onStopStreaming = viewModel::stopStreaming,
-                    onSelectClarification = viewModel::selectClarificationOption,
-                    onUploadUris = viewModel::uploadAttachments,
-                    onRemoveAttachment = viewModel::removeAttachment,
-                    onRetryAttachment = viewModel::retryAttachmentUpload,
-                    onReasoningChange = viewModel::setReasoningEffort,
-                    onVideoModeChange = viewModel::setVideoMode,
-                    onModelChoiceChange = viewModel::setModelChoice,
-                    onOpenContextSheet = { showContextSheet = true },
-                )
+                Column {
+                    if (uiState.heldDraft != null && !uiState.isStreaming) {
+                        HeldDraftRow(
+                            hasDraft = uiState.draftInput.isNotEmpty() || uiState.attachments.isNotEmpty(),
+                            onSwap = viewModel::swapHeldDraft,
+                            onDiscard = viewModel::discardHeldDraft,
+                        )
+                    }
+                    DirectorComposer(
+                        conversationId = uiState.conversationId,
+                        executionMode = uiState.executionMode,
+                        canChangeExecutionMode = uiState.canChangeExecutionMode,
+                        onExecutionModeChange = remember(viewModel) { viewModel::setExecutionMode },
+                        draftInput = uiState.draftInput,
+                        attachments = uiState.attachments,
+                        isStreaming = uiState.isStreaming,
+                        directorWorking = uiState.directorWorking,
+                        canSend = uiState.canSend,
+                        reasoningEffort = uiState.reasoningEffort,
+                        videoMode = uiState.videoMode,
+                        modelChoice = uiState.modelChoice,
+                        modelAvailability = uiState.modelAvailability,
+                        contextUsage = uiState.contextUsage,
+                        activeClarification = uiState.activeClarification,
+                        onDraftChange = viewModel::updateDraftInput,
+                        onSend = { viewModel.sendMessage() },
+                        onStopStreaming = viewModel::stopStreaming,
+                        onSelectClarification = viewModel::selectClarificationOption,
+                        onUploadUris = viewModel::uploadAttachments,
+                        onRemoveAttachment = viewModel::removeAttachment,
+                        onRetryAttachment = viewModel::retryAttachmentUpload,
+                        onReasoningChange = viewModel::setReasoningEffort,
+                        onVideoModeChange = viewModel::setVideoMode,
+                        onModelChoiceChange = viewModel::setModelChoice,
+                        onOpenContextSheet = { showContextSheet = true },
+                    )
+                }
             }
 
             Column(
@@ -441,7 +461,7 @@ fun DirectorScreen(
                             drawerState.open()
                         }
                     },
-                    onNewConversation = viewModel::newConversation,
+                    onNewConversation = viewModel::requestNewConversation,
                     onStopRetries = viewModel::stopConversationRetries,
                     onOpenAssets = onOpenAssets,
                     onOpenInspiration = onOpenInspiration,
@@ -503,7 +523,7 @@ fun DirectorScreen(
             activeConversationId = uiState.conversationId,
             isLoading = uiState.isLoadingConversations,
             onSelect = viewModel::openConversation,
-            onNewConversation = viewModel::newConversation,
+            onNewConversation = viewModel::requestNewConversation,
             onTogglePin = viewModel::togglePinConversation,
             onRename = viewModel::renameConversation,
             onDelete = viewModel::deleteConversation,
@@ -531,23 +551,38 @@ fun DirectorScreen(
         )
     }
 
+    uiState.pendingSwitch?.let { pending ->
+        val destination = pending.detail?.title?.takeIf { it.isNotBlank() } ?: "新对话"
+        AlertDialog(
+            onDismissRequest = { viewModel.finishSwitch(false) },
+            containerColor = colors.surfaceOpaque,
+            title = { Text("切换到「$destination」？") },
+            text = { Text("切换将放弃当前未发送的文字和附件，并停止正在进行的上传。") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.finishSwitch(true) }) { Text("放弃草稿并切换", color = colors.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.finishSwitch(false) }) { Text("保留草稿") }
+            },
+        )
+    }
+
     uiState.takesSheet?.let { target ->
         val viewStatus = uiState.actionViews[target.actionId]?.status
-        val editable = viewStatus !in setOf("dismissed", "superseded", "failed")
+        val editable = !target.shot.awaitingSettlement && viewStatus !in setOf("dismissed", "superseded", "failed")
         ShotTakesBottomSheet(
             shot = target.shot,
             editable = editable,
             busy = target.actionId in uiState.busyActionIds,
             takesQuote = uiState.takesQuote,
-            takesQuoteKind = uiState.takesQuoteKind,
             isLoadingQuote = uiState.isLoadingTakesQuote,
             error = uiState.takesError,
             serverConfig = serverConfig,
             okHttpClient = okHttpClient,
-            onQuote = { kind -> viewModel.quoteTake(target.actionId, target.shot.index, kind) },
+            onQuote = { kind -> viewModel.quoteTake(target, kind) },
             onDismissQuote = viewModel::dismissTakesQuote,
-            onGenerate = { payload -> viewModel.generateTake(target.actionId, target.shot.index, payload) },
-            onSelect = { runId -> viewModel.selectTake(target.actionId, target.shot.index, runId) },
+            onGenerate = { payload -> viewModel.generateTake(target, payload) },
+            onSelect = { runId -> viewModel.selectTake(target, runId) },
             onDismiss = viewModel::closeShotTakes,
         )
     }
@@ -901,9 +936,9 @@ private fun DirectorMessageItem(
     onOpenRun: (String) -> Unit,
     onApproveAction: (String, xyz.dreaminastudio.core.model.ActionApprovalPayload) -> Unit,
     onDismissAction: (String) -> Unit,
-    onToggleAutopilot: (String, Boolean) -> Unit,
-    onEditShot: (String, StudioPlanShot) -> Unit,
-    onOpenTakes: (String, StudioPlanShot) -> Unit,
+    onToggleAutopilot: (String, Boolean, Double) -> Unit,
+    onEditShot: (String, StudioPlanShot, Double) -> Unit,
+    onOpenTakes: (String, StudioPlanShot, Double) -> Unit,
     onPreviewImage: (String) -> Unit,
 ) {
     if (message.role == "user") {
@@ -973,9 +1008,9 @@ private fun DirectorMessageItem(
                                 error = actionErrors[liveView.actionId],
                                 onApprove = { payload -> onApproveAction(liveView.actionId, payload) },
                                 onDismiss = { onDismissAction(liveView.actionId) },
-                                onToggleAutopilot = { enabled -> onToggleAutopilot(liveView.actionId, enabled) },
-                                onEditShot = { shot -> onEditShot(liveView.actionId, shot) },
-                                onOpenTakes = { shot -> onOpenTakes(liveView.actionId, shot) },
+                                onToggleAutopilot = { enabled -> onToggleAutopilot(liveView.actionId, enabled, liveView.updatedAt) },
+                                onEditShot = { shot -> onEditShot(liveView.actionId, shot, liveView.updatedAt) },
+                                onOpenTakes = { shot -> onOpenTakes(liveView.actionId, shot, liveView.updatedAt) },
                                 onOpenRun = onOpenRun,
                                 onOpenShotInCreate = onOpenShotInCreate,
                             )
@@ -1462,6 +1497,22 @@ private fun DirectorTypingIndicator(label: String) {
             highlightColor = colors.ink,
             active = motion,
         )
+    }
+}
+
+@Composable
+private fun HeldDraftRow(hasDraft: Boolean, onSwap: () -> Unit, onDiscard: () -> Unit) {
+    val colors = DreaminaTheme.colors
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Text(
+            text = "上一条消息没有收到完整回复，已为你保留。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+        Row {
+            TextButton(onClick = onSwap) { Text(if (hasDraft) "与当前草稿互换" else "放回输入框") }
+            TextButton(onClick = onDiscard) { Text("不再保留") }
+        }
     }
 }
 

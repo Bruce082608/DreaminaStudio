@@ -3,17 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import stat
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence
 try:
     from .performance import observe
+    from .studio_intent import DirectorConflict, DirectorReplay, DirectorTurn
 except ImportError:  # pragma: no cover
     from performance import observe
+    from studio_intent import DirectorConflict, DirectorReplay, DirectorTurn
 
 
 ACTIVE_RUN_STATUSES = ("queued", "generating", "reconciling")
@@ -41,6 +44,13 @@ def upload_file_available(path: str, expected_size: int, expected_digest: Option
         return False
 
 
+class ReadyRetry(NamedTuple):
+    run_id: str
+    revision: int
+    max_credit_cost: Optional[int]
+    payload: Optional[Dict[str, Any]]
+
+
 class StateStoreError(RuntimeError):
     """Base error raised by the persistence layer."""
 
@@ -51,6 +61,32 @@ class RecordNotFoundError(StateStoreError):
 
 class IdempotencyConflictError(StateStoreError):
     pass
+
+
+class RetiredRunKeyError(IdempotencyConflictError):
+    """The original order was deleted. Replaying it must never charge again."""
+
+
+def _owner_key_digest(user_id: str, key: str) -> bytes:
+    # Only this digest survives deletion. Encode the pair unambiguously even
+    # when the caller's key and the imported user identifier share delimiters.
+    identity = json.dumps([user_id, key], separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(identity).digest()
+
+
+def _check_retired_key(connection: sqlite3.Connection, user_id: str, key: str) -> None:
+    if connection.execute(
+        "SELECT 1 FROM retired_run_keys WHERE digest = ?", (_owner_key_digest(user_id, key),),
+    ).fetchone():
+        raise RetiredRunKeyError("Deleted generation order")
+
+
+def _check_conversation_available(connection: sqlite3.Connection, user_id: str, conversation_id: str) -> None:
+    if connection.execute(
+        "SELECT 1 FROM retired_studio_conversations WHERE digest = ?",
+        (_owner_key_digest(user_id, conversation_id),),
+    ).fetchone():
+        raise DirectorConflict("该对话已删除，请新建对话后再发送。")
 
 
 class InsufficientBalanceError(StateStoreError):
@@ -114,6 +150,14 @@ class StateStore:
     def __init__(self, database_path: Path | str, *, busy_timeout_ms: int = 5000) -> None:
         self.database_path = Path(database_path).expanduser().resolve()
         self.busy_timeout_ms = max(1, int(busy_timeout_ms))
+        # The pool sets this once per startup. Empty means the Windows
+        # credential owner is ambiguous and no slot may use the novel CLI.
+        self.windows_novel_owner: Optional[str] = None
+        # The single-worker event bus can outlive an HTTP authentication
+        # check. Bound memory independently of user count. A hash collision
+        # only causes a redundant authorization lookup for a different user.
+        self._session_revisions = [object() for _ in range(1024)]
+        self._session_writes: Dict[sqlite3.Connection, set[int]] = {}
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_schema()
 
@@ -147,6 +191,7 @@ class StateStore:
             finally:
                 observe('sqlite_write_lock' if immediate else 'sqlite_read_begin', time.perf_counter() - started)
             started = time.perf_counter()
+            changed_sessions = self._session_writes[connection] = set()
             try:
                 yield connection
             except BaseException:
@@ -154,8 +199,22 @@ class StateStore:
                 raise
             else:
                 connection.commit()
+                for index in changed_sessions:
+                    self._session_revisions[index] = object()
             finally:
+                self._session_writes.pop(connection, None)
                 observe('sqlite_write_transaction' if immediate else 'sqlite_read_transaction', time.perf_counter() - started)
+
+    def session_revision(self, user_id: str) -> object:
+        return self._session_revisions[hash(user_id) % len(self._session_revisions)]
+
+    def _mark_session_write(self, connection: sqlite3.Connection, user_id: str) -> None:
+        index = hash(user_id) % len(self._session_revisions)
+        pending = self._session_writes.get(connection)
+        if pending is None:
+            self._session_revisions[index] = object()
+        else:
+            pending.add(index)
 
     @contextmanager
     def _write_scope(
@@ -230,6 +289,7 @@ class StateStore:
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
                     user_email TEXT COLLATE NOCASE,
                     idempotency_key TEXT,
+                    retry_revision INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL,
                     stage TEXT NOT NULL,
                     created_at REAL NOT NULL,
@@ -240,6 +300,15 @@ class StateStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS ux_agent_runs_user_idempotency
                     ON agent_runs(user_id, idempotency_key)
                     WHERE idempotency_key IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS retired_run_keys (
+                    digest BLOB PRIMARY KEY
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS ix_agent_runs_follow_up_source
+                    ON agent_runs(json_extract(payload, '$.sourceRunId'), user_id)
+                    WHERE json_extract(payload, '$.sourceRunId') IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS retired_finalizations (
+                    source_run_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE
+                ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_status_updated
                     ON agent_runs(status, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS ix_agent_runs_user_updated
@@ -473,6 +542,25 @@ class StateStore:
                     ON studio_agent_actions(user_id, status);
                 CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_status
                     ON studio_agent_actions(status, kind);
+                CREATE INDEX IF NOT EXISTS ix_studio_agent_actions_conversation
+                    ON studio_agent_actions(user_id, conversation_id, kind, created_at DESC, id DESC);
+
+                CREATE TABLE IF NOT EXISTS studio_director_receipts (
+                    request_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    conversation_id TEXT NOT NULL,
+                    brief_digest TEXT NOT NULL,
+                    message_digest TEXT NOT NULL,
+                    action_id TEXT REFERENCES studio_agent_actions(id) ON DELETE CASCADE,
+                    run_id TEXT,
+                    retry_request_id TEXT,
+                    retry_shot INTEGER,
+                    response_saved INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS ix_director_receipts_brief
+                    ON studio_director_receipts(user_id, conversation_id, brief_digest);
+                CREATE INDEX IF NOT EXISTS ix_director_receipts_message
+                    ON studio_director_receipts(user_id, conversation_id, message_digest);
 
                 CREATE TABLE IF NOT EXISTS studio_inspiration_reports (
                     id TEXT PRIMARY KEY,
@@ -532,6 +620,24 @@ class StateStore:
         self._migrate_upload_metadata()
         self._migrate_history_index()
         with self.transaction() as connection:
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(agent_runs)")}
+            if "retry_revision" not in columns:
+                # Keep the switch revision separate from progress snapshots.
+                # Previously stopped jobs cannot accept an unversioned replay.
+                connection.execute("ALTER TABLE agent_runs ADD COLUMN retry_revision INTEGER NOT NULL DEFAULT 0")
+                connection.execute("""UPDATE agent_runs SET retry_revision=1 WHERE id IN (
+                    SELECT root_run_id FROM agent_run_auto_retries UNION SELECT run_id FROM agent_run_auto_retries
+                )""")
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_director_receipts)")}
+            if "retry_request_id" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_request_id TEXT")
+            if "retry_shot" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_shot INTEGER")
+            if "attempt_id" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN attempt_id TEXT")
+            connection.execute("""CREATE INDEX IF NOT EXISTS ix_director_receipts_retry
+                                  ON studio_director_receipts(retry_request_id) WHERE retry_request_id IS NOT NULL""")
+            self._backfill_retired_conversations(connection)
             self._backfill_user_activity(connection)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(studio_inspiration_reports)")}
             if "stage" not in columns:
@@ -795,11 +901,15 @@ class StateStore:
 
         with self._write_scope(connection) as active_connection:
             existing_email = active_connection.execute(
-                "SELECT id FROM users WHERE email = ? COLLATE NOCASE",
+                """SELECT id, role, status, COALESCE(json_extract(payload, '$.tokenVersion'), 0) AS tv
+                   FROM users WHERE email = ? COLLATE NOCASE""",
                 (email,),
             ).fetchone()
             if existing_email is not None and existing_email["id"] != user_id:
                 raise IdempotencyConflictError(f"Email {email} already belongs to another user")
+            if (not existing_email or existing_email["role"] != role or existing_email["status"] != status
+                    or existing_email["tv"] != normalized.get("tokenVersion", 0)):
+                self._mark_session_write(active_connection, user_id)
             active_connection.execute(
                 """
                 INSERT INTO users (
@@ -938,6 +1048,8 @@ class StateStore:
             user.update(changes)
             for field in set(increments):
                 user[field] = int(user.get(field) or 0) + 1
+            if "tokenVersion" in increments:
+                self._mark_session_write(active_connection, user_id)
             user["updatedAt"] = time.time()
             active_connection.execute(
                 "UPDATE users SET payload = ?, updated_at = ? WHERE id = ?",
@@ -1037,6 +1149,7 @@ class StateStore:
             user = self._get_user_from_connection(active_connection, user_id=user_id)
             updated_at = time.time()
             user["role"] = normalized_role
+            self._mark_session_write(active_connection, user_id)
             user["updatedAt"] = updated_at
             active_connection.execute(
                 "UPDATE users SET role = ?, payload = ?, updated_at = ? WHERE id = ?",
@@ -1058,6 +1171,7 @@ class StateStore:
             for row in stray_rows:
                 stray_user = self._decode_user(row)
                 stray_user["role"] = "admin"
+                self._mark_session_write(connection, stray_user["id"])
                 stray_user["updatedAt"] = now
                 connection.execute(
                     "UPDATE users SET role = 'admin', payload = ?, updated_at = ? WHERE id = ?",
@@ -1069,6 +1183,7 @@ class StateStore:
                 return None
             if target.get("role") != "super_admin":
                 target["role"] = "super_admin"
+                self._mark_session_write(connection, target["id"])
                 target["updatedAt"] = now
                 connection.execute(
                     "UPDATE users SET role = 'super_admin', payload = ?, updated_at = ? WHERE id = ?",
@@ -1548,6 +1663,10 @@ class StateStore:
                 ).fetchone()
                 if existing is not None and existing["id"] != run_id:
                     return self._decode_agent_run(existing)
+                if existing is None:
+                    # This write scope also owns the caller's debit, so a
+                    # delayed POST racing a DELETE cannot commit a new charge.
+                    _check_retired_key(active_connection, user_id, idempotency_key)
             existing_id = active_connection.execute(
                 "SELECT user_id FROM agent_runs WHERE id = ?",
                 (run_id,),
@@ -1605,6 +1724,20 @@ class StateStore:
             raise RecordNotFoundError("Agent run not found")
         return self._decode_agent_run(row)
 
+    def list_follow_up_runs(
+        self, source_id: str, user_id: str, *, connection: sqlite3.Connection,
+    ) -> List[Dict[str, Any]]:
+        rows = connection.execute(
+            "SELECT * FROM agent_runs WHERE json_extract(payload, '$.sourceRunId') = ? AND user_id = ?",
+            (source_id, user_id),
+        )
+        return [self._decode_agent_run(row) for row in rows]
+
+    def has_retired_finalization(self, source_id: str, *, connection: sqlite3.Connection) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM retired_finalizations WHERE source_run_id = ?", (source_id,),
+        ).fetchone() is not None
+
     def get_agent_run_retry(self, root_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Optional[dict]:
         if connection is None:
             with self.connection() as connection:
@@ -1614,62 +1747,114 @@ class StateStore:
         ).fetchone()
         return dict(row) if row is not None else None
 
+    def retry_revision(self, run_id: str, *, connection: sqlite3.Connection) -> int:
+        row = connection.execute("SELECT retry_revision FROM agent_runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError(run_id)
+        return row["retry_revision"]
+
     def set_agent_run_retry(self, root_id: str, run_id: str, enabled: bool, max_credit_cost: Optional[int], *,
                             connection: sqlite3.Connection) -> None:
         connection.execute(
             """INSERT INTO agent_run_auto_retries(root_run_id, run_id, enabled, max_credit_cost)
                VALUES (?, ?, ?, ?)
-               ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0""",
+               ON CONFLICT(root_run_id) DO UPDATE SET enabled = excluded.enabled, error = NULL, retry_after = 0,
+                 max_credit_cost = CASE WHEN excluded.enabled THEN excluded.max_credit_cost
+                                        ELSE agent_run_auto_retries.max_credit_cost END""",
             (root_id, run_id, enabled, max_credit_cost),
         )
+        connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
 
-    def advance_agent_run_retry(self, previous_id: str, next_id: str, *, connection: sqlite3.Connection) -> bool:
+    def advance_agent_run_retry(
+        self, previous_id: str, next_id: str, *, cost: int, expected_revision: int,
+        connection: sqlite3.Connection,
+    ) -> bool:
         cursor = connection.execute(
             """UPDATE agent_run_auto_retries SET run_id = ?, attempts = attempts + 1, retry_after = 0
                WHERE run_id = ? AND enabled = 1
-                 AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'failed')""",
-            (next_id, previous_id, previous_id),
+                 AND retry_after <= ? AND COALESCE(max_credit_cost, 0) >= ?
+                 AND EXISTS (SELECT 1 FROM agent_runs
+                             WHERE id = ? AND status = 'failed' AND retry_revision = ?)""",
+            (next_id, previous_id, time.time(), cost, previous_id, expected_revision),
         )
+        if cursor.rowcount:
+            connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (previous_id,))
         return cursor.rowcount > 0
 
-    def finish_agent_run_retry(self, run_id: str, error: Optional[str] = None) -> None:
+    def finish_agent_run_retry(
+        self, run_id: str, error: Optional[str] = None, *, connection: Optional[sqlite3.Connection] = None,
+        expected_revision: Optional[int] = None,
+    ) -> bool:
+        with self._write_scope(connection) as connection:
+            cursor = connection.execute(
+                """UPDATE agent_run_auto_retries SET enabled = 0, error = ?
+                   WHERE run_id = ? AND enabled = 1
+                     AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND retry_revision = ?))""",
+                (error, run_id, expected_revision, run_id, expected_revision),
+            )
+            if cursor.rowcount:
+                connection.execute("UPDATE agent_runs SET retry_revision=retry_revision+1 WHERE id=?", (run_id,))
+            return cursor.rowcount > 0
+
+    def defer_agent_run_retry(self, run_id: str, retry_after: float, *, expected_revision: Optional[int] = None) -> None:
         with self.transaction() as connection:
             connection.execute(
-                "UPDATE agent_run_auto_retries SET enabled = 0, error = ? WHERE run_id = ? AND enabled = 1",
-                (error, run_id),
+                """UPDATE agent_run_auto_retries SET retry_after = MAX(retry_after, ?)
+                   WHERE run_id = ? AND enabled = 1
+                     AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND retry_revision = ?))""",
+                (retry_after, run_id, expected_revision, run_id, expected_revision),
             )
 
-    def defer_agent_run_retry(self, run_id: str, retry_after: float) -> None:
-        with self.transaction() as connection:
-            connection.execute(
-                "UPDATE agent_run_auto_retries SET retry_after = ? WHERE run_id = ? AND enabled = 1",
-                (retry_after, run_id),
-            )
-
-    def list_ready_agent_run_retries(self, now: float) -> List[tuple[Dict[str, Any], Optional[int]]]:
+    def list_ready_agent_run_retries(self, now: float) -> List[ReadyRetry]:
         with self.connection() as connection:
-            return [
-                (self._decode_agent_run(row), row["max_credit_cost"])
-                for row in connection.execute(
-                    """SELECT run.*, retry.max_credit_cost
-                       FROM agent_run_auto_retries retry JOIN agent_runs run ON run.id = retry.run_id
-                       WHERE retry.enabled = 1 AND retry.retry_after <= ?
-                         AND run.status IN ('failed', 'completed', 'cancelled')
-                       ORDER BY retry.retry_after, run.updated_at""",
-                    (now,),
-                )
-            ]
+            ready = []
+            for row in connection.execute(
+                """SELECT run.*, retry.max_credit_cost
+                   FROM agent_run_auto_retries retry JOIN agent_runs run ON run.id = retry.run_id
+                   WHERE retry.enabled = 1 AND retry.retry_after <= ?
+                     AND run.status IN ('failed', 'completed', 'cancelled')
+                   ORDER BY retry.retry_after, run.updated_at""",
+                (now,),
+            ):
+                # Keep the authoritative key and revision even if the saved
+                # document is unreadable. One row cannot hold up other users.
+                try:
+                    payload = self._decode_agent_run(row)
+                except (StateStoreError, ValueError, TypeError, RecursionError):
+                    payload = None
+                ready.append(ReadyRetry(row["id"], row["retry_revision"], row["max_credit_cost"], payload))
+            return ready
 
     def delete_agent_run(self, run_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
         """Delete an agent run and clean up derived worker jobs, task notifications,
         and orphaned studio actions from deleted conversations.
 
         Credit transactions intentionally keep their dangling ``run_id`` so the
-        billing audit trail survives record deletion.
+        billing audit trail survives record deletion. Retire the scoped
+        idempotency digest and any one-time sample conversion atomically.
         """
         if connection is None:
             with self.transaction() as owned_connection:
                 return self.delete_agent_run(run_id, connection=owned_connection)
+        original = connection.execute(
+            "SELECT user_id, idempotency_key FROM agent_runs WHERE id = ?", (run_id,),
+        ).fetchone()
+        if original and original["idempotency_key"]:
+            connection.execute(
+                "INSERT OR IGNORE INTO retired_run_keys(digest) VALUES (?)",
+                (_owner_key_digest(original["user_id"], original["idempotency_key"]),),
+            )
+        # One upstream .final node per sample. Removing its history card
+        # cannot make it a new paid conversion. Forget this with the sample.
+        connection.execute(
+            """INSERT OR IGNORE INTO retired_finalizations(source_run_id)
+               SELECT source.id FROM agent_runs AS child
+               JOIN agent_runs AS source ON source.id = json_extract(child.payload, '$.sourceRunId')
+                   AND source.user_id = child.user_id
+               WHERE child.id = ? AND child.status = 'completed'
+                   AND json_extract(child.payload, '$.taskType') = 'video_finalize'""",
+            (run_id,),
+        )
         referenced_actions = [
             row["action_id"]
             for row in connection.execute(
@@ -1700,12 +1885,16 @@ class StateStore:
                 )
         return cursor.rowcount > 0
 
-    def find_agent_run_by_idempotency(self, user_id: str, idempotency_key: str) -> Optional[Dict[str, Any]]:
+    def find_agent_run_by_idempotency(
+        self, user_id: str, idempotency_key: str, *, reject_retired: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT * FROM agent_runs WHERE user_id = ? AND idempotency_key = ?",
                 (user_id, idempotency_key),
             ).fetchone()
+            if row is None and reject_retired:
+                _check_retired_key(connection, user_id, idempotency_key)
             return self._decode_agent_run(row) if row is not None else None
 
     def list_agent_runs(
@@ -1862,11 +2051,35 @@ class StateStore:
             payload["messages"] = row["messages"]
         return payload
 
-    def create_studio_conversation(self, *, conversation_id: str, user_id: str, title: str) -> Dict[str, Any]:
-        """Insert the conversation if it is new; returns whatever row owns the id."""
+    @staticmethod
+    def _backfill_retired_conversations(connection: sqlite3.Connection) -> None:
+        # One transactional migration. Only a scrubbed action without a live
+        # chat proves deletion on older databases, never a missing chat alone.
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_studio_conversations'"
+        ).fetchone():
+            return
+        connection.execute("CREATE TABLE retired_studio_conversations (digest BLOB PRIMARY KEY) WITHOUT ROWID")
+        rows = connection.execute(
+            """SELECT DISTINCT user_id, conversation_id FROM studio_agent_actions a
+               WHERE conversation_id <> ''
+                 AND NOT EXISTS (SELECT 1 FROM studio_agent_conversations c
+                                 WHERE c.id = a.conversation_id AND c.user_id = a.user_id)
+                 AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.historyScrubbed') END = 1"""
+        )
+        connection.executemany(
+            "INSERT OR IGNORE INTO retired_studio_conversations VALUES (?)",
+            ((_owner_key_digest(row["user_id"], row["conversation_id"]),) for row in rows),
+        )
+
+    def create_studio_conversation(
+        self, *, conversation_id: str, user_id: str, title: str, require_new: bool = False,
+    ) -> Dict[str, Any]:
+        """A chat with no loaded history must not adopt a concurrently created conversation."""
         now = time.time()
         with self.transaction() as connection:
-            connection.execute(
+            _check_conversation_available(connection, user_id, conversation_id)
+            created = connection.execute(
                 """
                 INSERT INTO studio_agent_conversations (id, user_id, title, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -1878,21 +2091,31 @@ class StateStore:
                 "SELECT * FROM studio_agent_conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
+            if require_new and not created.rowcount and row["user_id"] == user_id:
+                raise DirectorConflict("其他页面已创建此对话，请刷新后再发送。")
             return self._decode_studio_conversation(row, include_messages=True)
 
-    def get_studio_conversation(self, conversation_id: str) -> Optional[Dict[str, Any]]:
+    def get_studio_conversation(
+        self, conversation_id: str, *, reject_retired_for: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT * FROM studio_agent_conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
+            if row is None and reject_retired_for:
+                _check_conversation_available(connection, reject_retired_for, conversation_id)
             return self._decode_studio_conversation(row, include_messages=True) if row else None
 
-    def get_studio_conversation_metadata(self, conversation_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,execution_mode,created_at,updated_at
-                FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
-            return self._decode_studio_conversation(row, include_messages=False) if row else None
+    def get_studio_conversation_metadata(
+        self, conversation_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as owned:
+                return self.get_studio_conversation_metadata(conversation_id, connection=owned)
+        row = connection.execute('''SELECT id,user_id,title,pinned_at,message_count,reasoning_effort,video_mode,model_choice,execution_mode,created_at,updated_at
+            FROM studio_agent_conversations WHERE id=?''', (conversation_id,)).fetchone()
+        return self._decode_studio_conversation(row, include_messages=False) if row else None
 
     def list_studio_conversations(
         self, *, user_id: str, limit: Optional[int] = 30, offset: int = 0, unpinned_only: bool = False,
@@ -1941,6 +2164,7 @@ class StateStore:
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,
         model_choice: Optional[str] = None, execution_mode: Optional[str] = None,
+        expected: Optional[Dict[str, Any]] = None,
     ) -> bool:
         if reasoning_effort not in ("low", "high", "max"):
             raise ValueError("Invalid director reasoning level")
@@ -1951,6 +2175,19 @@ class StateStore:
         if execution_mode not in (None, "auto", "confirm"):
             raise ValueError("Invalid director execution mode")
         with self.transaction() as connection:
+            if expected is not None:
+                current = connection.execute(
+                    """SELECT created_at, updated_at, reasoning_effort, video_mode, model_choice, execution_mode
+                       FROM studio_agent_conversations WHERE id=? AND user_id=?""",
+                    (conversation_id, user_id),
+                ).fetchone()
+                if not current:
+                    return False
+                if tuple(current) != (
+                    expected["createdAt"], expected["updatedAt"], expected["reasoningEffort"],
+                    expected["videoMode"], expected["modelChoice"], expected["executionMode"],
+                ):
+                    raise DirectorConflict("对话或设置已在其他页面更改，请刷新后重新确认。")
             cursor = connection.execute(
                 """UPDATE studio_agent_conversations SET reasoning_effort = ?, video_mode = COALESCE(?, video_mode),
                           model_choice = COALESCE(?, model_choice),
@@ -1973,7 +2210,7 @@ class StateStore:
             cursor = connection.execute(
                 """
                 UPDATE studio_agent_conversations
-                SET messages = ?, message_count = ?, updated_at = ?,
+                SET messages = ?, message_count = ?, updated_at = MAX(?, updated_at + 0.000001),
                     title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
@@ -1984,21 +2221,34 @@ class StateStore:
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
         title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
+        expected_created_at: Optional[float] = None, director_turn: Optional[DirectorTurn] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
         with self._write_scope(connection) as connection:
             row = connection.execute(
-                "SELECT messages FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
+                "SELECT messages,created_at FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
             ).fetchone()
-            if row is None:
+            if row is None or (expected_created_at is not None and row["created_at"] != expected_created_at):
                 return
+            if director_turn and director_turn.message_digest:
+                # The original stream and a reconnect can both hold this reply.
+                scope = (user_id, conversation_id, director_turn.message_digest)
+                if connection.execute(
+                    """SELECT 1 FROM studio_director_receipts
+                       WHERE user_id=? AND conversation_id=? AND message_digest=? AND response_saved=1""", scope,
+                ).fetchone():
+                    return
+                connection.execute(
+                    """UPDATE studio_director_receipts SET response_saved=1
+                       WHERE user_id=? AND conversation_id=? AND message_digest=?""", scope,
+                )
             history = json.loads(row["messages"])
             history.extend(messages)
             connection.execute(
                 """
                 UPDATE studio_agent_conversations
-                SET messages = ?, message_count = ?, updated_at = ?,
+                SET messages = ?, message_count = ?, updated_at = MAX(?, updated_at + 0.000001),
                     title = CASE WHEN title_customized THEN title ELSE COALESCE(?, title) END
                 WHERE id = ? AND user_id = ?
                 """,
@@ -2013,6 +2263,11 @@ class StateStore:
         keep_events: bool = False,
     ) -> Dict[str, Any]:
         scrubbed = json.loads(json.dumps(payload, ensure_ascii=False))
+        scrubbed.pop("directorBook", None)
+        scrubbed.pop("filmReview", None)
+        if scrubbed.pop("managedQuality", None):
+            scrubbed.pop("review", None)
+            scrubbed["reviewDisabled"] = True
         if isinstance(scrubbed.get("summary"), str):
             scrubbed["summary"] = ""
         if isinstance(scrubbed.get("pauseReason"), str):
@@ -2034,6 +2289,7 @@ class StateStore:
             shot["approvedPrompt"] = ""
             shot.pop("previousPrompt", None)
             shot.pop("composition", None)
+            shot.pop("acceptance", None)
             shot.pop("cut", None)
             shot.pop("error", None)
             request = shot.get("request")
@@ -2044,6 +2300,9 @@ class StateStore:
             quality = shot.get("quality")
             if isinstance(quality, dict):
                 quality["reason"] = ""
+            for trial in shot.get("takes") or []:
+                if isinstance(trial, dict):
+                    trial.pop("prompt", None)
             for take in shot.get("history") or []:
                 if isinstance(take, dict):
                     take["prompt"] = ""
@@ -2057,6 +2316,18 @@ class StateStore:
             cursor = connection.execute(
                 "DELETE FROM studio_agent_conversations WHERE id = ? AND user_id = ?",
                 (conversation_id, user_id),
+            )
+            if not cursor.rowcount:
+                return False
+            # The last retained action can disappear when the final video is
+            # removed. Its cascading receipt must not be our replay barrier.
+            connection.execute(
+                "INSERT OR IGNORE INTO retired_studio_conversations VALUES (?)",
+                (_owner_key_digest(user_id, conversation_id),),
+            )
+            connection.execute(
+                "DELETE FROM studio_director_receipts WHERE user_id = ? AND conversation_id = ?",
+                (user_id, conversation_id),
             )
             action_rows = connection.execute(
                 "SELECT id, status, payload FROM studio_agent_actions WHERE conversation_id = ? AND user_id = ?",
@@ -2080,7 +2351,7 @@ class StateStore:
                     "UPDATE studio_agent_actions SET payload = ?, updated_at = ? WHERE id = ?",
                     (scrubbed_json, time.time(), action_id),
                 )
-            return cursor.rowcount > 0
+            return True
 
     # Studio agent actions: proposals that wait for the user's approval.
 
@@ -2097,6 +2368,71 @@ class StateStore:
             "updatedAt": row["updated_at"],
         }
 
+    def bind_director_submission(
+        self, connection: sqlite3.Connection, user_id: str, conversation_id: str, turn: DirectorTurn,
+        *, action_id: Optional[str] = None, run_id: Optional[str] = None, retry_shot: Optional[int] = None,
+        order: bool = False,
+    ) -> None:
+        # Validate the active account and mode independently for each tool call.
+        current = connection.execute(
+            """SELECT created_at, updated_at, COALESCE(execution_mode, 'confirm') AS mode
+               FROM studio_agent_conversations WHERE id=? AND user_id=?""", (conversation_id, user_id),
+        ).fetchone()
+        if (not current or current["mode"] != turn.execution_mode
+                or (turn.conversation_id and turn.conversation_id != conversation_id)
+                or (turn.conversation_created_at is not None and current["created_at"] != turn.conversation_created_at)):
+            raise DirectorConflict("对话或执行模式已变化，请核对最新设置后重新确认。")
+        if retry_shot is None and not (order and turn.message_digest):
+            return
+        # Runs inside the transaction that debits. When a dropped message and
+        # its resend overlap, the first connection to order keeps the message.
+        if turn.message_digest and connection.execute(
+            """SELECT 1 FROM studio_director_receipts
+               WHERE user_id=? AND conversation_id=? AND message_digest=? AND attempt_id IS NOT ? LIMIT 1""",
+            (user_id, conversation_id, turn.message_digest, turn.attempt_id),
+        ).fetchone():
+            raise DirectorReplay()
+        connection.execute(
+            """INSERT INTO studio_director_receipts
+               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,retry_request_id,retry_shot,
+                attempt_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (turn.request_id if retry_shot else secrets.token_hex(16), user_id, conversation_id, "", turn.message_digest,
+             action_id, run_id, turn.request_id if retry_shot else None, retry_shot, turn.attempt_id),
+        )
+
+    def list_director_orders(self, user_id: str, conversation_id: str, turn: DirectorTurn) -> List[Dict[str, Any]]:
+        """Orders an earlier connection already placed for this same message."""
+        if not turn.message_digest:
+            return []
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT d.action_id AS actionId, d.run_id AS runId, d.retry_shot AS retryShot,
+                       d.retry_request_id IS NOT NULL AND d.run_id IS NULL AND
+                         json_extract(a.payload, '$.shots[' || (d.retry_shot - 1) || '].chatRetry.requestId')
+                             = d.retry_request_id AS retryPending
+                FROM studio_director_receipts d
+                LEFT JOIN studio_agent_actions a ON a.id=d.action_id AND a.user_id=d.user_id
+                WHERE d.user_id=? AND d.conversation_id=? AND d.message_digest=? ORDER BY d.rowid
+                """, (user_id, conversation_id, turn.message_digest),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def attach_director_retry(
+        self, connection: sqlite3.Connection, request_id: str, action_id: str, user_id: str,
+        created_at: float, run_id: str,
+    ) -> bool:
+        """Attach the queued retry to its actual run."""
+        return connection.execute(
+            """UPDATE studio_director_receipts SET run_id=?
+               WHERE retry_request_id=? AND action_id=? AND user_id=? AND run_id IS NULL AND EXISTS (
+                   SELECT 1 FROM studio_agent_conversations c
+                   WHERE c.id=studio_director_receipts.conversation_id
+                     AND c.user_id=studio_director_receipts.user_id AND c.created_at=? AND c.execution_mode='auto'
+               )""", (run_id, request_id, action_id, user_id, created_at),
+        ).rowcount > 0
+
     def create_studio_action(
         self,
         *,
@@ -2106,9 +2442,24 @@ class StateStore:
         kind: str,
         status: str,
         payload: Dict[str, Any],
+        supersede_pending: bool = False,
+        director_turn: Optional[DirectorTurn] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
         now = time.time()
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
+            if supersede_pending:
+                # Supersession and insertion are one operation. Update only
+                # the marker so a concurrent trial or cleanup isn't overwritten.
+                connection.execute(
+                    """
+                    UPDATE studio_agent_actions
+                    SET status = 'superseded', payload = json_set(payload, '$.replacedBy', ?),
+                        updated_at = MAX(?, updated_at + 0.000001)
+                    WHERE user_id = ? AND conversation_id = ? AND kind = ? AND status = 'pending'
+                    """,
+                    (action_id, now, user_id, conversation_id, kind),
+                )
             connection.execute(
                 """
                 INSERT INTO studio_agent_actions
@@ -2126,19 +2477,26 @@ class StateStore:
                     now,
                 ),
             )
+            if director_turn:
+                self.bind_director_submission(connection, user_id, conversation_id, director_turn, action_id=action_id,
+                                              order=True)
             row = connection.execute(
                 "SELECT * FROM studio_agent_actions WHERE id = ?",
                 (action_id,),
             ).fetchone()
             return self._decode_studio_action(row)
 
-    def get_studio_action(self, action_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM studio_agent_actions WHERE id = ?",
-                (action_id,),
-            ).fetchone()
-            return self._decode_studio_action(row) if row else None
+    def get_studio_action(
+        self, action_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_studio_action(action_id, connection=connection)
+        row = connection.execute(
+            "SELECT * FROM studio_agent_actions WHERE id = ?",
+            (action_id,),
+        ).fetchone()
+        return self._decode_studio_action(row) if row else None
 
     def update_studio_action(
         self,
@@ -2159,6 +2517,7 @@ class StateStore:
             parameters.append(status)
         if payload is not None:
             assignments.append("payload = ?")
+            payload_index = len(parameters)
             parameters.append(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         sql = f"UPDATE studio_agent_actions SET {', '.join(assignments)} WHERE id = ?"
         parameters.append(action_id)
@@ -2169,11 +2528,26 @@ class StateStore:
             sql += " AND updated_at = ?"
             parameters.append(expected_updated_at)
         with self._write_scope(connection) as connection:
+            if payload is not None:
+                # A worker may have read the original prompt before the user
+                # cleared the conversation. Keep subsequent run IDs and status,
+                # but never reintroduce that history from an older snapshot.
+                cleared = connection.execute(
+                    "SELECT status FROM studio_agent_actions WHERE id=? AND json_extract(payload,'$.historyScrubbed')",
+                    (action_id,),
+                ).fetchone()
+                if cleared:
+                    scrubbed = self._scrub_action_payload_for_history(
+                        payload, keep_events=(status or cleared["status"]) == "running",
+                    )
+                    parameters[payload_index] = json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":"))
             return connection.execute(sql, parameters).rowcount > 0
 
-    def save_director_followup(self, action: Dict[str, Any], messages: List[Dict[str, Any]]) -> bool:
+    def save_director_followup(
+        self, action: Dict[str, Any], messages: List[Dict[str, Any]], *, connection: Optional[sqlite3.Connection] = None,
+    ) -> bool:
         """Commit the notice, its acknowledgement and any staged work together."""
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             if not connection.execute(
                 "SELECT 1 FROM studio_agent_conversations WHERE id=? AND user_id=?",
                 (action["conversationId"], action["userId"]),
@@ -2190,6 +2564,25 @@ class StateStore:
             )
             return True
 
+    def list_dispatch_plan_ids(
+        self, *, user_id: Optional[str] = None, conversation_id: Optional[str] = None,
+    ) -> List[str]:
+        """Do not copy or parse any plans until the dispatcher holds their lock."""
+        filters = ""
+        args = []
+        if user_id is not None:
+            filters += " AND user_id=?"
+            args.append(user_id)
+        if conversation_id is not None:
+            filters += " AND conversation_id=?"
+            args.append(conversation_id)
+        with self.connection() as connection:
+            return [row["id"] for row in connection.execute(f"""
+                SELECT id FROM studio_agent_actions
+                WHERE kind='generation_plan' AND status IN ('running','partial'){filters}
+                ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, created_at ASC
+            """, args)]
+
     def list_studio_actions(
         self,
         *,
@@ -2199,6 +2592,7 @@ class StateStore:
         conversation_id: Optional[str] = None,
         limit: Optional[int] = 200,
         newest_first: bool = False,
+        with_events: bool = False,
     ) -> List[Dict[str, Any]]:
         clauses: List[str] = []
         parameters: List[Any] = []
@@ -2214,6 +2608,9 @@ class StateStore:
         if statuses:
             clauses.append(f"status IN ({','.join('?' for _ in statuses)})")
             parameters.extend(statuses)
+        if with_events:
+            # Corrupt payloads are reported separately by the per-plan dispatcher.
+            clauses.append("CASE WHEN json_valid(payload) THEN json_array_length(payload,'$.events')>0 END")
         sql = "SELECT * FROM studio_agent_actions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
@@ -2297,49 +2694,33 @@ class StateStore:
             return int(row[0])
 
     def list_agent_runs_for_recovery(self) -> List[Dict[str, Any]]:
-        recovery_statuses = (
-            "queued",
-            "generating",
-            "reconciling",
-            "failed",
-        )
-        placeholders = ",".join("?" for _ in recovery_statuses)
-        recovered: List[Dict[str, Any]] = []
+        """Read recoverable work in a single snapshot, even with a long refund history."""
         with self.connection() as connection:
             rows = connection.execute(
-                f"SELECT * FROM agent_runs WHERE status IN ({placeholders}) ORDER BY updated_at",
-                recovery_statuses,
+                """
+                SELECT r.* FROM agent_runs r
+                WHERE r.status IN ('queued', 'generating', 'reconciling')
+                   OR (r.status = 'failed' AND (
+                        (json_extract(r.payload, '$.creditChargedAt')
+                         AND NOT COALESCE(json_extract(r.payload, '$.creditRefundedAt'), 0)
+                         AND CAST(json_extract(r.payload, '$.creditCost') AS INTEGER) > 0)
+                        OR EXISTS (
+                            SELECT 1 FROM shots s
+                            WHERE s.run_id = r.id
+                              AND COALESCE(json_extract(s.payload, '$.externalTaskId'), '') <> ''
+                              AND CASE LOWER(TRIM(COALESCE(json_extract(s.payload, '$.externalReconciliationState'), '')))
+                                  WHEN 'pending' THEN 1
+                                  WHEN '' THEN
+                                      (COALESCE(json_extract(r.payload, '$.error'), '') || ' ' ||
+                                       COALESCE(json_extract(s.payload, '$.error'), '')) LIKE '%生成超过%分钟%'
+                                  ELSE 0
+                              END
+                        )
+                   ))
+                ORDER BY r.updated_at
+                """
             )
-            for row in rows:
-                run = self._decode_agent_run(row)
-                should_recover = run["status"] != "failed" or (
-                    run.get("creditChargedAt")
-                    and not run.get("creditRefundedAt")
-                    and int(run.get("creditCost") or 0) > 0
-                )
-                if not should_recover:
-                    for shot_row in connection.execute(
-                        "SELECT payload FROM shots WHERE run_id = ?",
-                        (run["id"],),
-                    ):
-                        shot = _json_load(shot_row["payload"])
-                        reconciliation_state = str(
-                            shot.get("externalReconciliationState") or ""
-                        ).strip().lower()
-                        timeout_message = f"{run.get('error') or ''} {shot.get('error') or ''}"
-                        if shot.get("externalTaskId") and (
-                            reconciliation_state == "pending"
-                            or (
-                                not reconciliation_state
-                                and "视频生成超过" in timeout_message
-                                and "分钟" in timeout_message
-                            )
-                        ):
-                            should_recover = True
-                            break
-                if should_recover:
-                    recovered.append(run)
-        return recovered
+            return [self._decode_agent_run(row) for row in rows]
 
 
     @staticmethod
@@ -2356,6 +2737,21 @@ class StateStore:
             }
         )
         return payload
+
+    def claim_novel_node(self, run_id: str, shot_id: str, account_id: str, task_ref: str) -> bool:
+        """Consume permission to run a newly prepared node before launching the paid CLI."""
+        with self.transaction() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE shots SET payload = json_remove(payload, '$.novelPreparedNode')
+                WHERE id = ? AND run_id = ? AND account_id = ? AND status = 'generating'
+                  AND json_extract(payload, '$.externalTaskId') = ?
+                  AND json_extract(payload, '$.novelPreparedNode') = ?
+                  AND EXISTS (SELECT 1 FROM agent_runs WHERE id = ? AND status = 'generating')
+                """,
+                (shot_id, run_id, account_id, task_ref, task_ref, run_id),
+            )
+            return cursor.rowcount == 1
 
     def upsert_shot(
         self,
@@ -2383,6 +2779,17 @@ class StateStore:
             }
         )
         with self._write_scope(connection) as active_connection:
+            if prepared := normalized.get("novelPreparedNode"):
+                # An in-flight progress snapshot must never re-arm a consumed
+                # node. A new image in a batch has a distinct node reference.
+                consumed = active_connection.execute(
+                    """SELECT 1 FROM shots WHERE id = ?
+                       AND json_extract(payload, '$.externalTaskId') = ?
+                       AND json_extract(payload, '$.novelPreparedNode') IS NULL""",
+                    (shot_id, prepared),
+                ).fetchone()
+                if consumed or prepared != normalized.get("externalTaskId"):
+                    normalized.pop("novelPreparedNode", None)
             active_connection.execute(
                 """
                 INSERT INTO shots (id, run_id, status, account_id, created_at, updated_at, payload)
@@ -2406,19 +2813,25 @@ class StateStore:
             )
             return normalized
 
-    def get_shot(self, shot_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            row = connection.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
-            if row is None:
-                raise RecordNotFoundError("Shot not found")
-            return self._decode_shot(row)
+    def get_shot(self, shot_id: str, *, connection: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.get_shot(shot_id, connection=connection)
+        row = connection.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        if row is None:
+            raise RecordNotFoundError("Shot not found")
+        return self._decode_shot(row)
 
     def list_shots(
         self,
         *,
         run_id: Optional[str] = None,
         status: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as connection:
+                return self.list_shots(run_id=run_id, status=status, connection=connection)
         clauses: List[str] = []
         parameters: List[Any] = []
         if run_id:
@@ -2431,8 +2844,7 @@ class StateStore:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at, id"
-        with self.connection() as connection:
-            return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
+        return [self._decode_shot(row) for row in connection.execute(sql, parameters)]
 
 
     def list_shots_for_runs(self, run_ids: Sequence[str]) -> List[Dict[str, Any]]:
@@ -2558,13 +2970,28 @@ class StateStore:
         sql = (
             "SELECT * FROM notifications WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY created_at DESC LIMIT ?"
+            + " ORDER BY created_at DESC, id DESC LIMIT ?"
         )
         with self.connection() as connection:
             return [
                 self._decode_notification(row)
                 for row in connection.execute(sql, parameters)
             ]
+
+    def notification_replay_page(
+        self, recipient_user_id: str, *, after: float, after_id: Optional[str], through: float,
+    ) -> List[Dict[str, Any]]:
+        """Read one bounded page without holding a SQLite cursor across network writes."""
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT * FROM notifications
+                   WHERE recipient_user_id = ? AND type <> 'admin_banner'
+                     AND created_at BETWEEN ? AND ?
+                     AND (created_at > ? OR (? IS NOT NULL AND id > ?))
+                   ORDER BY created_at, id LIMIT 100""",
+                (recipient_user_id, after, through, after, after_id, after_id),
+            )
+            return [self._decode_notification(row) for row in rows]
 
     def list_sent_banners(self, *, limit: int, offset: int) -> List[Dict[str, Any]]:
         with self.connection() as connection:
@@ -2617,8 +3044,10 @@ class StateStore:
             ).fetchone()
             return self._decode_notification(row) if row is not None else None
 
-    def dismiss_banner(self, notification_id: str, recipient_user_id: str) -> None:
-        with self.transaction() as connection:
+    def dismiss_banner(
+        self, notification_id: str, recipient_user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> None:
+        with self._write_scope(connection) as connection:
             updated = connection.execute(
                 """UPDATE notifications SET payload = json_set(payload, '$.bannerDismissedAt',
                        COALESCE(json_extract(payload, '$.bannerDismissedAt'), ?))
@@ -2634,8 +3063,9 @@ class StateStore:
         *,
         recipient_user_id: str,
         read_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> Dict[str, Any]:
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             row = connection.execute(
                 "SELECT * FROM notifications WHERE id = ? AND recipient_user_id = ? AND type <> 'admin_banner'",
                 (notification_id, recipient_user_id),
@@ -2656,9 +3086,11 @@ class StateStore:
             assert updated is not None
             return self._decode_notification(updated)
 
-    def mark_all_notifications_read(self, *, recipient_user_id: str) -> int:
+    def mark_all_notifications_read(
+        self, *, recipient_user_id: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> int:
         read_at = time.time()
-        with self.transaction() as connection:
+        with self._write_scope(connection) as connection:
             rows = list(connection.execute(
                 "SELECT * FROM notifications WHERE recipient_user_id = ? AND read_at IS NULL AND type <> 'admin_banner'",
                 (recipient_user_id,),
@@ -2927,6 +3359,7 @@ class StateStore:
     def accept_uploaded_reference(
         self, payload: Mapping[str, Any], *, staged_path: Path, count_limit: Optional[int], total_limit: int,
         library_bytes_limit: Optional[int] = None,
+        authorize: Optional[Callable[[sqlite3.Connection], object]] = None,
     ) -> Dict[str, Any]:
         """Atomically admit an upload; file move is compensated if commit fails.
 
@@ -2937,6 +3370,10 @@ class StateStore:
         moved = False
         try:
             with self.transaction() as connection:
+                # A browser session may change while buffering or decoding media.
+                # Check it before both idempotent reads and publication under this lock.
+                if authorize is not None:
+                    authorize(connection)
                 if payload.get("uploadKey"):
                     row = connection.execute(
                         "SELECT * FROM uploaded_references WHERE user_id = ? AND upload_scope = ? AND upload_key = ?",
@@ -2992,9 +3429,11 @@ class StateStore:
                 destination.unlink(missing_ok=True)
             raise
 
-    def get_uploaded_reference(self, reference_id: str) -> Dict[str, Any]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_uploaded_reference(
+        self, reference_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM uploaded_references WHERE id = ?",
                 (reference_id,),
             ).fetchone()
@@ -3007,6 +3446,8 @@ class StateStore:
         *,
         user_id: Optional[str] = None,
         library_only: bool = False,
+        reference_ids: Optional[Sequence[str]] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM uploaded_references"
         clauses: List[str] = []
@@ -3016,13 +3457,18 @@ class StateStore:
             parameters.append(user_id)
         if library_only:
             clauses.append("COALESCE(json_extract(payload, '$.inLibrary'), 0) = 1")
+        if reference_ids is not None:
+            if not reference_ids:
+                return []
+            clauses.append("id IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(list(reference_ids)))
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at DESC"
-        with self.connection() as connection:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
             return [
                 self._decode_uploaded_reference(row)
-                for row in connection.execute(sql, parameters)
+                for row in active.execute(sql, parameters)
             ]
 
     def list_referenced_upload_ids(self, *, user_id: Optional[str] = None) -> set[str]:
@@ -3081,6 +3527,41 @@ class StateStore:
                 if shot.get("generatedReferenceId"):
                     referenced.add(str(shot["generatedReferenceId"]))
         return referenced
+
+    def detach_unused_uploads(
+        self, *, user_id: Optional[str], cutoff: float,
+        generated_without_grace: bool = False, reference_id: Optional[str] = None,
+        connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        """Select and detach old, unused references under the same write lock.
+
+        A concurrent generation, plan edit or duplicate upload may claim a
+        reference right up to the start of this transaction. Unlink files
+        only after committing, without holding the SQLite lock during I/O.
+        """
+        filters = ["(created_at < ? OR (? AND upload_scope = 'studio-generated'))",
+                   "COALESCE(json_extract(payload, '$.inLibrary'), 0) = 0"]
+        params: List[Any] = [cutoff, generated_without_grace]
+        if user_id is not None:
+            filters.append("user_id = ?")
+            params.append(user_id)
+        if reference_id is not None:
+            filters.append("id = ?")
+            params.append(reference_id)
+        with self._write_scope(connection) as active:
+            rows = active.execute(
+                "SELECT id, user_id, path FROM uploaded_references WHERE " + " AND ".join(filters), params,
+            ).fetchall()
+            if not rows:
+                return []
+            used = self._referenced_upload_ids(active, user_id=user_id)
+            removed = [{"id": row["id"], "userId": row["user_id"], "path": row["path"]}
+                       for row in rows if row["id"] not in used]
+            for offset in range(0, len(removed), 500):
+                ids = [record["id"] for record in removed[offset:offset + 500]]
+                marks = ",".join("?" for _ in ids)
+                active.execute(f"DELETE FROM uploaded_references WHERE id IN ({marks})", ids)
+            return removed
 
     def delete_uploaded_reference(self, reference_id: str) -> bool:
         with self.transaction() as connection:
@@ -3242,14 +3723,16 @@ class StateStore:
             raise RecordNotFoundError("Jimeng account not found")
         return self._decode_jimeng_account(row)
 
-    def list_jimeng_accounts(self) -> List[Dict[str, Any]]:
-        with self.connection() as connection:
-            return [
-                self._decode_jimeng_account(row)
-                for row in connection.execute(
-                    "SELECT * FROM jimeng_accounts ORDER BY created_at ASC, id ASC"
-                )
-            ]
+    def list_jimeng_accounts(
+        self, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        if connection is None:
+            with self.connection() as owned:
+                return self.list_jimeng_accounts(connection=owned)
+        return [
+            self._decode_jimeng_account(row)
+            for row in connection.execute("SELECT * FROM jimeng_accounts ORDER BY created_at ASC, id ASC")
+        ]
 
     def update_jimeng_account(
         self,
@@ -3459,10 +3942,49 @@ class StateStore:
             )
             return payload
 
-    def delete_jimeng_account(self, account_id: str) -> bool:
-        """Remove an account record; its events and leases go with it."""
+    def jimeng_account_in_use(
+        self, account_id: str, novel_account_id: str, *, connection: sqlite3.Connection,
+    ) -> bool:
+        """Recheck live claims and orders before removing or moving the slot."""
+        if connection.execute(
+            "SELECT 1 FROM jimeng_account_leases WHERE account_id = ? AND expires_at > ? LIMIT 1",
+            (account_id, time.time()),
+        ).fetchone():
+            return True
+        return self.has_unsettled_account_orders(account_id, novel_account_id, connection=connection)
+
+    def has_unsettled_account_orders(
+        self, account_id: str, novel_account_id: Optional[str] = None, *, connection: sqlite3.Connection,
+    ) -> bool:
+        # Manual review rows are terminal for the scheduler and can fall
+        # out of its cache. A completed shot can also await final delivery.
+        return connection.execute(
+            """
+            SELECT 1 FROM agent_runs r JOIN shots s ON s.run_id = r.id
+            WHERE s.account_id IN (?, ?) AND (
+                r.stage = 'manual_reconciliation'
+                OR (r.status IN ('queued', 'generating', 'reconciling') AND
+                    (json_extract(s.payload, '$.externalTaskId') IS NOT NULL
+                     OR json_extract(s.payload, '$.externalSubmissionUncertain') = 1))
+                OR (r.status = 'failed' AND json_extract(s.payload, '$.externalReconciliationState') = 'pending')
+            ) LIMIT 1
+            """,
+            (account_id, novel_account_id),
+        ).fetchone() is not None
+
+    def delete_jimeng_account(
+        self, account_id: str, *, expected_updated_at: float, novel_account_id: str,
+        authorize: Optional[Callable[[StateStore, sqlite3.Connection], object]] = None,
+    ) -> bool:
+        """Only remove the same disabled, unencumbered slot checked by the pool."""
         with self.transaction() as connection:
-            connection.execute("DELETE FROM jimeng_account_leases WHERE account_id = ?", (account_id,))
+            if authorize:
+                authorize(self, connection)
+            record = self.get_jimeng_account(account_id, connection=connection)
+            if record["enabled"] or record["updatedAt"] != expected_updated_at or record.get("source") == "environment":
+                return False
+            if self.jimeng_account_in_use(account_id, novel_account_id, connection=connection):
+                return False
             cursor = connection.execute("DELETE FROM jimeng_accounts WHERE id = ?", (account_id,))
             return cursor.rowcount > 0
 
@@ -3924,6 +4446,10 @@ class StateStore:
     # ------------------------------------------------------------------
 
     def _decode_worker_job(self, row: sqlite3.Row) -> Dict[str, Any]:
+        params = json.loads(row["params"] or "{}")
+        # A successful upload stores a private digest in the existing JSON.
+        # Never expose it in the parameters returned to a worker.
+        digest = params.pop("_resultSha256", None)
         return {
             "id": row["id"],
             "provider": row["provider"],
@@ -3935,7 +4461,8 @@ class StateStore:
             "workerId": row["worker_id"],
             "progress": int(row["progress"] or 0),
             "stage": row["stage"],
-            "params": json.loads(row["params"] or "{}"),
+            "params": params,
+            "resultDigest": digest if row["status"] == "succeeded" else None,
             "inputs": json.loads(row["inputs"] or "[]"),
             "resultPath": row["result_path"],
             "error": row["error"],
@@ -3945,12 +4472,16 @@ class StateStore:
             "progressAt": row["progress_at"],
         }
 
-    def create_worker_job(self, payload: Mapping[str, Any]) -> Dict[str, Any]:
+    def create_worker_job(
+        self, payload: Mapping[str, Any], *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Dict[str, Any]:
         job_id = _required_text(payload, "id")
         now = float(payload.get("createdAt") or time.time())
-        with self.transaction() as connection:
+        params = dict(payload.get("params") or {})
+        params.pop("_resultSha256", None)
+        with self._write_scope(connection) as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO worker_jobs ("
+                "INSERT INTO worker_jobs ("
                 "id, provider, run_id, scene_id, user_id, template, status, progress, "
                 "params, inputs, created_at, updated_at"
                 ") VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
@@ -3961,7 +4492,7 @@ class StateStore:
                     _required_text(payload, "sceneId"),
                     _required_text(payload, "userId"),
                     _required_text(payload, "template"),
-                    json.dumps(payload.get("params") or {}, ensure_ascii=False),
+                    json.dumps(params, ensure_ascii=False),
                     json.dumps(payload.get("inputs") or [], ensure_ascii=False),
                     now,
                     now,
@@ -3970,9 +4501,79 @@ class StateStore:
             row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._decode_worker_job(row)
 
-    def get_worker_job(self, job_id: str) -> Dict[str, Any]:
+    def bind_worker_job(
+        self, *, provider: str, run_id: str, scene_id: str, user_id: str,
+        job_id: Optional[str] = None, create: Optional[Mapping[str, Any]] = None,
+        expire_reason: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Publish the pull job and its receipt together, including on legacy recovery."""
+        with self.transaction() as connection:
+            parent = connection.execute(
+                """SELECT r.status, json_extract(s.payload, '$.externalTaskId') AS receipt,
+                          EXISTS (SELECT 1 FROM credit_transactions WHERE run_id = r.id AND type = 'refund') AS refunded
+                   FROM agent_runs r JOIN shots s ON s.run_id = r.id
+                   WHERE r.id = ? AND r.user_id = ? AND s.id = ?""",
+                (run_id, user_id, scene_id),
+            ).fetchone()
+            if not parent or parent["status"] not in ("generating", "queued") or parent["refunded"]:
+                raise IdempotencyConflictError("本地生成任务已关闭或已退款")
+            receipt = parent["receipt"] or job_id
+            if job_id and receipt != job_id:
+                raise IdempotencyConflictError("本地生成任务回执已变更")
+            # Before atomic binding a crash could leave an already claimed job
+            # without a receipt. Never pick arbitrarily among multiple orphans.
+            candidates = connection.execute(
+                """SELECT * FROM worker_jobs WHERE run_id = ? AND scene_id = ?
+                   AND (? IS NULL OR id = ?) LIMIT 2""",
+                (run_id, scene_id, receipt, receipt),
+            ).fetchall()
+            if candidates:
+                row = candidates[0]
+                if len(candidates) != 1 or row["provider"] != provider or row["user_id"] != user_id:
+                    raise IdempotencyConflictError("本地生成任务回执不唯一或归属不一致")
+                job = self._decode_worker_job(row)
+            elif receipt:
+                raise IdempotencyConflictError("找不到原本地生成任务，已阻止重复派发")
+            elif create is None:
+                return None
+            else:
+                job = self.create_worker_job(
+                    {**create, "provider": provider, "runId": run_id, "sceneId": scene_id, "userId": user_id},
+                    connection=connection,
+                )
+            if not parent["receipt"]:
+                connection.execute(
+                    """UPDATE shots SET payload = json_set(payload, '$.externalTaskId', ?)
+                       WHERE id = ? AND run_id = ?""", (job["id"], scene_id, run_id),
+                )
+            if expire_reason and job["status"] in ("pending", "claimed", "running"):
+                self.cancel_worker_jobs(connection, run_id, expire_reason)
+                job.update(status="cancelled", error=expire_reason)
+            return job
+
+    @staticmethod
+    def cancel_worker_jobs(connection: sqlite3.Connection, run_id: str, reason: str) -> None:
+        connection.execute(
+            """UPDATE worker_jobs SET status = 'cancelled', stage = 'cancelled', error = ?, updated_at = ?
+               WHERE run_id = ? AND status IN ('pending', 'claimed', 'running')""",
+            (reason, time.time(), run_id),
+        )
+
+    _BOUND_WORKER_JOB = """
+        AND EXISTS (SELECT 1 FROM agent_runs r JOIN shots s ON r.id = s.run_id
+                    WHERE r.id = worker_jobs.run_id AND r.user_id = worker_jobs.user_id
+                      AND r.status = 'generating' AND s.id = worker_jobs.scene_id
+                      AND json_extract(s.payload, '$.externalTaskId') = worker_jobs.id)
+        AND NOT EXISTS (SELECT 1 FROM credit_transactions WHERE run_id = worker_jobs.run_id AND type = 'refund')
+    """
+
+    def get_worker_job(self, job_id: str, *, require_active_run: bool = False) -> Dict[str, Any]:
         with self.transaction(immediate=False) as connection:
             row = connection.execute("SELECT * FROM worker_jobs WHERE id = ?", (job_id,)).fetchone()
+            if row and require_active_run and not connection.execute(
+                "SELECT 1 FROM worker_jobs WHERE id = ?" + self._BOUND_WORKER_JOB, (job_id,),
+            ).fetchone():
+                raise IdempotencyConflictError("Job is not active for this run")
         if row is None:
             raise RecordNotFoundError(f"Worker job not found: {job_id}")
         return self._decode_worker_job(row)
@@ -3980,8 +4581,15 @@ class StateStore:
     def claim_worker_job(self, *, provider: str, worker_id: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         claimed_at = time.time() if now is None else now
         with self.transaction() as connection:
+            # The home PC has one slot, including jobs claimed before a server restart.
+            if connection.execute(
+                "SELECT 1 FROM worker_jobs WHERE provider = ? AND status IN ('claimed', 'running')"
+                + self._BOUND_WORKER_JOB + " LIMIT 1", (provider,),
+            ).fetchone():
+                return None
             row = connection.execute(
-                "SELECT id FROM worker_jobs WHERE provider = ? AND status = 'pending' ORDER BY created_at, id LIMIT 1",
+                "SELECT id FROM worker_jobs WHERE provider = ? AND status = 'pending'"
+                + self._BOUND_WORKER_JOB + " ORDER BY created_at, id LIMIT 1",
                 (provider,),
             ).fetchone()
             if row is None:
@@ -4000,6 +4608,8 @@ class StateStore:
         *,
         expected_statuses: Optional[Sequence[str]] = None,
         worker_id: Optional[str] = None,
+        expected_progress_at: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
         **fields: Any,
     ) -> Optional[Dict[str, Any]]:
         """Update a job only while its status (and owning worker) still match."""
@@ -4014,6 +4624,10 @@ class StateStore:
         assignments = []
         values: List[Any] = []
         for key, value in fields.items():
+            if key == "resultDigest" and fields.get("status") == "succeeded":
+                assignments.append("params = json_set(params, '$._resultSha256', ?)")
+                values.append(value)
+                continue
             if key not in columns:
                 raise ValueError(f"Unsupported worker job field: {key}")
             assignments.append(f"{columns[key]} = ?")
@@ -4028,9 +4642,13 @@ class StateStore:
         if worker_id is not None:
             conditions.append("worker_id = ?")
             values.append(worker_id)
-        with self.transaction() as connection:
+        if expected_progress_at is not None:
+            conditions.append("progress_at = ?")
+            values.append(expected_progress_at)
+        with self._write_scope(connection) as connection:
             cursor = connection.execute(
-                f"UPDATE worker_jobs SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}",
+                f"UPDATE worker_jobs SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}"
+                + (self._BOUND_WORKER_JOB if worker_id is not None else ""),
                 values,
             )
             if cursor.rowcount == 0:
@@ -4064,9 +4682,11 @@ class StateStore:
             ).fetchone()
             return bool(row and row["enabled"])
 
-    def get_user_totp(self, user_id: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_user_totp(
+        self, user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM user_totp_mfa WHERE user_id = ?",
                 (user_id,),
             ).fetchone()
@@ -4093,9 +4713,10 @@ class StateStore:
         secret_enc: str,
         recovery_hashes: Sequence[str],
         now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 """
                 INSERT INTO user_totp_mfa
                     (user_id, secret_enc, enabled, recovery_hashes_json, last_used_step, created_at, updated_at)
@@ -4122,9 +4743,10 @@ class StateStore:
         *,
         last_used_step: Optional[int],
         now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
+        with self._write_scope(connection) as active:
+            cursor = active.execute(
                 """
                 UPDATE user_totp_mfa
                 SET enabled = 1, last_used_step = ?, updated_at = ?
@@ -4141,6 +4763,7 @@ class StateStore:
         last_used_step: Optional[int] = None,
         recovery_hashes: Optional[Sequence[str]] = None,
         now: Optional[float] = None,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
         assignments = ["updated_at = ?"]
         values: List[Any] = [float(time.time() if now is None else now)]
@@ -4151,15 +4774,15 @@ class StateStore:
             assignments.append("recovery_hashes_json = ?")
             values.append(json.dumps(list(recovery_hashes), separators=(",", ":")))
         values.append(user_id)
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 f"UPDATE user_totp_mfa SET {', '.join(assignments)} WHERE user_id = ?",
                 values,
             )
 
-    def delete_user_totp(self, user_id: str) -> bool:
-        with self.transaction() as connection:
-            cursor = connection.execute(
+    def delete_user_totp(self, user_id: str, *, connection: Optional[sqlite3.Connection] = None) -> bool:
+        with self._write_scope(connection) as active:
+            cursor = active.execute(
                 "DELETE FROM user_totp_mfa WHERE user_id = ?",
                 (user_id,),
             )
@@ -4176,29 +4799,44 @@ class StateStore:
 
     def create_local_agent_bridge(
         self, *, bridge_id: str, user_id: str, token_hash: str, name: str, platform: str, now: float,
+        connection: Optional[sqlite3.Connection] = None,
     ) -> None:
-        with self.transaction() as connection:
-            connection.execute(
+        with self._write_scope(connection) as active:
+            active.execute(
                 "INSERT INTO local_agent_bridges (id, user_id, token_hash, name, platform, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                 (bridge_id, user_id, token_hash, name, platform, float(now)),
             )
 
-    def get_local_agent_bridge(self, *, token_hash: str) -> Optional[Dict[str, Any]]:
-        with self.connection() as connection:
-            row = connection.execute(
+    def get_local_agent_bridge(
+        self, *, token_hash: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            row = active.execute(
                 "SELECT * FROM local_agent_bridges WHERE token_hash = ?", (token_hash,),
             ).fetchone()
         return self._local_agent_bridge(row) if row else None
 
-    def list_local_agent_bridges(self, user_id: str) -> List[Dict[str, Any]]:
+    def local_agent_owner(self, bridge_id: str) -> Optional[Dict[str, Any]]:
         with self.connection() as connection:
-            rows = connection.execute(
+            row = connection.execute(
+                """SELECT u.* FROM users u JOIN local_agent_bridges b ON u.id = b.user_id
+                   WHERE b.id = ? AND u.status = 'active'""", (bridge_id,),
+            ).fetchone()
+        return self._decode_user(row) if row else None
+
+    def list_local_agent_bridges(
+        self, user_id: str, *, connection: Optional[sqlite3.Connection] = None,
+    ) -> List[Dict[str, Any]]:
+        with (self.connection() if connection is None else nullcontext(connection)) as active:
+            rows = active.execute(
                 "SELECT * FROM local_agent_bridges WHERE user_id = ? ORDER BY created_at", (user_id,),
             ).fetchall()
         return [self._local_agent_bridge(row) for row in rows]
 
-    def delete_local_agent_bridge(self, bridge_id: str, *, user_id: str) -> bool:
-        with self.transaction() as connection:
-            return connection.execute(
+    def delete_local_agent_bridge(
+        self, bridge_id: str, *, user_id: str, connection: Optional[sqlite3.Connection] = None,
+    ) -> bool:
+        with self._write_scope(connection) as active:
+            return active.execute(
                 "DELETE FROM local_agent_bridges WHERE id = ? AND user_id = ?", (bridge_id, user_id),
             ).rowcount > 0

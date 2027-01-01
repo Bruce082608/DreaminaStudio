@@ -6,11 +6,14 @@ import logging
 import os
 import re
 import secrets
-import shutil
+import sqlite3
+import threading
 import time
 import zipfile
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -19,9 +22,11 @@ from fastapi import HTTPException, UploadFile
 try:
     from . import app_config
     from .app_config import get_state_store
+    from .state_store import StateStore
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from app_config import get_state_store
+    from state_store import StateStore
 
 logger = logging.getLogger("dreamina_backend")
 
@@ -66,8 +71,8 @@ def _max_ota_bytes() -> int:
     return int(getattr(app_config, "MAX_OTA_BUNDLE_BYTES", 50 * 1024 * 1024))
 
 
-def _load_state() -> Dict[str, Any]:
-    stored = get_state_store().get_metadata(ANDROID_RELEASE_META_KEY)
+def _load_state(connection=None) -> Dict[str, Any]:
+    stored = get_state_store().get_metadata(ANDROID_RELEASE_META_KEY, connection=connection)
     if not isinstance(stored, dict):
         return {
             "current": None,
@@ -89,16 +94,87 @@ def _load_state() -> Dict[str, Any]:
     }
 
 
-def _save_state(state: Dict[str, Any]) -> Dict[str, Any]:
-    payload = {
-        "current": state.get("current"),
-        "history": list(state.get("history") or [])[:MAX_HISTORY_ITEMS],
-        "otaCurrent": state.get("otaCurrent"),
-        "otaHistory": list(state.get("otaHistory") or [])[:MAX_OTA_HISTORY_ITEMS],
-        "otaResetEpoch": int(state.get("otaResetEpoch") or 0),
-    }
-    get_state_store().set_metadata(ANDROID_RELEASE_META_KEY, payload)
-    return payload
+@dataclass(frozen=True)
+class ReleasePublisher:
+    email: str
+    authorize: Callable[[StateStore, sqlite3.Connection], None] = field(repr=False)
+
+
+_publication_lock = threading.Lock()
+
+
+def _hosted_names(state: dict, *, ota: bool = False) -> list[str]:
+    current, history = ("otaCurrent", "otaHistory") if ota else ("current", "history")
+    names = []
+    for row in [state.get(current), *state.get(history, [])]:
+        if not row or (not ota and row.get("sourceType") != "hosted"):
+            continue
+        name = row.get("fileName")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _retire_packages(key: str, before: dict, after: dict, *, ota: bool) -> None:
+    """Only retire files previously published by this platform, never loose files."""
+    if ota:
+        limit, pattern = KEEP_OTA_BUNDLE_FILES, SAFE_OTA_FILENAME_RE
+    elif key == ANDROID_RELEASE_META_KEY:
+        limit, pattern = KEEP_HOSTED_APK_FILES, SAFE_APK_FILENAME_RE
+    else:
+        limit = KEEP_HOSTED_DESKTOP_FILES
+        pattern = SAFE_DESKTOP_FILENAME_RE if key == DESKTOP_RELEASE_META_KEY else SAFE_DESKTOP_MACOS_FILENAME_RE
+    root = _ota_dir() if ota else _releases_dir()
+    keep = set(_hosted_names(after, ota=ota)[:limit])
+    for name in _hosted_names(before, ota=ota):
+        if name not in keep and pattern.fullmatch(name):
+            try:
+                (root / name).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not retire old release %s", name, exc_info=True)
+
+
+def _commit_release(
+    publisher: ReleasePublisher, key: str, before: dict, after: dict, *,
+    staged: Optional[Path] = None, ota: bool = False,
+) -> None:
+    """Validate the actor and the release edited before the long upload.
+
+    Compression and streaming happen outside the write transaction. The
+    download routes only serve committed files. A crash between rename and
+    commit can therefore leave a private orphan, never an advertised update.
+    """
+    store = get_state_store()
+    with _publication_lock:
+        created = None
+        try:
+            with store.transaction() as connection:
+                publisher.authorize(store, connection)
+                latest = (
+                    _load_state(connection) if key == ANDROID_RELEASE_META_KEY
+                    else _load_platform_desktop_state(key, connection)
+                )
+                if latest != before:
+                    raise HTTPException(status_code=409, detail="发布记录已更新，请刷新后重试。")
+                store.set_metadata(key, after, connection=connection)
+                if staged is not None:
+                    record = after["otaCurrent" if ota else "current"]
+                    target = staged.with_name(record["fileName"])
+                    existing = target.exists()
+                    if target.is_symlink() or (existing and target.name not in _hosted_names(before, ota=ota)):
+                        raise HTTPException(status_code=409, detail="发现同名的未登记文件，请核对后重试。")
+                    os.replace(staged, target)
+                    if not existing:
+                        created = target
+        except BaseException:
+            if created is not None:
+                created.unlink(missing_ok=True)
+            raise
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+        if after.get("otaCurrent" if ota else "current"):
+            _retire_packages(key, before, after, ota=ota)
 
 
 def _sanitize_version_token(version_name: str) -> str:
@@ -181,57 +257,9 @@ def _validate_apk_archive(path: Path) -> None:
         raise HTTPException(status_code=400, detail="上传文件不是有效的 Android APK 安装包。") from exc
 
 
-def _prune_old_apk_files(state: Dict[str, Any]) -> None:
-    releases_dir = _releases_dir()
-    if not releases_dir.is_dir():
-        return
-    keep_names: List[str] = []
-    current = state.get("current")
-    if isinstance(current, dict) and current.get("sourceType") == "hosted" and current.get("fileName"):
-        keep_names.append(str(current["fileName"]))
-    for entry in state.get("history") or []:
-        if len(keep_names) >= KEEP_HOSTED_APK_FILES:
-            break
-        if isinstance(entry, dict) and entry.get("sourceType") == "hosted" and entry.get("fileName"):
-            fname = str(entry["fileName"])
-            if fname not in keep_names:
-                keep_names.append(fname)
-    keep_set = set(keep_names)
-    for child in releases_dir.iterdir():
-        if child.is_file() and child.suffix.lower() == ".apk" and child.name not in keep_set:
-            try:
-                child.unlink()
-            except OSError:
-                logger.warning("Could not prune superseded APK file %s", child)
-
-
-def _prune_old_ota_files(state: Dict[str, Any]) -> None:
-    ota_dir = _ota_dir()
-    if not ota_dir.is_dir():
-        return
-    keep_names: List[str] = []
-    current = state.get("otaCurrent")
-    if isinstance(current, dict) and current.get("fileName"):
-        keep_names.append(str(current["fileName"]))
-    for entry in state.get("otaHistory") or []:
-        if len(keep_names) >= KEEP_OTA_BUNDLE_FILES:
-            break
-        if isinstance(entry, dict) and entry.get("fileName"):
-            fname = str(entry["fileName"])
-            if fname not in keep_names:
-                keep_names.append(fname)
-    keep_set = set(keep_names)
-    for child in ota_dir.iterdir():
-        if child.is_file() and child.suffix.lower() == ".zip" and child.name not in keep_set:
-            try:
-                child.unlink()
-            except OSError:
-                logger.warning("Could not prune superseded OTA bundle %s", child)
-
-
 def resolve_apk_file_path(filename: str) -> Path:
     cleaned = str(filename or "").strip()
-    if not SAFE_APK_FILENAME_RE.match(cleaned):
+    if not SAFE_APK_FILENAME_RE.fullmatch(cleaned) or cleaned not in _hosted_names(_load_state()):
         raise HTTPException(status_code=404, detail="安装包不存在。")
     root = _releases_dir().resolve()
     target = (root / cleaned).resolve()
@@ -239,14 +267,14 @@ def resolve_apk_file_path(filename: str) -> Path:
         target.relative_to(root)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="安装包不存在。") from exc
-    if not target.is_file():
+    if target != root / cleaned or not target.is_file():
         raise HTTPException(status_code=404, detail="安装包不存在。")
     return target
 
 
 def resolve_ota_file_path(filename: str) -> Path:
     cleaned = str(filename or "").strip()
-    if not SAFE_OTA_FILENAME_RE.match(cleaned):
+    if not SAFE_OTA_FILENAME_RE.fullmatch(cleaned) or cleaned not in _hosted_names(_load_state(), ota=True):
         raise HTTPException(status_code=404, detail="热更新包不存在。")
     root = _ota_dir().resolve()
     target = (root / cleaned).resolve()
@@ -254,7 +282,7 @@ def resolve_ota_file_path(filename: str) -> Path:
         target.relative_to(root)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="热更新包不存在。") from exc
-    if not target.is_file():
+    if target != root / cleaned or not target.is_file():
         raise HTTPException(status_code=404, detail="热更新包不存在。")
     return target
 
@@ -294,7 +322,7 @@ def _ota_file_available(record: Optional[Dict[str, Any]]) -> bool:
 def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -> Tuple[List[Tuple[str, Path]], int, int, float, str]:
     root = dist_root.resolve()
     index_file = root / "index.html"
-    if not root.is_dir() or not index_file.is_file():
+    if not root.is_dir() or not index_file.is_file() or not index_file.resolve().is_relative_to(root):
         return [], 0, 0, 0.0, ""
 
     files: List[Tuple[str, Path]] = []
@@ -303,7 +331,7 @@ def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -
     latest_mtime = 0.0
 
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or not path.resolve().is_relative_to(root):
             continue
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
@@ -322,19 +350,27 @@ def _collect_web_dist_files(dist_root: Path, exclude_large_video: bool = True) -
         if stat.st_mtime > latest_mtime:
             latest_mtime = stat.st_mtime
 
+    return files, total_bytes, excluded_bytes, latest_mtime, _stream_web_dist(root, files)
+
+
+def _stream_web_dist(root: Path, files: List[Tuple[str, Path]], archive: Optional[zipfile.ZipFile] = None) -> str:
+    """Hash the exact bytes that enter the archive, even during a deploy."""
     hasher = hashlib.sha256()
     for rel, path in files:
+        if not path.resolve().is_relative_to(root):
+            raise HTTPException(status_code=409, detail="前端构建目录已变化，请重新打包。")
         hasher.update(rel.encode("utf-8"))
         hasher.update(b"\0")
-        with path.open("rb") as fh:
-            while True:
-                chunk = fh.read(256 * 1024)
-                if not chunk:
-                    break
-                hasher.update(chunk)
+        try:
+            with path.open("rb") as fh, (archive.open(rel, "w") if archive else nullcontext()) as output:
+                while chunk := fh.read(256 * 1024):
+                    hasher.update(chunk)
+                    if output is not None:
+                        output.write(chunk)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=409, detail="前端构建目录已变化，请重新打包。") from exc
         hasher.update(b"\n")
-
-    return files, total_bytes, excluded_bytes, latest_mtime, hasher.hexdigest()
+    return hasher.hexdigest()
 
 
 def inspect_web_dist(ota_current: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -494,7 +530,7 @@ async def publish_android_release(
     sha256: Optional[str] = None,
     file_size: Optional[int] = None,
     apk_file: Optional[UploadFile] = None,
-    publisher_email: str = "",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     base = _validate_release_fields(
         version_code=version_code,
@@ -510,6 +546,7 @@ async def publish_android_release(
     has_upload = apk_file is not None and bool(getattr(apk_file, "filename", None))
     cleaned_external = str(external_url or "").strip()
 
+    temp_path = None
     if has_upload:
         releases_dir = _releases_dir()
         releases_dir.mkdir(parents=True, exist_ok=True)
@@ -537,9 +574,7 @@ async def publish_android_release(
             digest = hasher.hexdigest()
             safe_ver = _sanitize_version_token(base["versionName"])
             final_name = f"dreamina-studio-v{safe_ver}-b{base['versionCode']}-{digest[:8]}.apk"
-            final_path = releases_dir / final_name
-            os.replace(temp_path, final_path)
-        except Exception:
+        except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
 
@@ -551,7 +586,7 @@ async def publish_android_release(
             "fileSize": total_bytes,
             "sha256": digest,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif cleaned_external:
         validated_url = _validate_external_url(cleaned_external)
@@ -572,14 +607,14 @@ async def publish_android_release(
             "fileSize": parsed_size,
             "sha256": validated_sha,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif existing and _hosted_file_available(existing):
         record = {
             **existing,
             **base,
             "publishedAt": now,
-            "publishedBy": publisher_email or str(existing.get("publishedBy") or ""),
+            "publishedBy": publisher.email or str(existing.get("publishedBy") or ""),
         }
     else:
         raise HTTPException(status_code=400, detail="请上传 APK 安装包，或填写外部下载链接。")
@@ -592,14 +627,16 @@ async def publish_android_release(
         )
     ]
     history.insert(0, record)
-    saved = _save_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
-    _prune_old_apk_files(saved)
+    _commit_release(
+        publisher, ANDROID_RELEASE_META_KEY, state,
+        {**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]}, staged=temp_path,
+    )
     return get_admin_android_release_state()
 
 
-def withdraw_android_release() -> Dict[str, Any]:
+def withdraw_android_release(*, publisher: ReleasePublisher) -> Dict[str, Any]:
     state = _load_state()
-    _save_state({**state, "current": None})
+    _commit_release(publisher, ANDROID_RELEASE_META_KEY, state, {**state, "current": None})
     return get_admin_android_release_state()
 
 
@@ -620,7 +657,7 @@ def publish_ota_from_web_dist(
     force_reload: bool = False,
     min_native_version_code: int = OTA_MIN_NATIVE_DEFAULT,
     label: str = "",
-    publisher_email: str = "",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     notes = str(release_notes or "").replace("\r\n", "\n").strip()
     if len(notes) > MAX_RELEASE_NOTES_LENGTH:
@@ -651,9 +688,9 @@ def publish_ota_from_web_dist(
     max_bytes = _max_ota_bytes()
 
     try:
-        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for rel, src_path in files:
-                archive.write(src_path, arcname=rel)
+        with zipfile.ZipFile(temp_path, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            if _stream_web_dist(dist_dir.resolve(), files, archive) != content_hash:
+                raise HTTPException(status_code=409, detail="打包期间前端内容已变化，请在构建完成后重试。")
         zip_size = temp_path.stat().st_size
         if zip_size == 0:
             raise HTTPException(status_code=500, detail="生成的热更新包为空。")
@@ -671,9 +708,7 @@ def publish_ota_from_web_dist(
                 hasher.update(chunk)
         digest = hasher.hexdigest()
         final_name = f"dreamina-ota-v{next_version}-{digest[:8]}.zip"
-        final_path = ota_dir / final_name
-        os.replace(temp_path, final_path)
-    except Exception:
+    except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
 
@@ -690,15 +725,17 @@ def publish_ota_from_web_dist(
         "sha256": digest,
         "contentHash": content_hash,
         "publishedAt": time.time(),
-        "publishedBy": publisher_email,
+        "publishedBy": publisher.email,
     }
     ota_history = [record, *(state.get("otaHistory") or [])][:MAX_OTA_HISTORY_ITEMS]
-    saved = _save_state({**state, "otaCurrent": record, "otaHistory": ota_history})
-    _prune_old_ota_files(saved)
+    _commit_release(
+        publisher, ANDROID_RELEASE_META_KEY, state, {**state, "otaCurrent": record, "otaHistory": ota_history},
+        staged=temp_path, ota=True,
+    )
     return get_admin_android_release_state()
 
 
-def rollback_ota_release(*, target_bundle_version: int, publisher_email: str = "") -> Dict[str, Any]:
+def rollback_ota_release(*, target_bundle_version: int, publisher: ReleasePublisher) -> Dict[str, Any]:
     state = _load_state()
     target = None
     for item in state.get("otaHistory") or []:
@@ -712,8 +749,18 @@ def rollback_ota_release(*, target_bundle_version: int, publisher_email: str = "
     next_version = _next_ota_version(state)
     digest = str(target.get("sha256") or "")
     final_name = f"dreamina-ota-v{next_version}-{(digest[:8] or secrets.token_hex(4))}.zip"
-    final_path = _ota_dir() / final_name
-    shutil.copy2(src_path, final_path)
+    temp_path = _ota_dir() / f".ota-{secrets.token_hex(8)}.tmp"
+    try:
+        hasher = hashlib.sha256()
+        with src_path.open("rb") as src, temp_path.open("xb") as dst:
+            while chunk := src.read(1024 * 1024):
+                hasher.update(chunk)
+                dst.write(chunk)
+        if hasher.hexdigest() != digest:
+            raise HTTPException(status_code=409, detail="历史热更新包校验失败，未执行回滚。")
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
     record = {
         **target,
@@ -724,21 +771,23 @@ def rollback_ota_release(*, target_bundle_version: int, publisher_email: str = "
         "forceReload": True,
         "releaseNotes": f"已回滚到历史热更新 #{target['bundleVersion']}",
         "publishedAt": time.time(),
-        "publishedBy": publisher_email,
+        "publishedBy": publisher.email,
     }
     ota_history = [record, *(state.get("otaHistory") or [])][:MAX_OTA_HISTORY_ITEMS]
-    saved = _save_state({**state, "otaCurrent": record, "otaHistory": ota_history})
-    _prune_old_ota_files(saved)
+    _commit_release(
+        publisher, ANDROID_RELEASE_META_KEY, state, {**state, "otaCurrent": record, "otaHistory": ota_history},
+        staged=temp_path, ota=True,
+    )
     return get_admin_android_release_state()
 
 
-def withdraw_ota_release() -> Dict[str, Any]:
+def withdraw_ota_release(*, publisher: ReleasePublisher) -> Dict[str, Any]:
     state = _load_state()
-    _save_state({
-        **state,
-        "otaCurrent": None,
-        "otaResetEpoch": int(state.get("otaResetEpoch") or 0) + 1,
-    })
+    _commit_release(
+        publisher, ANDROID_RELEASE_META_KEY, state,
+        {**state, "otaCurrent": None, "otaResetEpoch": int(state.get("otaResetEpoch") or 0) + 1},
+        ota=True,
+    )
     return get_admin_android_release_state()
 
 
@@ -752,6 +801,7 @@ async def _trigger_github_workflow_build(
     force_update: bool = False,
     release_notes: str = "",
     ref: str = "main",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     if not cfg["configured"]:
         raise HTTPException(
@@ -788,6 +838,9 @@ async def _trigger_github_workflow_build(
     }
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
+            store = get_state_store()
+            with store.connection() as connection:
+                publisher.authorize(store, connection)
             resp = await client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"连接 GitHub Actions 失败：{exc}") from exc
@@ -854,6 +907,7 @@ async def trigger_github_android_build(
     force_update: bool = False,
     release_notes: str = "",
     ref: str = "main",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     state = _load_state()
     return await _trigger_github_workflow_build(
@@ -865,6 +919,7 @@ async def trigger_github_android_build(
         force_update=force_update,
         release_notes=release_notes,
         ref=ref,
+        publisher=publisher,
     )
 
 
@@ -880,6 +935,7 @@ async def trigger_github_desktop_build(
     force_update: bool = False,
     release_notes: str = "",
     ref: str = "main",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     state = _load_desktop_state()
     return await _trigger_github_workflow_build(
@@ -891,6 +947,7 @@ async def trigger_github_desktop_build(
         force_update=force_update,
         release_notes=release_notes,
         ref=ref,
+        publisher=publisher,
     )
 
 
@@ -906,6 +963,7 @@ async def trigger_github_desktop_macos_build(
     force_update: bool = False,
     release_notes: str = "",
     ref: str = "main",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     state = _load_desktop_macos_state()
     return await _trigger_github_workflow_build(
@@ -917,6 +975,7 @@ async def trigger_github_desktop_macos_build(
         force_update=force_update,
         release_notes=release_notes,
         ref=ref,
+        publisher=publisher,
     )
 
 
@@ -948,8 +1007,8 @@ def normalize_macos_arch(raw: Optional[str]) -> str:
     raise HTTPException(status_code=400, detail="不支持的 macOS 架构类型，请使用 universal、arm64 或 x64。")
 
 
-def _load_platform_desktop_state(meta_key: str) -> Dict[str, Any]:
-    stored = get_state_store().get_metadata(meta_key)
+def _load_platform_desktop_state(meta_key: str, connection=None) -> Dict[str, Any]:
+    stored = get_state_store().get_metadata(meta_key, connection=connection)
     if not isinstance(stored, dict):
         return {"current": None, "history": []}
     current = stored.get("current") if isinstance(stored.get("current"), dict) else None
@@ -960,29 +1019,12 @@ def _load_platform_desktop_state(meta_key: str) -> Dict[str, Any]:
     }
 
 
-def _save_platform_desktop_state(meta_key: str, state: Dict[str, Any]) -> Dict[str, Any]:
-    payload = {
-        "current": state.get("current"),
-        "history": list(state.get("history") or [])[:MAX_HISTORY_ITEMS],
-    }
-    get_state_store().set_metadata(meta_key, payload)
-    return payload
-
-
 def _load_desktop_state() -> Dict[str, Any]:
     return _load_platform_desktop_state(DESKTOP_RELEASE_META_KEY)
 
 
-def _save_desktop_state(state: Dict[str, Any]) -> Dict[str, Any]:
-    return _save_platform_desktop_state(DESKTOP_RELEASE_META_KEY, state)
-
-
 def _load_desktop_macos_state() -> Dict[str, Any]:
     return _load_platform_desktop_state(DESKTOP_MACOS_RELEASE_META_KEY)
-
-
-def _save_desktop_macos_state(state: Dict[str, Any]) -> Dict[str, Any]:
-    return _save_platform_desktop_state(DESKTOP_MACOS_RELEASE_META_KEY, state)
 
 
 def _validate_exe_binary(path: Path) -> None:
@@ -1066,41 +1108,12 @@ def _hosted_desktop_macos_file_available(record: Optional[Dict[str, Any]]) -> bo
     return _hosted_release_file_available(record, SAFE_DESKTOP_MACOS_FILENAME_RE)
 
 
-def _prune_old_release_files(state: Dict[str, Any], filename_re: re.Pattern[str], label: str) -> None:
-    releases_dir = _releases_dir()
-    if not releases_dir.is_dir():
-        return
-    keep_names: List[str] = []
-    current = state.get("current")
-    if isinstance(current, dict) and current.get("sourceType") == "hosted" and current.get("fileName"):
-        keep_names.append(str(current["fileName"]))
-    for entry in state.get("history") or []:
-        if len(keep_names) >= KEEP_HOSTED_DESKTOP_FILES:
-            break
-        if isinstance(entry, dict) and entry.get("sourceType") == "hosted" and entry.get("fileName"):
-            fname = str(entry["fileName"])
-            if fname not in keep_names:
-                keep_names.append(fname)
-    keep_set = set(keep_names)
-    for child in releases_dir.iterdir():
-        if child.is_file() and filename_re.match(child.name) and child.name not in keep_set:
-            try:
-                child.unlink()
-            except OSError:
-                logger.warning("Could not prune superseded %s file %s", label, child)
-
-
-def _prune_old_desktop_files(state: Dict[str, Any]) -> None:
-    _prune_old_release_files(state, SAFE_DESKTOP_FILENAME_RE, "desktop EXE")
-
-
-def _prune_old_desktop_macos_files(state: Dict[str, Any]) -> None:
-    _prune_old_release_files(state, SAFE_DESKTOP_MACOS_FILENAME_RE, "desktop macOS")
-
-
 def _resolve_release_file(filename: str, *patterns: re.Pattern[str], detail: str = "桌面客户端安装包不存在。") -> Path:
     cleaned = str(filename or "").strip()
-    if not any(pat.match(cleaned) for pat in patterns):
+    if not any(pat.fullmatch(cleaned) for pat in patterns):
+        raise HTTPException(status_code=404, detail=detail)
+    state = _load_desktop_state() if SAFE_DESKTOP_FILENAME_RE.fullmatch(cleaned) else _load_desktop_macos_state()
+    if cleaned not in _hosted_names(state):
         raise HTTPException(status_code=404, detail=detail)
     root = _releases_dir().resolve()
     target = (root / cleaned).resolve()
@@ -1108,7 +1121,7 @@ def _resolve_release_file(filename: str, *patterns: re.Pattern[str], detail: str
         target.relative_to(root)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=detail) from exc
-    if not target.is_file():
+    if target != root / cleaned or not target.is_file():
         raise HTTPException(status_code=404, detail=detail)
     return target
 
@@ -1303,7 +1316,7 @@ async def publish_desktop_release(
     sha256: Optional[str] = None,
     file_size: Optional[int] = None,
     exe_file: Optional[UploadFile] = None,
-    publisher_email: str = "",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     base = _validate_release_fields(
         version_code=version_code,
@@ -1319,6 +1332,7 @@ async def publish_desktop_release(
     has_upload = exe_file is not None and bool(getattr(exe_file, "filename", None))
     cleaned_external = str(external_url or "").strip()
 
+    temp_path = None
     if has_upload:
         releases_dir = _releases_dir()
         releases_dir.mkdir(parents=True, exist_ok=True)
@@ -1346,9 +1360,7 @@ async def publish_desktop_release(
             digest = hasher.hexdigest()
             safe_ver = _sanitize_version_token(base["versionName"])
             final_name = f"DreaminaStudio-v{safe_ver}-b{base['versionCode']}-win-x64-{digest[:8]}.exe"
-            final_path = releases_dir / final_name
-            os.replace(temp_path, final_path)
-        except Exception:
+        except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
 
@@ -1362,7 +1374,7 @@ async def publish_desktop_release(
             "fileSize": total_bytes,
             "sha256": digest,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif cleaned_external:
         validated_url = _validate_external_url(cleaned_external)
@@ -1385,14 +1397,14 @@ async def publish_desktop_release(
             "fileSize": parsed_size,
             "sha256": validated_sha,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif existing and _hosted_desktop_file_available(existing):
         record = {
             **existing,
             **base,
             "publishedAt": now,
-            "publishedBy": publisher_email or str(existing.get("publishedBy") or ""),
+            "publishedBy": publisher.email or str(existing.get("publishedBy") or ""),
         }
     else:
         raise HTTPException(status_code=400, detail="请上传 Windows .exe 程序，或填写外部下载链接。")
@@ -1405,8 +1417,10 @@ async def publish_desktop_release(
         )
     ]
     history.insert(0, record)
-    saved = _save_desktop_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
-    _prune_old_desktop_files(saved)
+    _commit_release(
+        publisher, DESKTOP_RELEASE_META_KEY, state,
+        {**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]}, staged=temp_path,
+    )
     return get_admin_desktop_release_state()
 
 
@@ -1422,7 +1436,7 @@ async def publish_desktop_macos_release(
     sha256: Optional[str] = None,
     file_size: Optional[int] = None,
     package_file: Optional[UploadFile] = None,
-    publisher_email: str = "",
+    publisher: ReleasePublisher,
 ) -> Dict[str, Any]:
     base = _validate_release_fields(
         version_code=version_code,
@@ -1439,6 +1453,7 @@ async def publish_desktop_macos_release(
     has_upload = package_file is not None and bool(getattr(package_file, "filename", None))
     cleaned_external = str(external_url or "").strip()
 
+    temp_path = None
     if has_upload:
         raw_name = Path(str(getattr(package_file, "filename", "") or "")).name
         ext = Path(raw_name).suffix.lower()
@@ -1470,9 +1485,7 @@ async def publish_desktop_macos_release(
             digest = hasher.hexdigest()
             safe_ver = _sanitize_version_token(base["versionName"])
             final_name = f"DreaminaStudio-v{safe_ver}-b{base['versionCode']}-macos-{normalized_arch}-{digest[:8]}{ext}"
-            final_path = releases_dir / final_name
-            os.replace(temp_path, final_path)
-        except Exception:
+        except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
 
@@ -1486,7 +1499,7 @@ async def publish_desktop_macos_release(
             "fileSize": total_bytes,
             "sha256": digest,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif cleaned_external:
         validated_url = _validate_external_url(cleaned_external)
@@ -1513,7 +1526,7 @@ async def publish_desktop_macos_release(
             "fileSize": parsed_size,
             "sha256": validated_sha,
             "publishedAt": now,
-            "publishedBy": publisher_email,
+            "publishedBy": publisher.email,
         }
     elif existing and _hosted_desktop_macos_file_available(existing):
         record = {
@@ -1521,7 +1534,7 @@ async def publish_desktop_macos_release(
             **base,
             "arch": normalized_arch,
             "publishedAt": now,
-            "publishedBy": publisher_email or str(existing.get("publishedBy") or ""),
+            "publishedBy": publisher.email or str(existing.get("publishedBy") or ""),
         }
     else:
         raise HTTPException(status_code=400, detail="请上传 macOS .dmg / .zip 安装包，或填写外部下载链接。")
@@ -1534,18 +1547,20 @@ async def publish_desktop_macos_release(
         )
     ]
     history.insert(0, record)
-    saved = _save_desktop_macos_state({**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]})
-    _prune_old_desktop_macos_files(saved)
+    _commit_release(
+        publisher, DESKTOP_MACOS_RELEASE_META_KEY, state,
+        {**state, "current": record, "history": history[:MAX_HISTORY_ITEMS]}, staged=temp_path,
+    )
     return get_admin_desktop_macos_release_state()
 
 
-def withdraw_desktop_release() -> Dict[str, Any]:
+def withdraw_desktop_release(*, publisher: ReleasePublisher) -> Dict[str, Any]:
     state = _load_desktop_state()
-    _save_desktop_state({**state, "current": None})
+    _commit_release(publisher, DESKTOP_RELEASE_META_KEY, state, {**state, "current": None})
     return get_admin_desktop_release_state()
 
 
-def withdraw_desktop_macos_release() -> Dict[str, Any]:
+def withdraw_desktop_macos_release(*, publisher: ReleasePublisher) -> Dict[str, Any]:
     state = _load_desktop_macos_state()
-    _save_desktop_macos_state({**state, "current": None})
+    _commit_release(publisher, DESKTOP_MACOS_RELEASE_META_KEY, state, {**state, "current": None})
     return get_admin_desktop_macos_release_state()

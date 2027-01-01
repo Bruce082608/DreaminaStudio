@@ -1,5 +1,5 @@
-import { memo, useContext, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { createContext, memo, useContext, useState } from 'react';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, WandSparkles } from 'lucide-react';
 import { PromptFillContext } from '../utils/promptFill';
@@ -76,29 +76,43 @@ function sanitizeMarkdownHref(rawHref) {
   return '';
 }
 
+const OutputContext = createContext(null);
+
+function MarkdownLink({ href, children }) {
+  const render = useContext(OutputContext);
+  if (render && href?.startsWith('agent-file:')) return render(href.slice(11), children, false);
+  const safeHref = sanitizeMarkdownHref(href);
+  if (!safeHref) return <span>{children}</span>;
+  return <a href={safeHref} target="_blank" rel="noopener noreferrer ugc">{children}</a>;
+}
+
+function MarkdownImage({ src, alt }) {
+  const render = useContext(OutputContext);
+  if (render && src?.startsWith('agent-file:')) return render(src.slice(11), alt, true);
+  return null;
+}
+
 const MARKDOWN_COMPONENTS = {
   pre: ({ children }) => <PromptBlock>{children}</PromptBlock>,
-  a: ({ children, href }) => {
-    const safeHref = sanitizeMarkdownHref(href);
-    if (!safeHref) {
-      return <span>{children}</span>;
-    }
-    return <a href={safeHref} target="_blank" rel="noopener noreferrer ugc">{children}</a>;
-  },
+  a: MarkdownLink,
+  img: MarkdownImage,
 };
 const REMARK_PLUGINS = [remarkGfm];
 const DISALLOWED_ELEMENTS = ['img'];
 
-const AgentMarkdown = memo(function AgentMarkdown({ text }) {
+const AgentMarkdown = memo(function AgentMarkdown({ text, outputs }) {
   return (
     <div className="agent-markdown">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-        disallowedElements={DISALLOWED_ELEMENTS}
-      >
-        {text}
-      </ReactMarkdown>
+      <OutputContext.Provider value={outputs?.render}>
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+          urlTransform={outputs?.transform || defaultUrlTransform}
+          disallowedElements={outputs ? undefined : DISALLOWED_ELEMENTS}
+        >
+          {text}
+        </ReactMarkdown>
+      </OutputContext.Provider>
     </div>
   );
 });

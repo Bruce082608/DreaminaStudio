@@ -95,13 +95,30 @@ export async function withStudioMemory(text, token, workspace, signal, siteMode 
   signal.throwIfAborted();
   const data = studioSnapshot({ settings, billing, usage }, workspace);
   if (siteMode !== 'off') {
-    data.网站工具 = (siteMode === 'write' ? '读写' : '只读') + '。站内任务用 dreamina_studio 的 studio_search、studio_schema、studio_call、studio_result。可查 workspace_draft，勿向用户索要登录令牌。';
+    data.网站工具 = (siteMode === 'director' ? '全托管，仅可通过 direct_production 提交制作' : siteMode === 'write' ? '读写' : '只读') + '。站内任务用 dreamina_studio 的 studio_search、studio_schema、studio_call、studio_result。可查 workspace_draft。查进度优先用 studio_run_status，旧版用 get_agent_run。网站工具断开时请用户在原会话恢复，勿改用窗口自动化、索取登录令牌或重复提交。';
   }
   const json = JSON.stringify(data).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return (text || '〔仅发送图片〕') + HEADER + GUIDE + json + END;
 }
 
+const DIRECTION = '\n\n[Dreamina Studio 全托管 v1]\n';
+const DIRECTION_END = '\n[/全托管]';
+
+export function withDirectorGuide(text, referenceIds) {
+  return text + DIRECTION + [
+    '当前选中全托管。你负责导演决策，主动完善角色、场景、表演、构图、转场和每镜验收要求。优先成片质量。',
+    '仅当本轮明确要求制作视频才付费执行。询价、草稿、暂停或只要提示词都不能下单。无需询问琐碎创作细节。',
+    '用 dreamina_studio 的 studio_schema 查看 direct_production，按该结构写 direction、summary、title、shots 等。',
+    '逐镜对照原始需求和参考图，检查对白时长、人物与动作衔接。用 studio_call 调用 direct_production 提交整份方案一次。',
+    '沿用原图，不能用文字或重绘替换。素材 ID 按附件顺序为 ' + JSON.stringify(referenceIds) + '。',
+    '明确未受理的方案错误可修正再提交。受理后仅用 get_action 查询，后台会继续制作、逐镜验收、复拍和联审。勿另开单条、重复提交或自行代为确认。',
+  ].join('\n') + DIRECTION_END;
+}
+
 export function splitStudioMemory(text) {
+  const guide = text.lastIndexOf(DIRECTION);
+  const endGuide = text.lastIndexOf(DIRECTION_END);
+  if (guide >= 0 && endGuide > guide) text = text.slice(0, guide) + text.slice(endGuide + DIRECTION_END.length);
   const index = text.lastIndexOf(HEADER);
   if (index >= 0) {
     const start = text.indexOf('\n{', index + HEADER.length);

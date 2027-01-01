@@ -1,5 +1,7 @@
 package xyz.dreaminastudio.core.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.net.URI
@@ -392,13 +394,48 @@ data class AccountSettings(
     val directorDefaults: DirectorDefaults = DirectorDefaults(),
     val notifications: NotificationPreferences = NotificationPreferences(),
     val lowBalanceThreshold: Int = 100,
+    val supportsNotificationPatch: Boolean = false,
+) {
+    fun profileUpdate(
+        creationDefaults: CreationDefaults? = null,
+        notifications: NotificationPreferences = this.notifications,
+        lowBalanceThreshold: Int = this.lowBalanceThreshold,
+    ) = AccountSettingsUpdate(
+        creationDefaults = creationDefaults?.takeIf { it != this.creationDefaults },
+        notifications = notifications.takeIf { it != this.notifications }?.let { edited ->
+            // Older servers replace the whole group and default missing switches to true.
+            NotificationPreferencesUpdate(
+                taskCompleted = edited.taskCompleted.takeIf { !supportsNotificationPatch || it != this.notifications.taskCompleted },
+                taskFailed = edited.taskFailed.takeIf { !supportsNotificationPatch || it != this.notifications.taskFailed },
+                lowBalance = edited.lowBalance.takeIf { !supportsNotificationPatch || it != this.notifications.lowBalance },
+            )
+        },
+        lowBalanceThreshold = lowBalanceThreshold.takeIf { it != this.lowBalanceThreshold },
+    )
+}
+
+// DreaminaJson encodes defaults globally. PATCH must omit untouched groups.
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class NotificationPreferencesUpdate(
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val taskCompleted: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val taskFailed: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lowBalance: Boolean? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AccountSettingsUpdate(
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val creationDefaults: CreationDefaults? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val directorDefaults: DirectorDefaults? = null,
-    val notifications: NotificationPreferences? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val notifications: NotificationPreferencesUpdate? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
     val lowBalanceThreshold: Int? = null,
 )
 

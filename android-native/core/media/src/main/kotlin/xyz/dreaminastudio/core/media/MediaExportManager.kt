@@ -18,12 +18,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import xyz.dreaminastudio.core.network.ServerConfigStore
+import xyz.dreaminastudio.core.network.SessionCallFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStream
 import java.util.Locale
 
 sealed interface MediaExportState {
@@ -48,20 +47,29 @@ sealed interface MediaExportState {
  */
 class MediaExportManager(
     context: Context,
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val serverConfigStore: ServerConfigStore,
+    private val currentLogin: () -> Any,
 ) {
     private val appContext = context.applicationContext
+    private val calls = SessionCallFactory(okHttpClient, currentLogin)
+
+    private fun export(
+        block: suspend FlowCollector<MediaExportState>.(MediaExportSession) -> Unit,
+    ): Flow<MediaExportState> {
+        val session = MediaExportSession(currentLogin)
+        return flow<MediaExportState> { block(session) }.flowOn(Dispatchers.IO)
+    }
 
     fun saveToGallery(
         rawUrl: String,
         filename: String,
         mimeTypeHint: String = "",
-    ): Flow<MediaExportState> = flow {
+    ): Flow<MediaExportState> = export { session ->
         val resolvedUrl = serverConfigStore.currentConfig.resolveUrl(rawUrl)
         if (resolvedUrl.isBlank()) {
             emit(MediaExportState.Error("没有可保存的媒体文件。"))
-            return@flow
+            return@export
         }
 
         val safeFilename = sanitizeFilename(filename)
@@ -72,6 +80,7 @@ class MediaExportManager(
         emit(MediaExportState.InProgress(downloadedBytes = 0L, totalBytes = -1L, percent = 0))
 
         try {
+            session.ensureCurrent()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val collection: Uri
                 val relativeDir: String
@@ -109,17 +118,19 @@ class MediaExportManager(
                     val out = resolver.openOutputStream(itemUri)
                         ?: throw IOException("无法打开系统媒体库输出流")
                     out.use { stream ->
-                        streamUrlToOutput(resolvedUrl, stream)
+                        streamUrlToOutput(calls, session, resolvedUrl, stream)
+                    }
+                    val finish = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    session.ensureCurrent()
+                    if (resolver.update(itemUri, finish, null, null) != 1) {
+                        throw IOException("无法完成系统媒体库保存")
                     }
                 } catch (ex: Throwable) {
-                    resolver.delete(itemUri, null, null)
+                    runCatching { resolver.delete(itemUri, null, null) }
                     throw ex
                 }
-
-                val finish = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }
-                resolver.update(itemUri, finish, null, null)
                 emit(
                     MediaExportState.Success(
                         message = "已保存到$locationLabel",
@@ -143,8 +154,9 @@ class MediaExportManager(
                 val outFile = allocateUniqueFile(targetDir, safeFilename)
                 try {
                     FileOutputStream(outFile).use { stream ->
-                        streamUrlToOutput(resolvedUrl, stream)
+                        streamUrlToOutput(calls, session, resolvedUrl, stream)
                     }
+                    session.ensureCurrent()
                 } catch (ex: Throwable) {
                     outFile.delete()
                     throw ex
@@ -172,7 +184,7 @@ class MediaExportManager(
                 ),
             )
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
     fun shareMedia(
         activityContext: Context,
@@ -180,11 +192,11 @@ class MediaExportManager(
         filename: String,
         mimeTypeHint: String = "",
         title: String = "分享作品",
-    ): Flow<MediaExportState> = flow {
+    ): Flow<MediaExportState> = export { session ->
         val resolvedUrl = serverConfigStore.currentConfig.resolveUrl(rawUrl)
         if (resolvedUrl.isBlank()) {
             emit(MediaExportState.Error("没有可分享的媒体文件。"))
-            return@flow
+            return@export
         }
 
         val safeFilename = sanitizeFilename(filename)
@@ -193,14 +205,16 @@ class MediaExportManager(
         emit(MediaExportState.InProgress(downloadedBytes = 0L, totalBytes = -1L, percent = 0))
 
         try {
+            session.ensureCurrent()
             val shareDir = File(appContext.cacheDir, SHARED_SUBDIR).apply { mkdirs() }
             cleanupOldSharedFiles(shareDir)
-            val targetFile = File(shareDir, "${System.currentTimeMillis()}_$safeFilename")
+            val targetFile = allocateUniqueFile(shareDir, "${System.currentTimeMillis()}_$safeFilename")
 
             try {
                 FileOutputStream(targetFile).use { stream ->
-                    streamUrlToOutput(resolvedUrl, stream)
+                    streamUrlToOutput(calls, session, resolvedUrl, stream)
                 }
+                session.ensureCurrent()
             } catch (ex: Throwable) {
                 targetFile.delete()
                 throw ex
@@ -226,6 +240,7 @@ class MediaExportManager(
             }
 
             withContext(Dispatchers.Main) {
+                session.ensureCurrent()
                 activityContext.startActivity(chooser)
             }
 
@@ -244,83 +259,12 @@ class MediaExportManager(
                 ),
             )
         }
-    }.flowOn(Dispatchers.IO)
-
-    private suspend fun FlowCollector<MediaExportState>.streamUrlToOutput(
-        resolvedUrl: String,
-        out: OutputStream,
-    ) {
-        val request = Request.Builder()
-            .url(resolvedUrl)
-            .get()
-            .build()
-
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException(
-                    if (response.code == 403) {
-                        "下载链接已过期，请刷新历史记录后重试"
-                    } else {
-                        "媒体下载失败（HTTP ${response.code}）"
-                    },
-                )
-            }
-
-            val body = response.body ?: throw IOException("媒体响应为空")
-            val contentLength = body.contentLength()
-            val buffer = ByteArray(STREAM_BUFFER_BYTES)
-            var downloaded = 0L
-            var lastEmittedBytes = 0L
-            var lastEmittedPercent = -1
-
-            body.byteStream().use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    out.write(buffer, 0, read)
-                    downloaded += read
-
-                    val percent = if (contentLength > 0L) {
-                        ((downloaded * 100L) / contentLength).toInt().coerceIn(0, 100)
-                    } else {
-                        0
-                    }
-
-                    val bytesDelta = downloaded - lastEmittedBytes
-                    if (percent != lastEmittedPercent || bytesDelta >= PROGRESS_EMIT_STEP_BYTES) {
-                        lastEmittedBytes = downloaded
-                        lastEmittedPercent = percent
-                        emit(
-                            MediaExportState.InProgress(
-                                downloadedBytes = downloaded,
-                                totalBytes = contentLength,
-                                percent = percent,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            if (downloaded == 0L) {
-                throw IOException("下载的媒体文件为空")
-            }
-            out.flush()
-            emit(
-                MediaExportState.InProgress(
-                    downloadedBytes = downloaded,
-                    totalBytes = if (contentLength > 0L) contentLength else downloaded,
-                    percent = 100,
-                ),
-            )
-        }
     }
 
     companion object {
         private const val SUBFOLDER = "Dreamina Studio"
         private const val SHARED_SUBDIR = "shared"
         private const val SHARED_FILE_MAX_AGE_MS = 60L * 60L * 1000L
-        private const val STREAM_BUFFER_BYTES = 32 * 1024
-        private const val PROGRESS_EMIT_STEP_BYTES = 64 * 1024L
         private val UNSAFE_FILENAME_REGEX = Regex("[\\x00-\\x1f\\x7f<>:\"/\\\\|?*]")
 
         private fun cleanupOldSharedFiles(shareDir: File) {
@@ -331,19 +275,6 @@ class MediaExportManager(
                     file.delete()
                 }
             }
-        }
-
-        private fun allocateUniqueFile(dir: File, filename: String): File {
-            val candidate = File(dir, filename)
-            if (!candidate.exists()) return candidate
-            val dot = filename.lastIndexOf('.')
-            val stem = if (dot > 0) filename.substring(0, dot) else filename
-            val ext = if (dot > 0) filename.substring(dot) else ""
-            for (i in 1 until 1000) {
-                val next = File(dir, "$stem ($i)$ext")
-                if (!next.exists()) return next
-            }
-            return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
         }
 
         private fun sanitizeFilename(name: String?): String {

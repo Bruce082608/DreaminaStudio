@@ -562,14 +562,16 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
     }
   }
 
-  async function handleStopReconciliation(runId) {
+  async function handleReconciliation(runId, review) {
     if (!auth?.token || !runId || stoppingRunId) return;
     setStoppingRunId(runId);
     setError('');
     try {
-      const updatedRun = await apiRequest(`/admin/agent/runs/${encodeURIComponent(runId)}/stop-reconciliation`, {
+      const action = review ? 'confirm-undelivered' : 'stop-reconciliation';
+      const updatedRun = await apiRequest(`/admin/agent/runs/${encodeURIComponent(runId)}/${action}`, {
         method: 'POST',
         authToken: auth.token,
+        body: review ? JSON.stringify(review) : undefined,
       });
       tasks.replace(updatedRun);
       try {
@@ -580,6 +582,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
       }
     } catch (requestError) {
       setError(requestError.message);
+      if (review) tasks.refresh();
     } finally {
       setStoppingRunId('');
     }
@@ -1375,7 +1378,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
                     </div>
                   ) : (
                     <AdminTaskList
-                      onStopReconciliation={isSuperAdmin ? handleStopReconciliation : undefined}
+                      onReconcile={isSuperAdmin ? handleReconciliation : undefined}
                       runs={filteredAgentRuns}
                       stoppingRunId={stoppingRunId}
                       usersById={usersById}
@@ -1876,7 +1879,7 @@ function AdminPage({ auth, onShowCreate, onLogout }) {
 }
 
 
-function AdminTaskList({ onStopReconciliation, runs, stoppingRunId, usersById }) {
+function AdminTaskList({ onReconcile, runs, stoppingRunId, usersById }) {
   const runsByUser = new Map();
   for (const run of runs) {
     if (!run.userId) continue;
@@ -1894,7 +1897,7 @@ function AdminTaskList({ onStopReconciliation, runs, stoppingRunId, usersById })
           return userRuns[0] === run ? (
             <AdminTaskGroup
               key={`user:${run.userId}`}
-              onStopReconciliation={onStopReconciliation}
+              onReconcile={onReconcile}
               runs={userRuns}
               runUser={runUser}
               stoppingRunId={stoppingRunId}
@@ -1904,7 +1907,7 @@ function AdminTaskList({ onStopReconciliation, runs, stoppingRunId, usersById })
         return (
           <AdminTaskRow
             key={`run:${run.id}`}
-            onStopReconciliation={onStopReconciliation}
+            onReconcile={onReconcile}
             run={run}
             runUser={runUser}
             stoppingRunId={stoppingRunId}
@@ -1915,12 +1918,13 @@ function AdminTaskList({ onStopReconciliation, runs, stoppingRunId, usersById })
   );
 }
 
-function AdminTaskGroup({ onStopReconciliation, runs, runUser, stoppingRunId }) {
+function AdminTaskGroup({ onReconcile, runs, runUser, stoppingRunId }) {
   const [hasOpened, setHasOpened] = useState(false);
   const latestRun = runs[0];
   const email = runUser?.email || latestRun.userEmail;
   const activeCount = runs.filter((run) => activeRunStatuses.has(run.status)).length;
   const failedCount = runs.filter((run) => run.status === 'failed').length;
+  const heldCount = runs.filter((run) => run.stage === 'manual_reconciliation').length;
 
   return (
     <details className="admin-task-group" onToggle={(event) => {
@@ -1936,6 +1940,7 @@ function AdminTaskGroup({ onStopReconciliation, runs, runUser, stoppingRunId }) 
           <span className="admin-count">{runs.length} 条任务</span>
           {activeCount ? <span>进行中 {activeCount}</span> : null}
           {failedCount ? <span className="admin-task-group-failed">失败 {failedCount}</span> : null}
+          {heldCount ? <span className="admin-task-group-failed">待人工核对 {heldCount}</span> : null}
           <time>最近提交 {formatTaskSubmitTime(latestRun.createdAt)}</time>
         </span>
         <ChevronRight className="admin-task-group-chevron" size={16} aria-hidden="true" />
@@ -1944,7 +1949,7 @@ function AdminTaskGroup({ onStopReconciliation, runs, runUser, stoppingRunId }) 
         <AdminTaskRow
           key={run.id}
           grouped
-          onStopReconciliation={onStopReconciliation}
+          onReconcile={onReconcile}
           run={run}
           stoppingRunId={stoppingRunId}
         />
@@ -1953,7 +1958,7 @@ function AdminTaskGroup({ onStopReconciliation, runs, runUser, stoppingRunId }) 
   );
 }
 
-function AdminTaskRow({ grouped = false, onStopReconciliation, run, runUser, stoppingRunId }) {
+function AdminTaskRow({ grouped = false, onReconcile, run, runUser, stoppingRunId }) {
   const image = (run.mediaType || taskMediaKind(run.taskType)) === 'image';
   const output = image ? `${formatNumber(run.generateNum || 1)} 张` : formatProjectDuration(run.duration);
   const inputs = [
@@ -2035,13 +2040,15 @@ function AdminTaskRow({ grouped = false, onStopReconciliation, run, runUser, sto
           </details>
         </div>
         <div className="admin-task-side">
-          <em className={`status-pill ${runStatusTone(run.status)}`}>{runStatusLabels[run.status] || run.status}</em>
+          <em className={`status-pill ${runStatusTone(run.status)}`}>
+            {run.stage === 'manual_reconciliation' ? '待人工核对' : runStatusLabels[run.status] || run.status}
+          </em>
           <time>{formatTaskSubmitTime(run.createdAt)}</time>
-          {run.status === 'reconciling' && onStopReconciliation ? (
+          {run.status === 'reconciling' && onReconcile ? (
             <button
               className="secondary-link-button"
-              disabled={stoppingRunId === run.id}
-              onClick={() => onStopReconciliation(run.id)}
+              disabled={Boolean(stoppingRunId)}
+              onClick={() => onReconcile(run.id)}
               type="button"
             >
               {stoppingRunId === run.id ? '终止中...' : '停止回收'}
@@ -2049,7 +2056,64 @@ function AdminTaskRow({ grouped = false, onStopReconciliation, run, runUser, sto
           ) : null}
         </div>
       </div>
+      {onReconcile && run.status === 'failed' && run.stage === 'manual_reconciliation' &&
+        run.creditChargedAt && !run.creditRefundedAt && !refund && run.creditCost > 0 && run.updatedAt ? (
+        <ManualRefund
+          key={`${run.id}:${run.updatedAt}:${run.creditCost}:${run.scenes?.[0]?.accountId}`}
+          busy={Boolean(stoppingRunId)}
+          onReconcile={onReconcile}
+          run={run}
+        />
+      ) : null}
     </article>
+  );
+}
+
+function ManualRefund({ busy, onReconcile, run }) {
+  // A change in revision remounts this form and discards the previous consent.
+  const [reviewing, setReviewing] = useState(false);
+  const [reason, setReason] = useState('');
+  const [verified, setVerified] = useState(false);
+  const accountId = run.scenes?.length === 1 && run.scenes[0].accountId;
+  if (!accountId) return <span>缺少生成账号，请先核对任务记录</span>;
+  function close() {
+    setReviewing(false);
+    setReason('');
+    setVerified(false);
+  }
+  if (!reviewing) return (
+    <button className="secondary-link-button" disabled={busy} onClick={() => setReviewing(true)} type="button">
+      核实未交付
+    </button>
+  );
+  function confirm() {
+    if (busy || !verified || !reason.trim()) return;
+    onReconcile(run.id, {
+      confirmedUndelivered: true, expectedUpdatedAt: run.updatedAt,
+      expectedCreditCost: run.creditCost, expectedAccountId: accountId, reason: reason.trim(),
+    });
+    close();
+  }
+  return (
+    <fieldset className="admin-manual-refund" disabled={busy}>
+      <legend>人工核对退款</legend>
+      <div>用户 {run.userEmail} · 任务 {run.id} · 生成账号 {accountId}</div>
+      <strong>请先查阅上游记录。仍在处理或结果不明时请勿退款。</strong>
+      <label>核实依据
+        <textarea maxLength={200} rows={2} value={reason} onChange={event => setReason(event.target.value)}
+          placeholder="填写核对记录或工单号，请勿填写密钥" />
+      </label>
+      <label>
+        <input type="checkbox" checked={verified} onChange={event => setVerified(event.target.checked)} />
+        已核实上游未交付，确认退回原单积分
+      </label>
+      <div className="admin-manual-actions">
+        <button className="ghost-button" onClick={close} type="button">取消</button>
+        <button className="primary-button" disabled={!verified || !reason.trim()} onClick={confirm} type="button">
+          确认退回 {formatNumber(run.creditCost)} 积分
+        </button>
+      </div>
+    </fieldset>
   );
 }
 

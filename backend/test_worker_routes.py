@@ -7,6 +7,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from backend.test_video_container import FTYP, MP4_BYTES
 from backend import agent_service, app_config, comfy_provider, main, video_service
 from backend.generation_scheduler import GenerationAccount, GenerationScheduler, GenerationTask
 from backend.provider_errors import ExternalProviderError
@@ -15,7 +16,6 @@ from backend.test_studio_actions import AcceptingScheduler
 from backend.test_studio_agent import IsolatedDataMixin
 
 TOKEN = "worker-token-for-tests-0123456789"
-MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64
 PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x03@\x00\x00\x01\xe0\x08\x02\x00\x00\x00"
 
 
@@ -31,6 +31,8 @@ class WorkerRoutesTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.start_isolated_data()
         reset_worker_state()
+        self.add_user("admin-1", "a@example.com", role="admin", balance=500)
+        self.run_number = 0
         self.token_patch = patch.object(app_config, "COMFY_WORKER_TOKEN", TOKEN)
         self.token_patch.start()
         self.client = TestClient(main.app)
@@ -43,14 +45,19 @@ class WorkerRoutesTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.stop_isolated_data()
 
     def make_run(self, task_type="text2video", ratio="9:16"):
+        self.run_number += 1
         run = AgentRun(
-            id="agent-local-1", userId="admin-1", userEmail="a@example.com", taskType=task_type,
+            id=f"agent-local-{self.run_number}", userId="admin-1", userEmail="a@example.com", taskType=task_type,
             idea="夜色中的霓虹街道", duration=5, style="", ratio=ratio, jimengModel="local_wan2.2",
-            resolution="480p", createdAt=1.0, updatedAt=1.0,
+            resolution="480p", createdAt=1.0, updatedAt=1.0, status="generating",
         )
         scene = AgentRunScene(id=f"{run.id}-scene-1", number="01", time="00:00", title="t", prompt=run.idea, duration=5)
         run.scenes = [scene]
-        return run, scene, Shot(id=scene.id, prompt=scene.prompt, duration=5)
+        shot = Shot(id=scene.id, prompt=scene.prompt, duration=5, status="generating")
+        store = main.get_state_store()
+        store.upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        store.upsert_shot(agent_service.shot_storage_payload(shot), default_run_id=run.id)
+        return run, scene, shot
 
     def reference(self):
         path = app_config.UPLOADS_DIR / "admin-1" / "frame.png"
@@ -153,6 +160,7 @@ class WorkerRoutesTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
         self.assertIn("显存不足", str(raised.exception))
         self.assertFalse(agent_service.is_retryable_generation_error(raised.exception))
 
+        run, scene, shot = self.make_run()
         stalled = comfy_provider.create_local_job(run=run, scene=scene, task_type="text2video", image_paths=[])
         self.client.post("/worker/jobs/claim", json={"workerId": "pc"}, headers=self.headers)
         shot.externalTaskId = stalled["id"]
@@ -178,17 +186,17 @@ class LocalSubmissionGatingTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestC
         main.agent_run_idempotency.clear()
         main.shots_db.clear()
         self.scheduler = AcceptingScheduler()
-        self.patches = [
+        self.provider_patches = [
             patch.object(agent_service, "generation_scheduler", self.scheduler),
             patch.object(app_config, "COMFY_WORKER_TOKEN", TOKEN),
         ]
-        for active in self.patches:
+        for active in self.provider_patches:
             active.start()
         self.user = self.add_user("local-user", "user@example.com", balance=5000)
         self.admin = self.add_user("local-admin", "admin@example.com", role="admin", balance=5000)
 
     async def asyncTearDown(self):
-        for active in reversed(self.patches):
+        for active in reversed(self.provider_patches):
             active.stop()
         reset_worker_state()
         main.agent_run_idempotency.clear()

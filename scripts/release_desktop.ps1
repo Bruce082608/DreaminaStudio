@@ -212,6 +212,7 @@ namespace DreaminaStudio.Desktop
         (Join-Path $srcDir "DesktopShortcutManager.cs"),
         (Join-Path $srcDir "LocalDevUpdater.cs"),
         (Join-Path $srcDir "LocalProxyServer.cs"),
+        (Join-Path $srcDir "MediaDownload.cs"),
         (Join-Path $srcDir "MainWindow.cs"),
         $buildVerCs
     )

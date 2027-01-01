@@ -91,6 +91,9 @@ namespace DreaminaStudio.Desktop
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         private readonly ServerConfigStore _configStore;
+        private string _documentRoute;
+        private string _loadingRoute;
+        private ulong _loadingNavigation;
         private readonly LocalProxyServer _proxyServer;
         private readonly DesktopOtaManager _otaManager;
         private readonly LocalDevUpdater _localDevUpdater;
@@ -156,7 +159,7 @@ namespace DreaminaStudio.Desktop
             _webView = new WebView2
             {
                 Dock = DockStyle.Fill,
-                DefaultBackgroundColor = _isDark ? Color.FromArgb(16, 18, 25) : Color.White,
+                DefaultBackgroundColor = _isDark ? Color.FromArgb(25, 25, 25) : Color.White,
             };
             Controls.Add(_webView);
 
@@ -216,10 +219,10 @@ namespace DreaminaStudio.Desktop
         private void ApplyWindowThemeColors(bool dark)
         {
             _isDark = dark;
-            BackColor = dark ? Color.FromArgb(37, 40, 54) : Color.FromArgb(228, 231, 238);
+            BackColor = dark ? Color.FromArgb(51, 51, 51) : Color.FromArgb(232, 232, 232);
             if (_webView != null)
             {
-                _webView.DefaultBackgroundColor = dark ? Color.FromArgb(16, 18, 25) : Color.White;
+                _webView.DefaultBackgroundColor = dark ? Color.FromArgb(25, 25, 25) : Color.White;
             }
             if (IsHandleCreated)
             {
@@ -335,6 +338,13 @@ namespace DreaminaStudio.Desktop
             core.WebMessageReceived += OnWebMessageReceived;
             core.NewWindowRequested += OnNewWindowRequested;
             core.NavigationStarting += OnNavigationStarting;
+            // A cancelled navigation leaves the previous document running. Bind legacy
+            // OTA calls to a new route only once that document actually loads.
+            core.ContentLoading += (s, e) =>
+            {
+                if (e.NavigationId == _loadingNavigation)
+                    _documentRoute = e.IsErrorPage ? null : _loadingRoute;
+            };
             core.ProcessFailed += OnWebViewProcessFailed;
 
             _webViewReady = true;
@@ -403,6 +413,9 @@ namespace DreaminaStudio.Desktop
         private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
             string uriStr = e.Uri ?? "";
+            _loadingNavigation = e.NavigationId;
+            _loadingRoute = uriStr.StartsWith(_proxyServer.BaseUrl + "/", StringComparison.OrdinalIgnoreCase)
+                ? _configStore.GetSnapshot().RouteId : null;
             if (uriStr.StartsWith(_proxyServer.BaseUrl, StringComparison.OrdinalIgnoreCase) ||
                 uriStr.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
                 uriStr.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) ||
@@ -601,6 +614,8 @@ namespace DreaminaStudio.Desktop
 
         private async Task<object> DispatchRpcAsync(string method, Dictionary<string, object> p)
         {
+            if (method.StartsWith("ota:", StringComparison.Ordinal))
+                _otaManager.RequireRoute(_documentRoute, GetStr(p, "routeId"));
             switch (method)
             {
                 case "window:startDrag":
@@ -665,6 +680,7 @@ namespace DreaminaStudio.Desktop
                     {
                         { "serverUrl", sc.ServerUrl },
                         { "apiPrefix", sc.ApiPrefix },
+                        { "routeId", sc.RouteId },
                         { "presets", _configStore.GetPresets() },
                     };
 
@@ -676,6 +692,7 @@ namespace DreaminaStudio.Desktop
                     {
                         { "serverUrl", saved.ServerUrl },
                         { "apiPrefix", saved.ApiPrefix },
+                        { "routeId", saved.RouteId },
                         { "presets", _configStore.GetPresets() },
                     };
 
@@ -816,58 +833,9 @@ namespace DreaminaStudio.Desktop
         {
             string filename = SanitizeFileName(GetStr(p, "filename"));
             if (string.IsNullOrEmpty(filename)) filename = "dreamina_output";
-            string url = GetStr(p, "url");
-            string base64Data = GetStr(p, "base64Data");
-            string authToken = GetStr(p, "authToken");
-
             string targetDir = _configStore.GetDefaultDownloadDir();
-            Directory.CreateDirectory(targetDir);
-            string targetPath = EnsureUniquePath(Path.Combine(targetDir, filename));
-
-            if (!string.IsNullOrEmpty(base64Data))
-            {
-                byte[] bytes = Convert.FromBase64String(base64Data);
-                File.WriteAllBytes(targetPath, bytes);
-            }
-            else if (!string.IsNullOrEmpty(url))
-            {
-                string resolvedUrl = url;
-                if (resolvedUrl.StartsWith("/"))
-                {
-                    resolvedUrl = _proxyServer.BaseUrl + resolvedUrl;
-                }
-                using (var req = new HttpRequestMessage(HttpMethod.Get, resolvedUrl))
-                {
-                    if (!string.IsNullOrEmpty(authToken))
-                    {
-                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + authToken);
-                    }
-                    using (var resp = await _downloadClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead))
-                    {
-                        resp.EnsureSuccessStatusCode();
-                        string tmp = targetPath + ".part";
-                        try
-                        {
-                            using (Stream src = await resp.Content.ReadAsStreamAsync())
-                            using (FileStream dst = File.Create(tmp))
-                            {
-                                await src.CopyToAsync(dst);
-                            }
-                            if (File.Exists(targetPath)) File.Delete(targetPath);
-                            File.Move(tmp, targetPath);
-                        }
-                        catch
-                        {
-                            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                            throw;
-                        }
-                    }
-                }
-            }
-            else
-            {
-                throw new InvalidOperationException("没有可保存的媒体文件。");
-            }
+            string targetPath = await MediaDownload.SaveAsync(_downloadClient, _proxyServer, targetDir, filename,
+                GetStr(p, "url"), GetStr(p, "base64Data"), GetStr(p, "authToken"), GetStr(p, "routeId"));
 
             string dirName = Path.GetFileName(targetDir.TrimEnd('\\', '/'));
             if (string.IsNullOrEmpty(dirName)) dirName = targetDir;
@@ -1115,20 +1083,6 @@ namespace DreaminaStudio.Desktop
                 s = s.Replace(bad, '_');
             }
             return s.Trim('.', ' ');
-        }
-
-        private static string EnsureUniquePath(string fullPath)
-        {
-            if (!File.Exists(fullPath)) return fullPath;
-            string dir = Path.GetDirectoryName(fullPath);
-            string stem = Path.GetFileNameWithoutExtension(fullPath);
-            string ext = Path.GetExtension(fullPath);
-            for (int i = 1; i < 9999; i++)
-            {
-                string candidate = Path.Combine(dir, stem + "_" + i + ext);
-                if (!File.Exists(candidate)) return candidate;
-            }
-            return fullPath;
         }
 
         private static Point ClampToVisibleScreen(Point pt, Size size)

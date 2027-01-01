@@ -20,13 +20,11 @@ from fastapi.encoders import jsonable_encoder
 try:
     from .app_config import get_state_store
     from . import studio_actions, video_service
-    from .auth import sign_output_thumb_url
     from .generation_errors import public_generation_error
     from .performance import observe, run_blocking
     from .state_store import HISTORY_FOLDER_KEY, PLAN_RUN_KEY, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover
     from app_config import get_state_store
-    from auth import sign_output_thumb_url
     from generation_errors import public_generation_error
     import studio_actions
     import video_service
@@ -46,15 +44,6 @@ MAX_FOLDER_NAME = 60
 FOLDER_PAGE_SIZE = 48
 
 
-def _preview_source(summary):
-    """The output a history card shows; same choice as RunPreview in WorkspaceHistory.jsx."""
-    scene = summary['scenes'][0] if summary['scenes'] else {}
-    first_media = (scene.get('mediaUrls') or [None])[0]
-    if summary.get('mediaType') == 'image':
-        return first_media or summary.get('finalVideoUrl') or scene.get('videoUrl')
-    return summary.get('finalVideoUrl') or scene.get('videoUrl') or first_media
-
-
 def run_summary(run, *, retry_pending=False, auto_retry=None):
     data = jsonable_encoder(run)
     result = {key: value for key, value in data.items() if key in SUMMARY_FIELDS}
@@ -66,7 +55,7 @@ def run_summary(run, *, retry_pending=False, auto_retry=None):
         reason = next((scene.get('error') for scene in data.get('scenes', []) if scene.get('error')), run.error)
         result['error'] = public_generation_error(reason)
     # A small cached cover instead of the original file (see media_thumbs).
-    if preview_url := sign_output_thumb_url(_preview_source(result)):
+    if preview_url := video_service.run_preview_url(run):
         result['previewUrl'] = preview_url
     result['summaryOnly'] = True
     if retry_pending and run.status == 'failed':
@@ -167,7 +156,6 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     # Filter whole groups after ranking attempts: an old failed attempt must not
     # make a successfully retried shot appear in the failed category.
     # Folders without any run yet are listed too, so a new folder shows up.
-    ranked = _ranked_history('h.user_id=? AND h.created_at<=?')
     # An empty search matches everything without reading prompts or whole plans.
     matches = '''contains_fold(f.name,?) OR (
                 contains_fold(h.idea,?) OR contains_fold(c.title,?) OR
@@ -206,33 +194,49 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
     with store.transaction(immediate=False) as connection:
         # NULL text never matches a search.
         connection.create_function('contains_fold', 2, lambda value, needle: int(not needle or needle.casefold() in str(value or '').casefold()), deterministic=True)
-        count_row = connection.execute(cte + '''SELECT COUNT(*) AS total,
-            COALESCE(SUM(director=0),0) AS single, COALESCE(SUM(director=1),0) AS director,
-            COALESCE(SUM(failed>0),0) AS failed FROM groups WHERE matches=1''', params).fetchone()
-        page_sql = cte + 'SELECT * FROM groups WHERE matches=1 AND ' + condition
-        page_params = list(params)
+        # Share the ranked attempts across counts, page selection and covers.
+        # Keeping totals on the left also returns counts for an empty category
+        # or a cursor beyond the final group.
+        page_filter = 'matches=1 AND ' + condition
         if position:
-            page_sql += ' AND (time < ? OR (time = ? AND group_key < ?))'
-            page_params.extend([position['time'], position['time'], position['key']])
-        rows = connection.execute(page_sql + ' ORDER BY time DESC,group_key DESC LIMIT ?', [*page_params, limit + 1]).fetchall()
-        more = len(rows) > limit
-        rows = rows[:limit]
-        selected = [row['group_key'] for row in rows if row['shot_count']]
+            page_filter += ' AND (time < ? OR (time = ? AND group_key < ?))'
+            params.extend([position['time'], position['time'], position['key']])
+        page_sql = cte + f''', totals AS (
+            SELECT COUNT(*) AS all_count, COALESCE(SUM(director=0),0) AS single_count,
+                COALESCE(SUM(director=1),0) AS director_count, COALESCE(SUM(failed>0),0) AS failed_count
+            FROM groups WHERE matches=1
+        ), page AS MATERIALIZED (
+            SELECT * FROM groups WHERE {page_filter} ORDER BY time DESC, group_key DESC LIMIT ?
+        ), previews AS (
+            SELECT group_key, run_id, retry_pending, ROW_NUMBER() OVER (
+                PARTITION BY group_key ORDER BY (status='completed') DESC, created_at DESC, run_id DESC
+            ) AS cover
+            FROM ranked WHERE latest=1 AND group_key IN (SELECT group_key FROM page)
+        )
+        SELECT totals.*, page.*, previews.retry_pending, r.*
+        FROM totals LEFT JOIN page ON 1
+        LEFT JOIN previews ON previews.group_key=page.group_key AND previews.cover<=4
+        LEFT JOIN agent_runs r ON r.id=previews.run_id AND r.user_id=?
+        ORDER BY page.time DESC, page.group_key DESC, previews.cover'''
+        results = connection.execute(page_sql, [*params, limit + 1, user.id]).fetchall()
+        counts = {name: results[0][name + '_count'] for name in CATEGORIES}
+        rows = []
+        payloads = []
         covers = {}
-        if selected:
-            marks = ','.join('?' for _ in selected)
-            cover_rows = connection.execute(f'''WITH {ranked}, previews AS (
-                SELECT *,ROW_NUMBER() OVER(PARTITION BY group_key ORDER BY (status='completed') DESC,created_at DESC,run_id DESC) AS cover
-                FROM ranked WHERE latest=1 AND group_key IN ({marks})
-            ) SELECT previews.group_key,previews.retry_pending,r.* FROM previews JOIN agent_runs r ON r.id=previews.run_id
-                WHERE cover<=4 ORDER BY previews.group_key,previews.cover''', [user.id, as_of, *selected]).fetchall()
-            payloads = [store._decode_agent_run(row) for row in cover_rows]
-            for row in cover_rows:
+        more = False
+        for row in results:
+            if row['group_key'] is None:
+                break
+            if not rows or row['group_key'] != rows[-1]['group_key']:
+                if len(rows) == limit:
+                    more = True
+                    break
+                rows.append(row)
+            if row['id'] is not None:
+                payloads.append(store._decode_agent_run(row))
                 covers[row['id']] = (row['group_key'], row['retry_pending'])
-        else:
-            payloads = []
     previews = {}
-    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs(payloads)):
+    for run in (video_service.run_for_viewer(item) for item in video_service.hydrate_runs(payloads)):
         group_key, retry_pending = covers[run.id]
         previews.setdefault(group_key, []).append(run_summary(run, retry_pending=retry_pending))
     items = []
@@ -255,7 +259,6 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
             item.update({'kind': 'folder', 'title': _folder_title(key, row['custom_name']),
                          'system': key == UNFILED_FOLDER_KEY})
         items.append(item)
-    counts = {'all': count_row['total'], **{key: count_row[key] for key in ('single', 'director', 'failed')}}
     next_cursor = _encode_cursor({'v': 1, 'scope': scope, 'asOf': as_of, 'time': rows[-1]['time'], 'key': rows[-1]['group_key']}) if more else None
     return {'items': items, 'nextCursor': next_cursor, 'counts': counts, 'total': counts[category]}
 
@@ -292,6 +295,58 @@ def _folder_failures(connection, user_id, rows):
     return histories
 
 
+def _selected_trial_rows(connection, user_id, actions):
+    # A trial is filed separately. Resolve only adopted video trials in this
+    # snapshot, without moving them or asking the client to fetch arbitrary IDs.
+    selected = {}
+    for action_id, action in actions.items():
+        for shot in action['payload'].get('shots', []):
+            run_id = shot.get('preferredRunId')
+            if not run_id or shot.get('reselectTake'):
+                continue
+            for take in shot.get('takes', []):
+                if take.get('kind') == 'video' and take.get('runId') == run_id and take.get('nonce'):
+                    selected[run_id] = f"studio-take:{action_id}:{shot['index']}:{take['nonce']}"
+    if not selected:
+        return []
+    # Keep the small list on the outside of SQLite's nested loop. Otherwise
+    # it can scan the JSON once for every completed run owned by this user.
+    return connection.execute('''SELECT r.* FROM json_each(?) t
+        CROSS JOIN agent_runs r ON r.id=t.key AND r.idempotency_key=t.value
+        WHERE r.user_id=? AND r.status='completed' ''', (json.dumps(selected), user_id)).fetchall()
+
+
+def _history_shots(action, runs, trials):
+    payload = action['payload']
+    action_id = action['id']
+    shots = payload.get('shots', [])
+    order = payload.get('videoOrder')
+    if order is None:
+        order = range(payload.get('referenceCount', 0), len(shots))
+    positions = {index: pos for pos, index in enumerate(order, 1)}
+    for shot in shots:
+        index = shot['index']
+        item = {'index': index, 'title': shot.get('title')}
+        if index in positions:
+            item['videoPosition'] = positions[index]
+        selected = shot.get('preferredRunId') or (shot.get('outcome') == 'succeeded' and shot.get('runId'))
+        if shot.get('reselectTake'):
+            item['reselectTake'] = True
+        elif selected and index in positions:
+            run = runs.get(selected)
+            trial = trials.get(selected)
+            key = PLAN_RUN_KEY.fullmatch(run.get('idempotencyKey') or '') if run else None
+            if (key and key[1] == action_id and int(key[2]) == index
+                    and run['status'] == 'completed' and run.get('mediaType') == 'video'):
+                item['preferredRunId'] = selected
+            elif (trial and trial['idempotencyKey'].startswith(f'studio-take:{action_id}:{index}:')
+                  and trial.get('mediaType') == 'video'):
+                item.update(preferredRunId=selected, preferredTake=trial)
+            else:
+                item['reselectTake'] = True
+        yield item
+
+
 @_timed('history_group')
 def get_group(user, group_key, *, limit=None, offset=0):
     """Runs of one history group; output folders are paged, newest first."""
@@ -314,7 +369,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 (*params, max(1, min(int(limit or FOLDER_PAGE_SIZE), 200)), max(0, int(offset)))).fetchall()
         else:
             rows = connection.execute('''SELECT r.*,0 AS retry_pending,0 AS retry_enabled
-                FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id
+                FROM agent_run_history h JOIN agent_runs r ON r.id=h.run_id AND r.user_id=h.user_id
                 WHERE h.user_id=? AND h.group_key=? ORDER BY h.created_at DESC,h.run_id DESC''', params).fetchall()
             total = len(rows)
         if not total and not (is_folder and (name_row or group_key == UNFILED_FOLDER_KEY)):
@@ -332,12 +387,18 @@ def get_group(user, group_key, *, limit=None, offset=0):
                 actions[row['id']] = {'id': row['id'], 'userId': row['user_id'], 'kind': row['kind'],
                                       'status': row['status'], 'payload': payload}
                 plans.append({'actionId': row['id'], 'conversationId': row['conversation_id'], 'conversationTitle': row['conversation_title'],
-                              'title': payload.get('title'), 'createdAt': row['created_at'],
-                              'shots': [{'index': shot['index'], 'title': shot.get('title')} for shot in payload.get('shots', [])]})
+                              'title': payload.get('title'), 'createdAt': row['created_at']})
+        trial_rows = _selected_trial_rows(connection, user.id, actions)
     custom_name = name_row['name'] if name_row else None
     retry_rows = {row['id']: row for row in rows}
     runs = []
-    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs([store._decode_agent_run(row) for row in rows])):
+    trials = {}
+    hydrated = video_service.hydrate_runs([store._decode_agent_run(row) for row in rows + trial_rows])
+    for run in (video_service.run_for_viewer(item) for item in hydrated if item.userId == user.id):
+        if run.id not in retry_rows:
+            if run.status == 'completed':
+                trials[run.id] = run_summary(run)
+            continue
         row = retry_rows[run.id]
         auto_retry = {'enabled': True} if row['retry_enabled'] and run.status not in {'completed', 'cancelled'} else None
         if key := PLAN_RUN_KEY.fullmatch(run.idempotencyKey or ''):
@@ -348,6 +409,10 @@ def get_group(user, group_key, *, limit=None, offset=0):
         if run.id in prior_failures:
             summary['previousFailures'] = prior_failures[run.id]
         runs.append(summary)
+    if plans:
+        by_id = {run['id']: run for run in runs}
+        for plan in plans:
+            plan['shots'] = list(_history_shots(actions[plan['actionId']], by_id, trials))
     return {
         'kind': 'folder' if is_folder else 'director',
         'title': _folder_title(group_key, custom_name) if is_folder else custom_name,
@@ -565,11 +630,15 @@ async def delete_group_runs(user, group_key, run_ids):
     return {'deleted': len(run_ids), 'runIds': sorted(attempt_ids)}
 
 
-def delete_folder(user, group_key):
+def delete_folder(user, group_key, *, authorize=None):
     """Remove an output folder; its records are kept and move to 未归档."""
     if not _is_folder_key(group_key) or group_key == UNFILED_FOLDER_KEY:
         raise HTTPException(status_code=400, detail='该文件夹不能删除')
-    with get_state_store().transaction() as connection:
+    store = get_state_store()
+    with store.transaction() as connection:
+        video_service.current_submission_user(store, user, connection)
+        if authorize:
+            authorize(connection)
         if connection.execute('SELECT 1 FROM history_folders WHERE user_id=? AND group_key=?',
                               (user.id, group_key)).fetchone() is None:
             raise HTTPException(status_code=404, detail='文件夹不存在或已删除')

@@ -189,7 +189,17 @@ class PrivacySecurityHardeningTest(unittest.TestCase):
 
         valid = self.client.get(f"{parsed.path.removeprefix('/api')}?{parsed.query}")
         self.assertEqual(valid.status_code, 200)
+        self.assertEqual(valid.content, PNG_BYTES)
         self.assertEqual(valid.headers.get("x-content-type-options"), "nosniff")
+        # The URL version controls caching only. The committed record selects
+        # the image even if an abandoned upload exists on disk.
+        orphan = self.avatars_dir / f"{member.id}.{'b' * 32}.png"
+        orphan.write_bytes(b"uncommitted")
+        alternate = self.client.get(
+            parsed.path.removeprefix("/api"),
+            params={"expires": query["expires"][0], "signature": query["signature"][0], "v": "b" * 32},
+        )
+        self.assertEqual(alternate.content, PNG_BYTES)
 
     def test_uncensored_conversation_blocks_media_review_to_deepseek(self):
         member = self.add_user(user_id="uncensored-user", email="uncensored@example.com")

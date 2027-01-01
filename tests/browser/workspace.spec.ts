@@ -1,5 +1,6 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
@@ -52,6 +53,14 @@ const testPricing = {
   creditYuanHint: 0.049,
 };
 const policy = {maxFileBytes:{image:10485760,video:209715200,audio:31457280},maxTotalBytes:524288000,maxReferences:60,maxLibraryAssets:200};
+/** The desktop client keeps 视频 / 图片 and the task types in one menu under the composer. */
+async function openTaskTypes(page: Page) {
+  await page.getByRole('button', { name: /^任务类型：/ }).click();
+  const menu = page.getByRole('dialog', { name: '选择任务类型' });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
 async function app(page: Page, options: {authFailure?: boolean; chat?: boolean; media?: boolean; signedOut?: boolean} = {}) {
   const errors: string[]=[]; const requests: string[]=[]; const uploads: string[]=[];
   page.on('pageerror',error=>errors.push(error.message));
@@ -307,7 +316,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await expect(previousChat).toHaveAttribute('aria-current', 'true');
 
   await newChat.click();
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(previousChat).not.toHaveAttribute('aria-current', 'true');
   await expect(directorPrompt).toHaveValue('');
   await directorPrompt.fill('雨夜短片分镜');
@@ -321,7 +330,7 @@ test('Windows studio switches the left rail history and new button with the acti
   await navigation.getByRole('button', { name: '打开资产库' }).click();
   await expect(recentChats).toBeVisible();
   await page.keyboard.press('Control+n');
-  await expect(agent.getByText('新会话', { exact: true })).toBeVisible();
+  await expect(agent.getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   await expect(recentChats.getByRole('listitem')).toHaveCount(2);
 
   await modes.getByRole('radio', { name: '创作' }).click();
@@ -391,7 +400,7 @@ test('Windows director renames, pins and deletes conversations from the rail', a
   await expect(renamedChat).toBeVisible();
   await menu.getByRole('menuitem', { name: '确认删除' }).click();
   await expect(renamedChat).toHaveCount(0);
-  await expect(page.getByRole('main', { name: 'AI 导演' }).getByText('新会话', { exact: true })).toBeVisible();
+  await expect(page.getByRole('main', { name: 'AI 导演' }).getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -414,9 +423,9 @@ test('Windows studio keeps settings and credits at the foot and scrolls recent t
   await expect(page.getByRole('banner').getByRole('button', { name: /设置|积分/ })).toHaveCount(0);
   await expect(recent.getByRole('listitem')).toHaveCount(20);
   await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14.52px');
+  await expect(recent.locator('.dt-rail-project strong').first()).toHaveCSS('font-size', '14px');
   await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-weight', '400');
-  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '13.31px');
+  await expect(recent.locator('.dt-rail-project small').first()).toHaveCSS('font-size', '12px');
   expect((await folders.boundingBox())!.y).toBeLessThan((await recent.boundingBox())!.y);
   await recent.hover();
   await page.mouse.wheel(0, 1400);
@@ -530,21 +539,21 @@ test('Windows studio changes and restores the interface text size without changi
   const prompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
   await settings.click();
   await expect(size).toHaveValue('100');
-  await expect(navigation).toHaveCSS('font-size', '14.52px');
-  await expect(prompt).toHaveCSS('font-size', '14px');
+  await expect(navigation).toHaveCSS('font-size', '14px');
+  await expect(prompt).toHaveCSS('font-size', '15px');
   const originalFamily = await prompt.evaluate((element) => getComputedStyle(element).fontFamily);
   await expect(workspace).not.toHaveCSS('font-family', /SimSun/);
   await size.selectOption('90');
-  await expect(navigation).toHaveCSS('font-size', '13.068px');
+  await expect(navigation).toHaveCSS('font-size', '12.6px');
   await size.selectOption('110');
-  await expect(navigation).toHaveCSS('font-size', '15.972px');
+  await expect(navigation).toHaveCSS('font-size', '15.4px');
   await size.selectOption('120');
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
-  await expect(prompt).toHaveCSS('font-size', '16.8px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
+  await expect(prompt).toHaveCSS('font-size', '18px');
   await expect(prompt).toHaveCSS('font-family', originalFamily);
 
   await page.reload();
-  await expect(navigation).toHaveCSS('font-size', '17.424px');
+  await expect(navigation).toHaveCSS('font-size', '16.8px');
   await expect(page.getByRole('button', { name: '生成', exact: true })).toBeInViewport();
   await settings.click();
   await expect(size).toHaveValue('120');
@@ -562,7 +571,9 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   await composer.getByRole('textbox', { name: /提示词/ }).fill('从古桥上俯拍清晨的水面');
   expect((await composer.boundingBox())!.height).toBeLessThan(175);
 
-  await page.getByRole('tab', { name: '图生视频' }).click();
+  await (await openTaskTypes(page)).getByRole('tab', { name: '图生视频' }).click();
+  await expect(page.getByRole('button', { name: '任务类型：图生视频' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '选择任务类型' })).toHaveCount(0);
   const toolbar = composer.locator('.single-composer-toolbar');
   const blockerText = '请先上传该任务需要的输入图片';
   const submit = toolbar.getByRole('button', { name: '生成', exact: true });
@@ -578,7 +589,7 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   const submitBox = (await submit.boundingBox())!;
   expect(popoverBox.y + popoverBox.height).toBeLessThan(submitBox.y);
 
-  await page.getByRole('tab', { name: '全能参考' }).click();
+  await (await openTaskTypes(page)).getByRole('tab', { name: '全能参考' }).click();
   await expect(composer.getByRole('alert')).toHaveCount(0);
   await expect(composer.locator('.single-dropdown-control.is-model')).toHaveCount(0);
   await expect(composer.locator('.single-params-control')).toHaveCount(0);
@@ -605,6 +616,7 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   const foot = page.locator('.dt-composer-foot');
   const footMetrics = await foot.evaluate((node) => {
     const controls = [
+      node.querySelector('.dt-task-type'),
       node.querySelector('.folder-picker'),
       node.querySelector('.single-dropdown-control.is-model'),
       node.querySelector('.single-params-control'),
@@ -620,19 +632,21 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
       overlaps: rects.some((r, i) => i > 0 && r.left < rects[i - 1].right - 1),
     };
   });
-  expect(footMetrics.count).toBe(4);
+  expect(footMetrics.count).toBe(5);
   expect(footMetrics.centerSpread).toBeLessThanOrEqual(4);
   expect(footMetrics.paramsWidth).toBeLessThanOrEqual(44);
   expect(footMetrics.overlaps).toBe(false);
-  const multiFrame = page.getByRole('tab', { name: '智能多帧' });
-  await multiFrame.click({ trial: true });
-  expect(await multiFrame.evaluate(el => {
-    const cat = document.querySelector('.workspace-pet-button')!.getBoundingClientRect();
-    const tab = el.getBoundingClientRect();
-    return cat.left >= tab.right || cat.top >= tab.bottom;
-  })).toBe(true);
+  // Every task type stays reachable: the menu fits the window and the cat never covers a row.
+  const taskTypes = await openTaskTypes(page);
+  const taskTypesBox = (await taskTypes.boundingBox())!;
+  expect(taskTypesBox.x).toBeGreaterThanOrEqual(8);
+  expect(taskTypesBox.y).toBeGreaterThanOrEqual(0);
+  expect(taskTypesBox.y + taskTypesBox.height).toBeLessThanOrEqual(620);
+  await taskTypes.getByRole('tab', { name: '智能多帧' }).click({ trial: true });
+  await page.keyboard.press('Escape');
+  await expect(taskTypes).toHaveCount(0);
 
-  await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger-logo img')).toBeVisible();
+  await expect(foot.locator('.single-dropdown-control.is-model .single-dropdown-trigger strong')).toBeVisible();
   await expect(foot.locator('.single-params-control .composer-studio-icon')).toBeVisible();
 
   await foot.locator('.single-params-control .single-dropdown-trigger').click();
@@ -652,9 +666,212 @@ test('Windows studio keeps missing-input hints on the compact composer toolbar',
   expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(760 - 8);
 });
 
+async function desktopSessionFixture(page: Page, legacy = false) {
+  const { errors } = await app(page, { signedOut: true });
+  const received: string[] = [];
+  const routeHeaders = new Set<string>();
+  let active = 'A';
+  const switches: string[] = [];
+  await page.exposeFunction('changedServer', (id: string) => { active = id; switches.push(id); });
+  await page.addInitScript((legacy) => {
+    const host = window as unknown as Record<string, unknown>;
+    const presets = ['A', 'B'].map((id, index) => ({
+      id, label: '测试服务' + id, serverUrl: 'http://127.0.0.1:' + (34781 + index), apiPrefix: '/api',
+    }));
+    const config = () => {
+      const chosen = presets.find(p => p.id === localStorage.getItem('qa-server')) || presets[0];
+      // The current legacy server A is direct, while its preset routes via /api.
+      if (legacy) return { ...chosen, apiPrefix: chosen.id === 'A' ? '' : '/api', presets, platform: 'macos', autoCheckUpdates: false };
+      return { ...chosen, presets, routeId: 'route-' + chosen.id, platform: 'windows', autoCheckUpdates: false };
+    };
+    host.__DREAMINA_DESKTOP__ = true;
+    // WebView2 injects startup information again on reload. The RPC is current.
+    host.__DREAMINA_DESKTOP_INFO__ = { ...config(), ...presets[0], routeId: legacy ? undefined : 'route-A' };
+    host.chrome = { webview: {
+      async postMessage(raw: string) {
+        const msg = JSON.parse(raw);
+        if (msg.method === 'server:setConfig') {
+          const selected = presets.find(p => p.serverUrl === msg.params.serverUrl)!;
+          localStorage.setItem('qa-server', selected.id);
+          await (host.changedServer as (id: string) => Promise<void>)(selected.id);
+        }
+        const receive = host.__dreaminaDesktopReceive as (payload: unknown) => void;
+        if (msg.method === 'server:probe') {
+          const result = { ...config(), ok: true };
+          host.finishProbe = () => receive({ id: msg.id, result });
+          return;
+        }
+        queueMicrotask(() => receive({ id: msg.id, result: config() }));
+      },
+    } };
+  }, legacy);
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const token = request.headers().authorization;
+    if (token || path === '/api/auth/login') routeHeaders.add(request.headers()['x-dreamina-route'] || '');
+    if (token && token !== 'Bearer token-' + active) {
+      received.push(path);
+      return route.fulfill({ status: 401, json: { detail: '登录已过期' } });
+    }
+    if (path === '/api/auth/login' || path === '/api/auth/refresh') {
+      return route.fulfill({ json: { token: 'token-' + active, user } });
+    }
+    return route.fallback();
+  });
+  const prompt = page.locator('.single-composer textarea').first();
+  async function login() {
+    await page.locator('.dt-auth input[type="email"]').fill(user.email);
+    await page.locator('.dt-auth input[type="password"]').fill('test-pass-1');
+    await page.locator('.dt-auth-submit').click();
+    await expect(prompt).toBeEnabled();
+  }
+  async function selectServer(id: string) {
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('button', { name: /服务器连接/ }).click();
+    await page.getByRole('button', { name: new RegExp('测试服务' + id) }).click();
+    await page.getByRole('button', { name: /保存并切换|确认使用/ }).click();
+  }
+  async function changeServer(id: string) {
+    await selectServer(id);
+    await expect(page.locator('.dt-auth-submit')).toBeVisible();
+    await expect.poll(() => active).toBe(id);
+  }
+  return { prompt, login, changeServer, selectServer, switches, received, routeHeaders, errors };
+}
+
+test('legacy desktop allows initial setup, then requires exit before changing a used server', async ({ page }) => {
+  const { login, changeServer, selectServer, switches, errors } = await desktopSessionFixture(page, true);
+  await page.goto('/#/login');
+  await Promise.all([page.waitForEvent('load'), changeServer('B')]);
+  await login();
+  await selectServer('A');
+  await expect.soft(page.getByRole('alert')).toContainText('完全退出客户端');
+  expect(switches).toEqual(['B']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await expect(page.locator('.dt-auth-submit')).toBeVisible();
+  await page.reload();
+  await selectServer('A');
+  await expect(page.getByRole('alert')).toContainText('完全退出客户端');
+  expect(switches).toEqual(['B']);
+  expect(errors).toEqual([]);
+});
+
+for (const disabled of ['before login', 'on reload']) {
+  test('legacy desktop blocks a prefix change after failed login with session storage disabled ' + disabled, async ({ page }) => {
+    const { selectServer, switches, errors } = await desktopSessionFixture(page, true);
+    const disableStorage = () => page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', { value: undefined }));
+    if (disabled === 'before login') await disableStorage();
+    await page.route('**/api/auth/login', route => route.fulfill({ status: 401, json: { detail: '测试登录失败' } }));
+    await page.goto('/#/login');
+    await page.locator('.dt-auth input[type="email"]').fill(user.email);
+    await page.locator('.dt-auth input[type="password"]').fill('test-pass-1');
+    await page.locator('.dt-auth-submit').click();
+    await expect(page.getByText('测试登录失败')).toBeVisible();
+    if (disabled === 'on reload') await disableStorage();
+    await page.reload();
+    await selectServer('A');
+    await expect.soft(page.getByRole('alert')).toContainText('完全退出客户端');
+    expect(switches).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('desktop switches the proxy without sending the old login or sharing a draft with a matching user id', async ({ page }) => {
+  const { prompt, login, changeServer, received, routeHeaders, errors } = await desktopSessionFixture(page);
+  await page.goto('/?desktop=1#/login');
+  await login();
+  await prompt.fill('只在服务A中保留的草稿');
+  await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage).includes('只在服务A中保留的草稿'))).toBe(true);
+  await changeServer('B');
+  expect.soft(received).toEqual([]);
+  await login();
+  await expect.soft(prompt).toHaveValue('', { timeout: 2000 });
+  await prompt.fill('只在服务B中保留的草稿');
+  await changeServer('A');
+  await login();
+  await expect(prompt).toHaveValue('只在服务A中保留的草稿');
+  expect([...routeHeaders].sort()).toEqual(['route-A', 'route-B']);
+  expect(received).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a delayed desktop connection check cannot undo a newer server selection', async ({ page }) => {
+  await desktopSessionFixture(page);
+  await page.goto('/?desktop=1#/login');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /服务器连接/ }).click();
+  const check = page.getByRole('button', { name: '测试连接' });
+  const field = page.locator('.server-sheet-field input');
+  await expect(field).toHaveValue('http://127.0.0.1:34781');
+  await check.click();
+  await page.getByRole('button', { name: /测试服务B/ }).click();
+  await page.evaluate(() => (window as unknown as { finishProbe(): void }).finishProbe());
+  await expect(check).toBeEnabled();
+  await expect(field).toHaveValue('http://127.0.0.1:34782', { timeout: 1000 });
+});
+
+test('a matching user id on another desktop server cannot inherit searches or submit a stale folder', async ({ page }) => {
+  const { prompt, login, changeServer, errors } = await desktopSessionFixture(page);
+  const searches: string[] = [];
+  const folders: string[] = [];
+  await page.route('**/api/inspiration/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/config')) return route.fulfill({
+      json: { searchAvailable: true, themes: ['general', 'zzz'], analysisAvailable: true },
+    });
+    if (url.pathname.endsWith('/search')) {
+      searches.push(route.request().headers()['x-dreamina-route'] + ':' + url.searchParams.get('q'));
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.route('**/api/agent/folders', route => route.request().headers()['x-dreamina-route'] === 'route-B'
+    ? route.fulfill({ status: 503, json: { detail: '临时不可用' } })
+    : route.fulfill({ json: { folders: [
+      { key: 'folder:unfiled', name: '未归档', runCount: 0, system: true },
+      { key: 'folder:only-A', name: '本地项目A', runCount: 0 },
+    ] } }));
+  await page.route('**/api/agent/history/group?**', route => route.fulfill({ json: { title: '本地项目A', runs: [], total: 0 } }));
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() === 'POST') folders.push(route.request().postDataJSON().folderKey || '');
+    return route.fallback();
+  });
+  const open = async () => {
+    await page.getByRole('button', { name: '找灵感', exact: true }).click();
+    await expect(page.getByRole('button', { name: '通用短片' })).toBeVisible();
+  };
+  const field = page.getByLabel('角色或关键词');
+  await page.goto('/?desktop=1#/login');
+  await login();
+  await open();
+  await field.fill('合成关键词A');
+  await page.getByRole('button', { name: '关注关键词' }).click();
+  await expect.poll(() => searches).toContain('route-A:合成关键词A');
+  await page.getByRole('button', { name: '关闭找灵感' }).click();
+  await page.getByRole('navigation', { name: '工作台导航' }).getByRole('button', { name: /本地项目A/ }).click();
+  await page.getByRole('button', { name: '在此文件夹创作' }).first().click();
+  await expect(page.locator('.single-clip-stage').getByRole('button', { name: /本地项目A/ })).toBeVisible();
+  await changeServer('B');
+  await login();
+  await open();
+  await expect.soft(field).toHaveValue('', { timeout: 1000 });
+  await page.getByRole('button', { name: '关闭找灵感' }).click();
+  await prompt.fill('在新服务创作');
+  await page.locator('.single-submit-button').click();
+  await expect.poll(() => folders.length).toBe(1);
+  expect.soft(folders).toEqual(['']);
+  expect(searches.some(search => search.startsWith('route-B:'))).toBe(false);
+  expect(errors).toEqual([]);
+});
+
 test('Windows studio checks and applies local frontend updates without restart', async ({ page }) => {
-  await app(page);
-  await page.addInitScript(() => {
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify({
+      ...session, desktopEndpoint: JSON.stringify([window.location.origin, '/api']),
+    }));
     const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
     (window as unknown as Record<string, unknown>).__LOCAL_UPDATE_RPC__ = rpcCalls;
     (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP__ = true;
@@ -678,7 +895,7 @@ test('Windows studio checks and applies local frontend updates without restart',
             rpcCalls.push({ method: msg.method, params: msg.params || {} });
           }
           let result: unknown = { ok: true };
-          if (msg.method === 'app:getInfo') {
+          if (msg.method === 'app:getInfo' || msg.method === 'server:getConfig') {
             result = (window as unknown as Record<string, unknown>).__DREAMINA_DESKTOP_INFO__;
           } else if (msg.method === 'desktop:getShortcutStatus') {
             result = { desktopExists: false, startMenuExists: false };
@@ -702,7 +919,7 @@ test('Windows studio checks and applies local frontend updates without restart',
         },
       },
     };
-  });
+  }, auth);
 
   await page.goto('/?desktop=1#/create');
   await page.getByRole('button', { name: '设置', exact: true }).click();
@@ -953,8 +1170,9 @@ test('Windows studio collapses uploaded references into a toolbar counter and op
   await page.setViewportSize({ width: 1100, height: 680 });
   await page.goto('/?desktop=1#/create');
 
-  await page.getByRole('radiogroup', { name: '生成类型' }).getByRole('radio', { name: '图片' }).click();
-  await page.getByRole('tab', { name: '图生图' }).click();
+  const taskTypes = await openTaskTypes(page);
+  await taskTypes.getByRole('radiogroup', { name: '生成类型' }).getByRole('radio', { name: '图片' }).click();
+  await taskTypes.getByRole('tab', { name: '图生图' }).click();
 
   const composer = page.locator('.single-composer');
   const beforeHeight = (await composer.boundingBox())!.height;
@@ -1005,8 +1223,8 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
   await expect(handle).toBeVisible();
 
   const initialWidth = (await navigation.boundingBox())!.width;
-  expect(initialWidth).toBeGreaterThanOrEqual(190);
-  expect(initialWidth).toBeLessThanOrEqual(225);
+  expect(initialWidth).toBeGreaterThanOrEqual(224);
+  expect(initialWidth).toBeLessThanOrEqual(316);
 
   const dragBy = async (dx: number) => {
     const box = (await handle.boundingBox())!;
@@ -1021,10 +1239,10 @@ test('Windows studio resizes the left sidebar within bounds and persists width',
   await dragBy(80);
   const widened = (await navigation.boundingBox())!.width;
   expect(widened).toBeGreaterThan(initialWidth + 55);
-  expect(widened).toBeLessThanOrEqual(340);
+  expect(widened).toBeLessThanOrEqual(420);
 
   await dragBy(300);
-  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(340);
+  expect((await navigation.boundingBox())!.width).toBeLessThanOrEqual(420);
 
   await dragBy(-400);
   expect((await navigation.boundingBox())!.width).toBeGreaterThanOrEqual(176);
@@ -1487,7 +1705,7 @@ test('inspiration edits a brief and stages character and scene references for th
   await expect(handoff).toBeDisabled();
   finishImageUpload();
   await brief.getByRole('textbox', { name: `「${uploadedAsset.name}」对应角色` }).fill('挽昼');
-  await expect(brief.getByText('3 / 9 张')).toBeVisible();
+  await expect(brief.getByText('3 张', { exact: true })).toBeVisible();
   await handoff.click();
   await expect(panel).not.toBeVisible();
   await expect(page.getByText('已带入灵感简报')).toBeVisible();
@@ -1703,17 +1921,136 @@ test('the result shows one queue note with useful numbers and hides it while gen
   await expect(facts.getByText('分辨率')).toBeVisible();
 });
 
+async function installLiveRunStream(page: Page) {
+  // Keep the browser stream open. A new connection would trigger its own refresh.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.endsWith('/api/agent/events')) return original(input, init);
+      const body = new ReadableStream({
+        start(controller) {
+          const send = (event: Event) => controller.enqueue(new TextEncoder().encode((event as CustomEvent).detail));
+          window.addEventListener('qa-run-events', send, { signal: init?.signal ?? undefined });
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+  });
+}
+
+for (const delivery of ['late progress', 'completion and late progress together', 'completion and tied queue status'] as const) {
+  test('active task survives ' + delivery, async ({ page }) => {
+    const state = await app(page);
+    const queued = {
+      id: 'race-video', idea: '雨停后的荷塘', creationMode: 'single', taskType: 'text2video',
+      mediaType: 'video', duration: 5, status: 'queued', stage: 'jimeng_queued', progress: 0,
+      createdAt: 1, updatedAt: 1, scenes: [],
+    };
+    const active = { ...queued, status: 'generating', stage: 'jimeng_generating', progress: 55, updatedAt: 4 };
+    const finished = { ...active, status: 'completed', stage: 'completed', progress: 100, updatedAt: 6,
+      finalVideoUrl: '/race-result.webm' };
+    await page.clock.install();
+    await installLiveRunStream(page);
+    let polls = 0;
+    let submitted = 0;
+    await page.route('**/api/agent/runs', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      submitted++;
+      return route.fulfill({ json: queued });
+    });
+    await page.route('**/api/agent/runs/race-video*', (route) => {
+      polls++;
+      if (polls === 1) return route.fulfill({ json: active });
+      if (delivery === 'late progress') return route.fulfill({ json: finished });
+      return route.fulfill({ status: 503, json: { detail: 'offline' } });
+    });
+    await page.route('**/race-result.webm', (route) => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+    await page.goto('/#/create');
+    const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+    await prompt.fill(queued.idea);
+    await page.getByRole('button', { name: '生成', exact: true }).click();
+    const card = page.locator('.single-result-panel');
+    await expect.poll(() => polls).toBe(1);
+    await expect(card.locator('.single-result-progress')).toBeVisible();
+    await expect(card.getByRole('button', { name: '取消生成' })).toHaveCount(0);
+    // Two events can be decoded together before React commits either update.
+    const batch = delivery === 'late progress'
+      ? [{ ...active, progress: 40, updatedAt: 3 }]
+      : [finished, delivery === 'completion and tied queue status'
+        ? { ...queued, updatedAt: 6 }
+        : { ...active, progress: 60, updatedAt: 5 }];
+    await page.evaluate((items) => {
+      const detail = items.map((item) => 'event: agent_run\ndata: ' + JSON.stringify(item) + '\n\n').join('');
+      window.dispatchEvent(new CustomEvent('qa-run-events', { detail }));
+    }, batch);
+    if (delivery === 'late progress') await page.clock.fastForward(16_000);
+    await expect(card.locator('video')).toHaveAttribute('src', /race-result\.webm/, { timeout: 5000 });
+    await expect(card.locator('.single-result-progress')).toHaveCount(0);
+    expect(submitted).toBe(1);
+    expect(polls).toBe(delivery === 'late progress' ? 2 : 1);
+    expect(state.errors).toEqual([]);
+  });
+}
+
+test('live progress keeps the active retry stoppable and reflects a remote stop', async ({ page }) => {
+  const state = await app(page);
+  await installLiveRunStream(page);
+  const source = {
+    id: 'live-source', idea: '雪后的竹林', creationMode: 'single', taskType: 'text2video', mediaType: 'video',
+    status: 'failed', stage: 'failed', duration: 5, progress: 15, createdAt: 1, updatedAt: 1, scenes: [],
+  };
+  const active = {
+    ...source, id: 'live-retry', autoRetryRootId: source.id,
+    status: 'generating', stage: 'jimeng_generating', progress: 30, updatedAt: 3,
+  };
+  let stopped = false;
+  let polls = 0;
+  await page.route('**/api/agent/runs', route => (
+    route.request().method() === 'POST' ? route.fulfill({ json: source }) : route.fallback()
+  ));
+  await page.route(/\/api\/agent\/runs\/live-(source|retry)\?follow_retry=true/, route => {
+    polls++;
+    return route.fulfill({ json: {
+      ...active, ...(stopped ? { progress: 80, updatedAt: 8 } : {}),
+      autoRetry: { enabled: !stopped, stopped, canStart: false, attempts: 1 },
+    } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('textbox', { name: '文生视频提示词' }).fill(source.idea);
+  await page.getByRole('button', { name: '生成', exact: true }).click();
+  const card = page.locator('.single-result-panel');
+  const stop = card.getByRole('button', { name: '取消自动提交' });
+  await expect(stop).toBeVisible();
+  const event = () => page.evaluate(run => {
+    const detail = 'event: agent_run\ndata: ' + JSON.stringify(run) + '\n\n';
+    window.dispatchEvent(new CustomEvent('qa-run-events', { detail }));
+  }, { ...active, progress: 80, updatedAt: 8 });
+  await event();
+  await expect(card.locator('.single-result-progress')).toContainText('80%');
+  await expect(stop).toBeVisible();
+  expect(polls).toBe(1);
+  // The backend publishes the same run timestamp when only the switch changes.
+  stopped = true;
+  await event();
+  await expect(card.getByText('已取消自动提交')).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  expect(polls).toBe(2);
+  expect(state.errors).toEqual([]);
+});
+
 test('workspace follows the latest video retry and lets the user stop it', async ({ page }) => {
   await app(page);
   const failed = {
-    id: 'retry-source', idea: '保存在原任务中的提示词', creationMode: 'single', taskType: 'text2video',
+    id: 'retry-source', creditCost: 70, estimatedCreditCost: 150, idea: '保存在原任务中的提示词', creationMode: 'single', taskType: 'text2video',
     mediaType: 'video', jimengModel: 'seedance2.0fast', resolution: '720p', ratio: '16:9', duration: 5,
     status: 'failed', stage: 'failed', progress: 20, createdAt: 1, updatedAt: 1,
     scenes: [{ status: 'failed', error: '测试生成失败' }], finalVideoUrl: null as string | null,
-    autoRetry: { enabled: false, canStart: true, attempts: 0 },
+    autoRetry: { enabled: false, canStart: true, attempts: 0, revision: 0 as number | undefined },
   };
   let latest = failed;
-  const toggles: { enabled: boolean }[] = [];
+  const toggles: { enabled: boolean; expectedRevision?: number }[] = [];
+  let conflictRead = false;
   await page.route('**/api/agent/runs', (route) => (
     route.request().method() === 'POST' ? route.fulfill({ json: failed }) : route.fallback()
   ));
@@ -1721,7 +2058,13 @@ test('workspace follows the latest video retry and lets the user stop it', async
     if (route.request().method() === 'PATCH') {
       const body = route.request().postDataJSON();
       toggles.push(body);
+      if (toggles.length === 3) {
+        latest = { ...latest, creditCost: 0, autoRetry: { ...latest.autoRetry, revision: 8 } };
+        return route.fulfill({ status: 409, json: { detail: '其他窗口刚刚停止了自动重试，请重新确认' } });
+      }
       latest = { ...latest, autoRetry: { ...latest.autoRetry, enabled: body.enabled } };
+    } else if (toggles.length === 3) {
+      conflictRead = true;
     }
     await route.fulfill({ json: latest });
   });
@@ -1735,33 +2078,50 @@ test('workspace follows the latest video retry and lets the user stop it', async
   const start = card.getByRole('button', { name: '自动重试', exact: true });
   const stop = card.getByRole('button', { name: '取消自动提交' });
   await expect(start).toBeVisible();
+  await expect(start).toHaveAccessibleDescription(/每次最多扣 70 积分/);
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 740 });
+  const price = card.getByText(/每次最多扣 70 积分/);
+  await price.scrollIntoViewIfNeeded();
+  await expect(price).toBeInViewport({ ratio: 0.95 });
+  await expect(start).toBeInViewport({ ratio: 0.95 });
+  if (viewport) await page.setViewportSize(viewport);
   await prompt.fill('这是编辑器里的新草稿');
   await start.click();
   await expect(stop).toBeVisible();
   await expect(card.getByText('等待重新提交')).toBeVisible();
   latest = {
     ...latest, id: 'retry-first', status: 'queued', stage: 'queued', scenes: [], updatedAt: 2,
-    autoRetry: { enabled: true, canStart: false, attempts: 1 },
+    autoRetry: { enabled: true, canStart: false, attempts: 1, revision: undefined },
   };
   await expect(card.getByText('已重试 1 次')).toBeVisible({ timeout: 20000 });
   await stop.click();
   await expect(stop).toHaveCount(0);
   await expect(card.getByRole('button', { name: '取消生成' })).toBeVisible();
 
-  latest = { ...failed, id: latest.id, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1 } };
+  latest = { ...failed, id: latest.id, creditCost: 10, updatedAt: 3, autoRetry: { ...failed.autoRetry, attempts: 1, revision: 7 } };
   await expect(start).toBeVisible({ timeout: 20000 });
+  await expect(start).toHaveAccessibleDescription(/每次最多扣 10 积分/);
+  await start.click();
+  await expect(page.getByText(/其他窗口刚刚停止了自动重试/).first()).toBeVisible();
+  await expect.poll(() => conflictRead).toBe(true);
+  await expect(start).toBeEnabled();
+  await expect(start).toHaveAccessibleDescription(/需要积分时会暂停/);
+  await expect(prompt).toHaveValue('这是编辑器里的新草稿');
+  expect(toggles).toEqual([{ enabled: true, expectedRevision: 0 }, { enabled: false }, { enabled: true, expectedRevision: 7 }]);
   await start.click();
   await expect(stop).toBeVisible();
   latest = {
     ...latest, id: 'retry-second', status: 'completed', stage: 'completed', progress: 100,
     scenes: [], updatedAt: 4, finalVideoUrl: '/retry-result.webm',
-    autoRetry: { enabled: false, canStart: false, attempts: 2 },
+    autoRetry: { enabled: false, canStart: false, attempts: 2, revision: undefined },
   };
   await expect(card.locator('video')).toHaveAttribute('src', /retry-result\.webm/, { timeout: 20000 });
   await expect(stop).toHaveCount(0);
   await expect(card.getByText('已重试 2 次')).toBeVisible();
   await expect(prompt).toHaveValue('这是编辑器里的新草稿');
-  expect(toggles).toEqual([{ enabled: true }, { enabled: false }, { enabled: true }]);
+  expect(toggles).toHaveLength(4);
+  expect(toggles[3]).toEqual({ enabled: true, expectedRevision: 8 });
 });
 
 test('refresh and route changes restore prompt parameters and unsubmitted binary files',async({page})=>{
@@ -2407,6 +2767,84 @@ test('a folder shows one retry card and supports deleting selected cards and the
   expect(state.errors).toEqual([]);
 });
 
+test('a director ZIP refreshes adopted takes and never saves a partial selection', async ({ page }, testInfo) => {
+  const { errors } = await app(page);
+  await page.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
+  const title = '海岸短片';
+  const video = (id: string, attempt: string, createdAt: number) => ({
+    id, idea: id, idempotencyKey: 'studio-plan:coast:' + attempt, createdAt,
+    taskType: 'text2video', mediaType: 'video', status: 'completed', scenes: [],
+    finalVideoUrl: '/api/outputs/archive-' + id + '.webm',
+  });
+  const runs = [video('green', '0:r1', 3), video('blue', '0', 1), video('dawn', '1', 2)];
+  let choice = 'green';
+  const downloaded: string[] = [];
+  page.on('download', download => downloaded.push(download.suggestedFilename()));
+  await page.route('**/api/agent/history?*', route => route.fulfill({ json: {
+    counts: { all: 1, director: 1, single: 0, failed: 0 }, total: 1, nextCursor: null,
+    items: [{ id: 'conversation:coast', kind: 'director', title, summaryOnly: true, downloadCount: 2,
+      shotCount: 2, counts: { completed: 2, active: 0, failed: 0 }, time: 3, covers: [], runs: [], plans: [] }],
+  } }));
+  await page.route('**/api/agent/history/group?*', route => route.fulfill({ json: {
+    title, total: runs.length, runs,
+    plans: [{ actionId: 'coast', conversationId: 'coast', title, shots: [
+      { index: 0, title: '灯塔', videoPosition: 2, ...(choice ? { preferredRunId: choice } : { reselectTake: true }) },
+      { index: 1, title: '日出', videoPosition: 1, preferredRunId: 'dawn' },
+    ] }],
+  } }));
+  // All takes are decodable, silent 32x18 VP8 samples, three frames each at 5 fps.
+  const clips = new Map([
+    ['dawn.webm', await readFile('tests/browser/fixtures/take-red.webm')],
+    ['blue.webm', previewClip],
+    ['green.webm', await readFile('tests/browser/fixtures/take-green.webm')],
+  ]);
+  await page.route('**/api/outputs/archive-*.webm', route => route.fulfill({
+    contentType: 'video/webm', body: clips.get(route.request().url().split('archive-').pop()!)!,
+  }));
+  await page.goto('/#/create');
+  await page.getByRole('button', { name: /打开「海岸短片」/ }).click();
+  const folder = page.locator('.history-folder-view');
+  const archive = folder.getByRole('button', { name: /下载全部视频/ });
+  await expect(archive).toBeEnabled();
+  choice = '';
+  await archive.click();
+  await expect(folder.getByRole('alert')).toContainText(/灯塔.*重新选择/);
+  expect(downloaded).toEqual([]);
+  choice = 'blue';
+  const ready = page.waitForEvent('download');
+  await archive.click();
+  const result = await ready;
+  const media = unzipSync(await readFile(await result.path()));
+  expect(downloaded).toEqual(['海岸短片.zip']);
+  expect(Object.keys(media)).toEqual(['镜头01_日出.webm', '镜头02_灯塔.webm']);
+  const [first, second] = Object.values(media).map(bytes => Buffer.from(bytes));
+  expect(first.equals(clips.get('dawn.webm')!)).toBe(true);
+  expect(second.equals(previewClip)).toBe(true);
+  // An optional external editor check. The product exports the ZIP, not this edit.
+  if (process.env.DS_QA_CONCAT === '1') {
+    await writeFile(testInfo.outputPath('01.webm'), first);
+    await writeFile(testInfo.outputPath('02.webm'), second);
+    await writeFile(testInfo.outputPath('takes.txt'), "file '01.webm'\nfile '02.webm'\n");
+    const options = { cwd: testInfo.outputDir, timeout: 10_000, windowsHide: true };
+    execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'concat', '-safe', '1',
+      '-i', 'takes.txt', '-c', 'copy', 'edit.webm'], options);
+    const duration = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration',
+      '-of', 'csv=p=0', 'edit.webm'], options);
+    expect(Number(duration.toString())).toBeCloseTo(1.2, 3);
+    const pixels = execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-i', 'edit.webm',
+      '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], options);
+    const frameSize = 32 * 18 * 3;
+    expect(pixels.length).toBe(frameSize * 6);
+    const colors = Array.from({ length: 6 }, (_, i) => {
+      const [r, g, b] = pixels.subarray(i * frameSize, i * frameSize + 3);
+      return r > 230 && g < 20 && b < 20 ? 'red' : b > 230 && r < 20 && g < 20 ? 'blue' : 'unexpected';
+    });
+    expect(colors).toEqual(['red', 'red', 'red', 'blue', 'blue', 'blue']);
+    console.log('External FFmpeg edit', duration.toString().trim(), 'seconds', colors.join(' '));
+  }
+  expect(errors).toEqual([]);
+});
+
 test('a director folder deletes a shot card with its retries and keeps other shots', async ({ page }) => {
   const { errors, requests } = await app(page);
   const key = 'conversation:director-test';
@@ -2501,6 +2939,68 @@ test('narrow screens keep frame order, retry and removal clear when one upload f
   expect(attempts[2]).toBe(attempts[0]);
   expect(errors).toEqual([]);
 });
+
+for (const delayed of [false, true]) {
+  test('an older phone tab cannot restore removed frames on ' + (delayed ? 'upload completion' : 'page exit'), async ({ page, context }) => {
+    const open = async (tab: Page) => {
+      await app(tab);
+      await tab.setViewportSize({ width: 350, height: 760 });
+      await tab.goto('/#/create');
+    };
+    const prompt = (tab: Page) => tab.getByRole('textbox', { name: '首尾帧提示词' });
+    const pick = (tab: Page, ...names: string[]) => tab.locator('.single-clip-stage input[type=file]').first()
+      .setInputFiles(names.map(name => ({ name, mimeType: 'image/png', buffer: png })));
+    const saved = (tab: Page) => tab.evaluate(() => {
+      const draft = JSON.parse(localStorage.getItem('dreamina-draft-v1:browser-user') || 'null')?.draft;
+      return draft?.references.map((ref: { name: string; uploadId: string }) => [ref.name, ref.uploadId]);
+    });
+    let release = () => {};
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    await open(page);
+    await page.route('**/api/agent/uploads', async route => {
+      const old = route.request().postDataBuffer()!.includes('old.png');
+      if (old && first) {
+        first = false;
+        return route.fulfill({ status: 400, json: { detail: '请重试首帧' } });
+      }
+      if (old) await pending;
+      return route.fulfill({ json: { id: old ? 'removed' : 'tail', mediaType: 'image' } });
+    });
+    await page.getByRole('tab', { name: '首尾帧' }).click();
+    await prompt(page).fill('旧文案');
+    await pick(page, 'old.png', 'tail.png');
+    await page.locator('.single-submit-button').click();
+    await expect.poll(() => saved(page)).toEqual([['old.png', ''], ['tail.png', 'tail']]);
+
+    const editor = await context.newPage();
+    await open(editor);
+    await expect(prompt(editor)).toHaveValue('旧文案');
+    if (delayed) {
+      const started = page.waitForRequest('**/api/agent/uploads');
+      await page.locator('.single-reference-item').getByRole('button', { name: '重试' }).click();
+      await started;
+    }
+    await editor.getByRole('button', { name: '移除old.png' }).click();
+    await prompt(editor).fill('新文案');
+    await pick(editor, 'new.png');
+    await editor.getByRole('button', { name: '将new.png前移' }).click();
+    await expect.poll(() => saved(editor)).toEqual([['new.png', ''], ['tail.png', 'tail']]);
+    if (delayed) {
+      release();
+      await expect(page.locator('.single-reference-item').getByText('已上传', { exact: true })).toHaveCount(2);
+    }
+    await page.goto('about:blank');
+
+    const restored = await context.newPage();
+    await open(restored);
+    await expect(prompt(restored)).toHaveValue('新文案');
+    await restored.route('**/api/agent/uploads', route => route.fulfill({ json: { id: 'new', mediaType: 'image' } }));
+    const submitted = restored.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+    await restored.locator('.single-submit-button').click();
+    expect((await submitted).postDataJSON()).toMatchObject({ imageNames: ['new.png', 'tail.png'], imageIds: ['new', 'tail'] });
+  });
+}
 
 test('the workspace recovers its health indicator without clearing drafts or unrelated task errors', async ({ page }) => {
   const { errors } = await app(page);
@@ -2600,6 +3100,296 @@ test('a slow balance read cannot overwrite a newer grant or block generation', a
   await expect(balance).toHaveText('102');
 });
 
+test('a phone restores a long offline frame draft without charging twice after a lost response', async ({ page, context }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const { errors, uploads } = await app(page);
+  const attempts: { key: string, body: Record<string, unknown> }[] = [];
+  let online = false;
+  await page.route('**/api/agent/runs', route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+    // The mock provider accepted every distinct key. Lose all replies until the reload.
+    if (!online) return route.abort('connectionreset');
+    return route.fallback();
+  });
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '首尾帧' }).click();
+  const text = '从清晨到黄昏，镜头沿着河岸缓慢拉远。'.repeat(20);
+  const prompt = page.getByRole('textbox', { name: '首尾帧提示词' });
+  await context.setOffline(true);
+  try {
+    await expect(page.getByText(/可以继续编辑草稿/)).toBeVisible();
+    await prompt.fill(text);
+    await page.locator('.single-clip-stage input[type=file]').first().setInputFiles(
+      ['dusk.png', 'dawn.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })));
+    await page.getByRole('button', { name: '将dawn.png前移' }).click();
+    await expect(page.locator('.single-reference-item').first()).toContainText('dawn.png');
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(page.locator('.workspace-service-dot.offline')).toHaveCount(0);
+  const submit = page.locator('.single-submit-button');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+  expect(attempts).toHaveLength(3);
+  const initial = attempts[0];
+  expect(initial.body.idea).toBe(text);
+  expect(initial.body.imageNames).toEqual(['dawn.png', 'dusk.png']);
+  expect(new Set(attempts.map(attempt => attempt.key)).size).toBe(1);
+  const oldCount = attempts.length;
+  online = true;
+  await page.reload();
+  await expect(prompt).toHaveValue(text);
+  await expect(page.locator('.single-reference-item').first()).toContainText('dawn.png');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(oldCount + 1);
+  expect(attempts[oldCount].body).toEqual(initial.body);
+  expect(attempts[oldCount].key).toBe(initial.key);
+  expect(uploads).toHaveLength(2);
+  expect(errors).toEqual([]);
+});
+
+test('independent tabs share one unconfirmed submission and allow a new one after confirmation', async ({ page, context }) => {
+  const second = await context.newPage();
+  const tabs = [page, second];
+  const keys: string[] = [];
+  let release!: () => void;
+  const replies = new Promise<void>(resolve => { release = resolve; });
+  const fixtures = await Promise.all(tabs.map(async tab => {
+    const fixture = await app(tab);
+    await tab.route('**/api/agent/runs', async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      keys.push(route.request().headers()['idempotency-key']);
+      await replies;
+      return route.fallback();
+    });
+    await tab.goto('/#/create');
+    await tab.getByRole('textbox', { name: '文生视频提示词' }).fill('两个标签页同时提交同一草稿');
+    return fixture;
+  }));
+  const submit = page.locator('.single-submit-button');
+  try {
+    await Promise.all(tabs.map(tab => tab.locator('.single-submit-button').click()));
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  } finally {
+    release();
+  }
+  for (const tab of tabs) await expect(tab.locator('.single-submit-button')).toHaveAccessibleName('已提交');
+  await expect(submit).toHaveAccessibleName('生成');
+  await submit.click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).not.toBe(keys[0]);
+  for (const fixture of fixtures) expect(fixture.errors).toEqual([]);
+});
+
+test('a phone retries the same submission when a restored file needs a new upload ID', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const { errors, uploads } = await app(page);
+  const attempts: { key: string, ids: string[] }[] = [];
+  await page.route('**/api/agent/runs', route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    attempts.push({ key: request.headers()['idempotency-key'], ids: request.postDataJSON().imageIds });
+    if (attempts.length <= 3) return route.abort('connectionreset');
+    return attempts.length <= 5 ? route.fulfill({ json: {} }) : route.fallback();
+  });
+  await page.goto('/#/create');
+  await page.getByRole('radio', { name: '图片', exact: true }).click();
+  await page.getByRole('tab', { name: '图生图', exact: true }).click();
+  const prompt = page.getByRole('textbox', { name: '图生图提示词' });
+  await prompt.fill('恢复已上传的图片');
+  const file = { name: 'image.png', mimeType: 'image/png', buffer: png };
+  const picker = page.locator('.single-composer input[type=file]').first();
+  await picker.setInputFiles(file);
+  const submit = page.locator('.single-submit-button');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+  expect(attempts).toHaveLength(3);
+  await page.route('**/api/agent/uploads/uploaded-1', route => route.fulfill({ status: 404, body: '' }));
+  await page.reload();
+  await expect(prompt).toHaveValue('恢复已上传的图片');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(uploads).toHaveLength(2);
+  expect(uploads[0]).toBeTruthy();
+  expect(uploads[1]).toBe(uploads[0]);
+  expect(attempts[0].ids).toEqual(['uploaded-1']);
+  expect(attempts[3].ids).toEqual(['uploaded-2']);
+  expect(attempts[3].key).toBe(attempts[0].key);
+  await expect(page.locator('.single-api-message')).toContainText('任务编号');
+  await page.reload();
+  await expect(prompt).toHaveValue('恢复已上传的图片');
+  await submit.click();
+  await expect(page.locator('.single-api-message')).toContainText('任务编号');
+  expect(attempts[4]).toEqual(attempts[3]);
+  await page.locator('.single-reference-remove').click();
+  await picker.setInputFiles(file);
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(6);
+  expect(uploads[2]).not.toBe(uploads[0]);
+  expect(attempts[5].ids).toEqual(['uploaded-3']);
+  expect(attempts[5].key).not.toBe(attempts[0].key);
+  expect(errors).toEqual([]);
+});
+
+test('unconfirmed keys survive same-tab reauthentication without restoring a signed-out draft or crossing accounts', async ({ page }) => {
+  const { errors } = await app(page);
+  const other = { token: 'other-token', user: { ...user, id: 'other-user', email: 'other@example.test' } };
+  const attempts: string[] = [];
+  await page.route('**/api/auth/login', route => route.fulfill({
+    json: route.request().postDataJSON().email === user.email ? auth : other,
+  }));
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    attempts.push(route.request().headers()['idempotency-key']);
+    return attempts.length < 3 ? route.fulfill({ json: {} }) : route.fallback();
+  });
+  const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+  const submit = page.locator('.single-submit-button');
+  async function changeTo(email: string) {
+    await page.locator('.workspace-account-trigger').click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await expect(page).toHaveURL(/#\/login$/);
+    await page.getByLabel('邮箱', { exact: true }).fill(email);
+    await page.getByPlaceholder('请输入密码').fill('browser-test-password');
+    await page.getByRole('button', { name: '登录并开始创作' }).click();
+    await expect(prompt).toBeEnabled();
+    await expect(prompt).toHaveValue('');
+  }
+  await page.goto('/#/create');
+  for (const email of [other.user.email, user.email]) {
+    await prompt.fill('同一提示词，请保留提交标识');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText('任务编号');
+    await changeTo(email);
+  }
+  await prompt.fill('同一提示词，请保留提交标识');
+  await submit.click();
+  await expect(submit).toHaveAccessibleName('已提交');
+  expect(attempts).toHaveLength(3);
+  expect(attempts[0]).not.toBe(attempts[1]);
+  expect(attempts[0]).toBe(attempts[2]);
+  await expect(submit).toHaveAccessibleName('生成');
+  await submit.click();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(attempts[0]).not.toBe(attempts[3]);
+  expect(errors).toEqual([]);
+});
+
+for (const unavailable of ['crypto', 'sessionStorage']) {
+  test(`a malformed response retains the in-page retry key without ${unavailable}`, async ({ page }) => {
+    const { errors } = await app(page);
+    await page.addInitScript(name => Object.defineProperty(window, name, { value: undefined }), unavailable);
+    const keys: string[] = [];
+    await page.route('**/api/agent/runs', route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      keys.push(route.request().headers()['idempotency-key']);
+      return keys.length === 1 ? route.fulfill({ json: {} }) : route.fallback();
+    });
+    await page.goto('/#/create');
+    await page.getByRole('textbox', { name: '文生视频提示词' }).fill('保留当前页内重试标识');
+    const submit = page.locator('.single-submit-button');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText('任务编号');
+    await expect(page.locator('.single-api-message')).toContainText('请保留此页');
+    await submit.click();
+    await expect.poll(() => keys.length).toBe(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const desktop of [false, true]) {
+  test(`losing the selected folder does not create another charge after a lost reply on ${desktop ? 'desktop' : 'mobile'}`, async ({ page }) => {
+    if (!desktop) await page.setViewportSize({ width: 360, height: 740 });
+    const fixture = desktop ? await desktopSessionFixture(page) : await app(page);
+    let offline = false;
+    const attempts: { key: string, folder: string, cost: number }[] = [];
+    await page.route('**/api/agent/folders', route => offline
+      ? route.fulfill({ status: 503, json: { detail: '稍后重试' } })
+      : route.fulfill({ json: { folders: [
+        { key: 'folder:unfiled', name: '未归档', system: true, runCount: 0 },
+        { key: 'folder:customer', name: '客户项目', runCount: 0 },
+      ] } }));
+    await page.route('**/api/agent/runs', route => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const data = request.postDataJSON();
+      attempts.push({ key: request.headers()['idempotency-key'], folder: data.folderKey || '', cost: data.maxCreditCost });
+      return offline ? route.fallback() : route.abort('connectionreset');
+    });
+    const ready = page.waitForResponse('**/api/agent/folders');
+    if ('login' in fixture) {
+      await page.goto('/?desktop=1#/login');
+      await fixture.login();
+    } else {
+      await page.goto('/#/create');
+    }
+    await ready;
+    const folder = page.getByRole('button', { name: /输出文件夹：/ }).first();
+    await folder.click();
+    await page.getByRole('option', { name: /客户项目/ }).click();
+    await expect(folder).toHaveAccessibleName('输出文件夹：客户项目');
+    const prompt = page.locator('.single-composer textarea').first();
+    const submit = page.locator('.single-submit-button');
+    await prompt.fill('同一份客户委托，丢包后只提交一次');
+    await submit.click();
+    await expect(page.locator('.single-api-message')).toContainText(/网络|重试/);
+    const count = attempts.length;
+    expect(attempts[0]).toMatchObject({ folder: 'folder:customer', cost: 10 });
+    expect(attempts[0].key).toBeTruthy();
+
+    offline = true;
+    const unavailable = page.waitForResponse('**/api/agent/folders');
+    await page.reload();
+    await unavailable;
+    await expect(prompt).toHaveValue('同一份客户委托，丢包后只提交一次');
+    await submit.click();
+    await expect.poll(() => attempts.length).toBe(count + 1);
+    expect(attempts[count]).toMatchObject({ folder: '', cost: 10 });
+    expect(new Set(attempts.map(item => item.key)).size).toBe(1);
+    expect(fixture.errors).toEqual([]);
+  });
+}
+
+test('a retired submission needs a new deliberate click before a fresh charge', async ({ page }) => {
+  const { errors } = await app(page);
+  const keys: string[] = [];
+  await page.route('**/api/agent/runs', route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length > 2) return route.fallback();
+    return route.fulfill({
+      status: 409, headers: { 'X-Dreamina-Retired-Key': keys.length === 1 ? '0' : '1' },
+      json: { detail: '请确认任务状态' },
+    });
+  });
+  await page.goto('/#/create');
+  const idea = '已删除任务不再收费';
+  const prompt = page.getByRole('textbox', { name: '文生视频提示词' });
+  await prompt.fill(idea);
+  const submit = page.locator('.single-submit-button');
+  const message = page.locator('.single-api-message');
+  await submit.click();
+  await expect(message).toContainText('请确认任务状态');
+  await submit.click();
+  await expect(message).toContainText('重新扣费');
+  await expect(prompt).toHaveValue(idea);
+  expect(keys).toEqual([keys[0], keys[0]]);
+  await page.reload();
+  await prompt.fill(idea);
+  expect(keys).toHaveLength(2);
+  await submit.click();
+  await expect.poll(() => keys.length).toBe(3);
+  expect(keys[2]).toBeTruthy();
+  expect(keys[2]).not.toBe(keys[0]);
+  expect(errors).toEqual([]);
+});
+
 test('a changed quote keeps the draft, asks before charging and retains the retry key', async ({ page }) => {
   const { errors } = await app(page);
   const attempts: { key: string, cost: number }[] = [];
@@ -2694,8 +3484,13 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await expect(panel.getByRole('button', { name: '开始超分 · 20 积分' })).toBeVisible();
   expect(requests.filter((path) => path.includes('/follow-ups'))).toEqual([]);
   const quotes: number[] = [];
+  const followUpKeys: string[] = [];
   await page.route('**/api/agent/runs/sample-video/follow-ups', (route) => {
+    followUpKeys.push(route.request().headers()['idempotency-key']);
     quotes.push(route.request().postDataJSON().maxCreditCost);
+    if (quotes.length === 2) return route.fulfill({
+      status: 409, headers: { 'X-Dreamina-Retired-Key': '1' }, json: { detail: '原任务已删除' },
+    });
     return route.fulfill({
       status: 409, headers: { 'X-Required-Credits': '35' },
       json: { detail: '本次需要 35 积分。尚未扣分，请确认后重新提交。' },
@@ -2706,10 +3501,21 @@ test('the new Jimeng model menu and preview-only follow-ups display the applicab
   await expect(panel.getByRole('button', { name: '开始超分 · 35 积分' })).toBeVisible();
   await expect(panel.getByRole('button', { name: '转为正片 · 420 积分' })).toBeVisible();
   expect(quotes).toEqual([20]);
+  await page.keyboard.press('Escape');
+  await followUp.click();
+  await panel.getByRole('button', { name: '开始超分 · 35 积分' }).click();
+  await expect.poll(() => quotes).toEqual([20, 35]);
+  expect(followUpKeys[1]).toBe(followUpKeys[0]);
+  await expect(panel.getByRole('alert')).toContainText('重新扣费');
+  expect(quotes).toHaveLength(2);
+  await panel.getByRole('button', { name: '开始超分 · 35 积分' }).click();
+  await expect.poll(() => quotes).toEqual([20, 35, 35]);
+  expect(followUpKeys[2]).toBeTruthy();
+  expect(followUpKeys[2]).not.toBe(followUpKeys[0]);
   expect(errors).toEqual([]);
 });
 
-test('clicking a generated image opens its original without triggering download', async ({ page }) => {
+async function openImageResults(page: Page) {
   await app(page);
   const downloads: string[] = [];
   page.on('download', (download) => downloads.push(download.suggestedFilename()));
@@ -2735,6 +3541,12 @@ test('clicking a generated image opens its original without triggering download'
   await page.goto('/#/create');
   await page.getByRole('button', { name: /打开「未归档」/ }).click();
   await page.getByRole('button', { name: '查看双图预览' }).click();
+  await expect(page.locator('.single-image-download').nth(1)).toBeEnabled();
+  return { images, downloads };
+}
+
+test('clicking a generated image opens its original without triggering download', async ({ page }) => {
+  const { images, downloads } = await openImageResults(page);
   const tile = page.locator('.single-image-result').nth(1);
   const trigger = tile.getByRole('button', { name: '查看大图：生成结果 2' });
   await tile.getByRole('img', { name: '生成结果 2' }).click();
@@ -2752,6 +3564,39 @@ test('clicking a generated image opens its original without triggering download'
   expect((await saving).suggestedFilename()).toBe('双图预览_02.png');
   await expect(dialog).toHaveCount(0);
 });
+
+for (const phase of ['signature', 'image']) {
+  test('a late preview ' + phase + ' response cannot start a download in the next account', async ({ page }) => {
+    const { images, downloads } = await openImageResults(page);
+    const other = { token: 'other-token', user: { ...user, id: 'other-user', email: 'other@example.test' } };
+    await page.route('**/api/auth/login', route => route.fulfill({ json: other }));
+    await page.route('**/api/agent/history?*', route => route.fulfill({ json: {
+      items: [], nextCursor: null, total: 0, counts: { all: 0, single: 0, director: 0, failed: 0 },
+    } }));
+    const path = phase === 'signature' ? '/api/agent/runs/image-preview' : images[1];
+    let resume = () => {};
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    const events: string[] = [];
+    page.on('requestfailed', request => { if (request.url().endsWith(path)) events.push('cancelled'); });
+    page.on('download', () => events.push('downloaded'));
+    await page.route('**' + path, async route => {
+      await pending;
+      await route.fallback();
+    });
+    const started = page.waitForRequest('**' + path);
+    await page.locator('.single-image-download').nth(1).click();
+    await started;
+    await page.locator('.workspace-account-trigger').click();
+    await page.getByRole('menuitem', { name: '退出登录' }).click();
+    await page.getByLabel('邮箱', { exact: true }).fill(other.user.email);
+    await page.getByPlaceholder('请输入密码').fill('browser-test-password');
+    await page.getByRole('button', { name: '登录并开始创作' }).click();
+    await expect(page.getByRole('textbox', { name: '文生视频提示词' })).toBeEnabled();
+    resume();
+    await expect.poll(() => events).toEqual(['cancelled']);
+    expect(downloads).toEqual([]);
+  });
+}
 
 test('preview download survives token refresh, spins for the transfer and can retry after failure', async ({ page }) => {
   await app(page);
@@ -3290,6 +4135,105 @@ test('admin users show uploaded avatars and fall back to initials', async ({ pag
   const image = avatar.locator('img');
   await expect(image).toHaveAttribute('src', `${avatarPath}?v=2`);
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+});
+
+test('manual refund needs evidence and a fresh task review after a conflict', async ({ page }) => {
+  const adminAuth = { ...auth, user: { ...user, role: 'super_admin' } };
+  const owner = { ...user, id: 'held-owner', email: 'creator@example.test' };
+  const run = {
+    id: 'held-01', userId: owner.id, userEmail: owner.email, status: 'failed',
+    stage: 'manual_reconciliation', idea: '等待上游确认', createdAt: 1_760_000_040,
+    updatedAt: 1_760_000_042.125, creditCost: 30, creditChargedAt: 1_760_000_041, creditRefund: 0,
+    jimengModel: 'seedance2.0fast', taskType: 'text2video', ratio: '16:9', duration: 5,
+    scenes: [{ id: 'scene-1', number: 1, status: 'queued', accountId: 'worker-1' }],
+  };
+  const reviewedAt = run.updatedAt + 1;
+  const requests: unknown[] = [];
+  await app(page, { signedOut: true });
+  await page.addInitScript((session) => {
+    localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(session));
+  }, adminAuth);
+  await page.route('**/api/auth/refresh', (route) => route.fulfill({ json: adminAuth }));
+  await page.route('**/api/admin/users', (route) => route.fulfill({ json: [owner] }));
+  await page.route('**/api/admin/credit-transactions*', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/admin/agent/runs?*', (route) => route.fulfill({ json: [run] }));
+  await page.route('**/api/admin/agent/runs/held-01/confirm-undelivered', async (route) => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      run.updatedAt += 10;
+      return route.fulfill({ status: 409, json: { detail: '任务已变，请重新核对' } });
+    }
+    run.stage = 'manual_refunded';
+    run.creditRefund = run.creditCost;
+    return route.fulfill({ json: run });
+  });
+  await page.goto('/#/admin');
+  await page.getByRole('button', { name: '任务管理', exact: true }).click();
+  const panel = page.getByRole('region', { name: '用户任务记录' });
+  const open = panel.getByRole('button', { name: '核实未交付' });
+  await expect(open).toBeVisible({ timeout: 3500 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open.click();
+  const review = panel.getByRole('group', { name: '人工核对退款' });
+  await expect(review).toContainText(owner.email);
+  await expect(review).toContainText('worker-1');
+  const submit = review.getByRole('button', { name: '确认退回 30 积分' });
+  const reason = review.getByRole('textbox', { name: '核实依据' });
+  const verified = review.getByRole('checkbox');
+  await expect(submit).toBeDisabled();
+  await verified.check();
+  await reason.fill('   ');
+  await expect(submit).toBeDisabled();
+  await reason.fill('此版核对不得用于新版本');
+  run.scenes[0].accountId = '';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(panel.getByText('缺少生成账号，请先核对任务记录')).toBeVisible();
+  await expect(review).toHaveCount(0);
+  await expect(open).toHaveCount(0);
+  run.scenes[0].accountId = 'worker-2';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await open.click();
+  await expect(review).toContainText('worker-2');
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('账号切换时作废');
+  run.scenes[0].accountId = 'worker-3';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(review).toContainText('worker-3');
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('新版本时作废');
+  run.updatedAt = reviewedAt;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await verified.check();
+  await reason.fill('  逐项核对 QA-01  ');
+  await expect(submit).toBeInViewport();
+  expect(await review.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  expect(requests).toHaveLength(0);
+  await submit.click();
+  await expect(page.getByText('任务已变，请重新核对', { exact: false }).first()).toBeVisible();
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(verified).not.toBeChecked();
+  await expect(reason).toHaveValue('');
+  await reason.fill('重新核对 QA-02');
+  await verified.check();
+  await submit.click();
+  await expect(panel.getByText('已退 30 积分', { exact: true })).toBeVisible();
+  await expect(open).toHaveCount(0);
+  await expect(review).toHaveCount(0);
+  expect(requests).toEqual([
+    { confirmedUndelivered: true, reason: '逐项核对 QA-01', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt, expectedAccountId: 'worker-3' },
+    { confirmedUndelivered: true, reason: '重新核对 QA-02', expectedCreditCost: 30, expectedUpdatedAt: reviewedAt + 10, expectedAccountId: 'worker-3' },
+  ]);
 });
 
 test('admin tasks collapse frequent submitters and keep expanded tasks visible through refreshes', async ({ page }) => {
@@ -3993,10 +4937,121 @@ test('the director keeps polling a paused plan until the retry-limit follow-up r
   await expect(card.locator('.plan-shot-failure')).toContainText(shot.run.error);
 });
 
+test('the director blocks a second charge and refreshes a paused card when the refund settles', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '海边', state: 'failed', credits: 10,
+    run: { id: 'shore-1', status: 'failed', error: '生成超时' } };
+  const plan = { kind: 'generation_plan', actionId: 'refund-plan', status: 'partial', updatedAt: 1,
+    title: '沿海公路', remainingCredits: 10, creditBalance: 490, autoFollow: false,
+    pauseReason: '积分退款尚未完成', shots: [{ ...shot, refundPending: true }] };
+  let settled = false;
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/refund-plan', route => route.fulfill({
+    json: settled ? { ...plan, creditBalance: 500, updatedAt: 2, pauseReason: '原任务已退款，重新生成需要再次扣费',
+      shots: [{ ...shot, refundPending: false }] } : plan,
+  }));
+  await page.goto('/#/create');
+  const card = page.getByRole('region', { name: '方案详情' });
+  const resume = card.getByRole('button', { name: '继续生成' });
+  await expect(card.getByText(/积分退款尚未完成/)).toBeVisible();
+  await expect(resume).toBeDisabled();
+  settled = true;
+  await expect(resume).toBeEnabled({ timeout: 10000 });
+  await expect(card.getByText(/原任务已退款/)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('the director can recover a deleted selection from another take without paying again', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const shot = { index: 0, mediaType: 'video', title: '海边', state: 'cancelled', credits: 10, reselectTake: true,
+    takes: [{ id: 'shore-1', kind: 'video', status: 'completed', url: '/shore-1.webm' }] };
+  const plan = { kind: 'generation_plan', actionId: 'choose-plan', status: 'partial', updatedAt: 3, shots: [shot],
+    title: '沿海公路', remainingCredits: 0, autoFollow: true, pauseReason: '选定的视频版本已删除，请重新选择' };
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: plan, messages: [] },
+  }));
+  await page.route('**/api/studio-agent/actions/choose-plan', route => route.fulfill({ json: plan }));
+  await page.route('**/shore-1.webm', route => route.fulfill({ contentType: 'video/webm', body: previewClip }));
+  await page.goto('/#/create');
+  const card = page.getByRole('region', { name: '方案详情' });
+  await expect(card.getByText(/选定的视频版本已删除/)).toBeVisible();
+  await expect(card.getByRole('button', { name: '继续生成' })).toBeDisabled();
+  await card.getByRole('button', { name: /镜头详情.*海边/ }).click();
+  await card.getByRole('button', { name: /比较版本/ }).click();
+  await expect(card.getByRole('button', { name: '采用此版本' })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+for (const recovery of ['activity', 'reload', 'choice']) {
+  test('director keeps confirmation and turn identity after 409 and changed ' + recovery, async ({ page }) => {
+    const { errors, uploads } = await app(page, { chat: true });
+    let changed = false;
+    const options = () => changed
+      ? { executionMode: 'auto', videoMode: 'frames2video', modelChoice: 'uncensored' }
+      : { executionMode: 'confirm', videoMode: 'preset', modelChoice: 'normal' };
+    const messages = recovery === 'choice' ? [{ id: 'q', role: 'assistant', parts: [{
+      type: 'tool-ask_clarification', toolCallId: 'q', state: 'output-available',
+      output: { question: '想做什么？', options: [{ label: '竖屏广告' }, { label: '剧情短片' }] },
+    }] }] : [];
+    await page.route('**/api/studio-agent/models', route => route.fulfill({
+      json: { uncensoredEnabled: true, uncensoredEligible: true },
+    }));
+    const sent: { id: string; messageId: string; executionMode: string }[] = [];
+    await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
+      json: { id: 'conversation-test', updatedAt: 1, ...options(), messages },
+    }));
+    await page.route('**/api/studio-agent/conversations/conversation-test/activity', route => route.fulfill({
+      json: { exists: true, updatedAt: 1, ...options() },
+    }));
+    await page.route('**/api/studio-agent/chat', route => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 409, json: { detail: '上一条消息还在回复中，请稍候' } });
+    });
+    const activity = () => page.waitForResponse('**/api/studio-agent/conversations/conversation-test/activity');
+    const opened = activity();
+    await page.goto('/#/create');
+    await (await opened).finished();
+    const composer = page.locator('.agent-composer');
+    const mode = composer.getByRole('button', { name: /^执行模式/ });
+    const send = composer.getByRole('button', { name: '发送', exact: true });
+    const input = composer.getByLabel('给 AI 导演发消息');
+    await expect(mode).toHaveText('确认');
+    await mode.click();
+    await composer.getByRole('option', { name: '全托管', exact: true }).click();
+    await mode.click();
+    await composer.getByRole('option', { name: /确认/ }).click();
+    const submit = recovery === 'choice' ? composer.getByRole('button', { name: /竖屏广告/ }) : send;
+    if (recovery !== 'choice') {
+      await input.fill('生成这张图前先确认费用');
+      await composer.locator('input[type=file]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png });
+    }
+    if (recovery === 'activity') changed = true;
+    const afterConflict = activity();
+    await submit.click();
+    await expect(page.locator('.agent-error')).toContainText('上一条消息还在回复中');
+    await (await afterConflict).finished();
+    if (recovery !== 'activity') {
+      changed = true;
+      await page.reload();
+    }
+    await expect(input).toHaveValue(recovery === 'choice' ? '' : '生成这张图前先确认费用');
+    await submit.click();
+    await expect.poll(() => sent.length).toBe(2);
+    expect(uploads).toHaveLength(recovery === 'choice' ? 0 : 1);
+    expect(sent[0]).toMatchObject({ executionMode: 'confirm', videoMode: 'preset', modelChoice: 'normal' });
+    expect(sent[1]).toEqual(sent[0]);
+    await expect(mode).toHaveText('确认');
+    expect(errors).toEqual([]);
+  });
+}
+
 test('the director composer defaults to 全托管 execution mode and sends executionMode changes', async ({ page }) => {
   await app(page, { chat: true });
   let savedExecutionMode: string | null = null;
   const sentModes: string[] = [];
+  const qualityPolicies: (string | undefined)[] = [];
   await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
     json: { id: 'conversation-test', updatedAt: 1, executionMode: savedExecutionMode, messages: [] },
   }));
@@ -4005,6 +5060,7 @@ test('the director composer defaults to 全托管 execution mode and sends execu
   }));
   await page.route('**/api/studio-agent/chat', (route) => {
     savedExecutionMode = route.request().postDataJSON().executionMode;
+    qualityPolicies.push(route.request().postDataJSON().qualityPolicy);
     sentModes.push(savedExecutionMode ?? '');
     return route.fulfill({
       contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' }, body: 'data: [DONE]\n\n',
@@ -4028,6 +5084,7 @@ test('the director composer defaults to 全托管 execution mode and sends execu
   await input.fill('下一条先让我确认');
   await send.click();
   await expect.poll(() => sentModes).toEqual(['auto', 'confirm']);
+  expect(qualityPolicies).toEqual(['director-v1', undefined]);
 
   await page.reload();
   await expect(mode).toHaveText('确认');
@@ -4303,17 +5360,21 @@ const accountSettings = {
   lowBalanceThreshold: 100,
 };
 
-async function mockAccount(page: Page, settings = accountSettings) {
+async function mockAccount(page: Page, settings = accountSettings, ...otherPages: Page[]) {
   const calls: { path: string; body: unknown }[] = [];
   let current = structuredClone(settings);
-  await page.route('**/api/auth/me/**', async (route) => {
+  const handle = async (route: Route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace('/api', '');
     const reply = (body: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/auth/me/settings' && request.method() === 'PATCH') {
       const body = request.postDataJSON();
       calls.push({ path, body });
-      current = { ...current, ...body };
+      current = {
+        ...current, ...body,
+        ...('supportsNotificationPatch' in current && current.supportsNotificationPatch === true && body.notifications
+          ? { notifications: { ...current.notifications, ...body.notifications } } : {}),
+      };
       return reply(current);
     }
     if (path === '/auth/me/settings') return reply(current);
@@ -4331,7 +5392,8 @@ async function mockAccount(page: Page, settings = accountSettings) {
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 Safari/604.1' },
     ]);
     return route.fallback();
-  });
+  };
+  for (const client of [page, ...otherPages]) await client.route('**/api/auth/me/**', handle);
   return calls;
 }
 
@@ -4380,6 +5442,119 @@ test('the site theme persists across routes and styles dialogs mounted outside t
   await expect(root).toHaveAttribute('data-theme', 'dark');
   expect(errors).toEqual([]);
 });
+
+test('resuming a suspended tab reconciles a missed sign-out before a late refresh', async ({ page }) => {
+  await app(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/auth/refresh', async route => {
+    await gate;
+    await route.fulfill({ json: auth });
+  });
+  const pending = page.waitForRequest('**/api/auth/refresh');
+  await page.goto('/#/create');
+  await pending;
+  try {
+    await expect(page.locator('.single-composer textarea').first()).toBeVisible();
+    await page.evaluate(() => {
+      // A background page may have missed the storage event while suspended.
+      localStorage.removeItem('dreamina_studio_session_auth');
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expect(page).toHaveURL(/#\/login$/);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('button', { name: /登录/ }).first()).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('dreamina_studio_session_auth'))).toBeNull();
+});
+
+for (const [refreshStatus, passwordStatus] of [[200, 200], [401, 200], [401, 409]] as const) {
+  test(`password rotation (${passwordStatus}) settles after a concurrent ${refreshStatus} refresh of the previous token`, async ({ page }) => {
+    await app(page);
+    await mockAccount(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/auth/me', async route => {
+      await gate;
+      await route.fulfill({
+        status: passwordStatus,
+        json: passwordStatus === 200 ? { token: 'password-token', user } : { detail: 'session changed' },
+      });
+    });
+    const initial = page.waitForResponse('**/api/auth/refresh');
+    await page.goto('/#/profile');
+    await (await initial).finished();
+    await page.route('**/api/auth/refresh', route => route.fulfill({
+      status: refreshStatus,
+      json: refreshStatus === 200 ? { ...auth, token: 'old-refresh' } : { detail: 'revoked' },
+    }));
+    const password = page.locator('#profile-password');
+    await password.getByLabel('当前密码').fill('old-password');
+    await password.getByLabel('新密码', { exact: true }).fill('new-password-1');
+    await password.getByLabel('确认新密码').fill('new-password-1');
+    const started = page.waitForRequest('**/api/auth/me');
+    const completed = page.waitForResponse('**/api/auth/me');
+    await password.getByRole('button', { name: '更新密码', exact: true }).click();
+    await started;
+    try {
+      const refreshed = page.waitForResponse('**/api/auth/refresh');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await (await refreshed).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(page).toHaveURL(/#\/profile$/);
+    } finally {
+      release();
+    }
+    await (await completed).finished();
+    const savedToken = () => page.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || 'null')?.token);
+    if (passwordStatus !== 200) {
+      await expect(page).toHaveURL(/#\/login$/);
+      expect(await savedToken()).toBeUndefined();
+      return;
+    }
+    await expect.poll(savedToken).toBe('password-token');
+    await expect(password.getByText('密码已更新')).toBeVisible();
+  });
+}
+
+for (const next of ['another account', 'signed out'] as const) {
+  test(`a late profile update cannot restore the previous session after switching to ${next}`, async ({ page, context }) => {
+    const { errors } = await app(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/auth/me', async route => {
+      await gate;
+      await route.fulfill({ json: { token: 'late-token', user: { ...user, name: 'Old account' } } });
+    });
+    await page.goto('/#/profile');
+    const basic = page.locator('#profile-basic');
+    await basic.getByLabel('昵称').fill('Old account');
+    const request = page.waitForRequest('**/api/auth/me');
+    await basic.getByRole('button', { name: '保存', exact: true }).click();
+    await request;
+    const peer = await context.newPage();
+    await peer.route('**/auth-peer.html', route => route.fulfill({ contentType: 'text/html', body: '<title>Peer</title>' }));
+    await peer.goto('/auth-peer.html');
+    const expected = next === 'another account' ? { token: 'other-token', user: { ...user, id: 'other-user' } } : null;
+    try {
+      await peer.evaluate(value => {
+        if (value) localStorage.setItem('dreamina_studio_session_auth', JSON.stringify(value));
+        else localStorage.removeItem('dreamina_studio_session_auth');
+      }, expected);
+      await expect(page).toHaveURL(expected ? /#\/create$/ : /#\/login$/);
+      const response = page.waitForResponse('**/api/auth/me');
+      release();
+      await (await response).finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await peer.evaluate(() => JSON.parse(localStorage.getItem('dreamina_studio_session_auth') || 'null'))).toEqual(expected);
+      expect(errors).toEqual([]);
+    } finally {
+      release();
+      await peer.close();
+    }
+  });
+}
 
 test('the profile page shows usage and saves each setting group on its own', async ({ page }) => {
   const state = await app(page);
@@ -4512,6 +5687,116 @@ test('the director preset has its own optional visual style and saves independen
   expect(errors).toEqual([]);
 });
 
+test('profile retry keeps local edits without restoring a stale low balance threshold', async ({ page, context }) => {
+  const phone = await context.newPage();
+  const desktop = await app(page);
+  const narrow = await app(phone);
+  const calls = await mockAccount(page, accountSettings, phone);
+  let offline = true;
+  await phone.route('**/api/auth/me/usage', route => offline ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const threshold = '积分不足提醒线';
+  const completed = { name: '任务完成' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByLabel(threshold)).toHaveValue('100');
+  await right.getByRole('switch', completed).click();
+  await left.getByLabel(threshold).fill('275');
+  await left.getByRole('button', save).click();
+  await expect(left.getByText('通知设置已保存')).toBeVisible();
+  await expect(phone.locator('.profile-retry')).toBeVisible();
+  offline = false;
+  const updated = phone.waitForResponse('**/api/auth/me/settings');
+  await phone.getByRole('button', { name: '重新读取' }).click();
+  await (await updated).finished();
+  await expect(phone.locator('.profile-retry')).toHaveCount(0);
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls[1].body).not.toHaveProperty('lowBalanceThreshold');
+  await page.reload();
+  await expect(left.getByLabel(threshold)).toHaveValue('275');
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  expect([...desktop.errors, ...narrow.errors]).toEqual([]);
+});
+
+test('profile saves only edited notification switches on servers with nested PATCH support', async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 360, height: 690 });
+  const desktop = await app(page);
+  const mobile = await app(phone);
+  const settings = { ...accountSettings, supportsNotificationPatch: true };
+  const calls = await mockAccount(page, settings, phone);
+  let failedBody: unknown;
+  await phone.route('**/api/auth/me/settings', route => {
+    if (route.request().method() !== 'PATCH' || failedBody) return route.fallback();
+    failedBody = route.request().postDataJSON();
+    return route.fulfill({ status: 503, json: { detail: '设置服务暂时不可用' } });
+  });
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const left = page.locator('#profile-notifications');
+  const right = phone.locator('#profile-notifications');
+  const completed = { name: '任务完成' };
+  const failed = { name: '任务失败' };
+  const save = { name: '保存', exact: true };
+  await expect(right.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'true');
+  for (const [panel, label] of [[left, completed], [right, failed]] as const) {
+    await panel.getByRole('switch', label).click();
+    await panel.getByRole('button', save).click();
+    if (panel === right) {
+      await expect(panel.getByText('设置服务暂时不可用')).toBeVisible();
+      await expect(panel.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+      expect(failedBody).toEqual({ notifications: { taskFailed: false } });
+      await panel.getByRole('button', save).click();
+    }
+    await expect(panel.getByText('通知设置已保存')).toBeVisible();
+  }
+  await page.reload();
+  await expect(left.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  await expect(left.getByRole('switch', failed)).toHaveAttribute('aria-checked', 'false');
+  await right.getByRole('switch', failed).click();
+  await right.getByRole('button', save).click();
+  await expect(right.getByText('通知设置已保存')).toBeVisible();
+  expect(calls.map(call => call.body)).toEqual([
+    { notifications: { taskCompleted: false } },
+    { notifications: { taskFailed: false } },
+    { notifications: { taskFailed: true } },
+  ]);
+  expect([...desktop.errors, ...mobile.errors]).toEqual([]);
+});
+
+test('profile notification toggles and threshold edits survive saves from two open devices', async ({ page, context }) => {
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 360, height: 680 });
+  const state = await app(page);
+  const mobile = await app(phone);
+  const calls = await mockAccount(page, accountSettings, phone);
+  await page.goto('/#/profile');
+  await phone.goto('/#/profile');
+  const desktop = page.locator('#profile-notifications');
+  const narrow = phone.locator('#profile-notifications');
+  const threshold = '积分不足提醒线';
+  const completed = { name: '任务完成' };
+  const save = { name: '保存', exact: true };
+  await expect(narrow.getByLabel(threshold)).toHaveValue('100');
+  await desktop.getByLabel(threshold).fill('250');
+  await desktop.getByRole('button', save).click();
+  await expect(desktop.getByText('通知设置已保存')).toBeVisible();
+  await narrow.getByRole('switch', completed).click();
+  await narrow.getByRole('button', save).click();
+  await expect(narrow.getByText('通知设置已保存')).toBeVisible();
+  await page.reload();
+  await expect(desktop.getByLabel(threshold)).toHaveValue('250');
+  await expect(desktop.getByRole('switch', completed)).toHaveAttribute('aria-checked', 'false');
+  expect(calls.map(call => call.body)).toEqual([
+    { lowBalanceThreshold: 250 },
+    { notifications: { ...accountSettings.notifications, taskCompleted: false } },
+  ]);
+  expect([...state.errors, ...mobile.errors]).toEqual([]);
+});
+
 test('profile distinguishes a failed status from disabled 2FA and keeps the threshold when turning alerts off', async ({ page }) => {
   const { errors } = await app(page);
   const calls = await mockAccount(page);
@@ -4539,7 +5824,10 @@ test('profile distinguishes a failed status from disabled 2FA and keeps the thre
   await notifications.getByRole('switch', { name: '积分不足' }).click();
   await notifications.getByRole('button', { name: '保存' }).click();
   await expect(notifications.getByText('通知设置已保存')).toBeVisible();
-  expect(calls.at(-1)?.body).toMatchObject({ lowBalanceThreshold: 100, notifications: { lowBalance: false } });
+  expect(calls.at(-1)?.body).toEqual({ notifications: { ...accountSettings.notifications, lowBalance: false } });
+  await page.reload();
+  await expect(notifications.getByLabel('积分不足提醒线')).toHaveValue('100');
+  await expect(notifications.getByLabel('积分不足提醒线')).toBeDisabled();
   expect(errors).toEqual([]);
 });
 
@@ -4663,6 +5951,309 @@ test('sample videos stay hidden once the account has history', async ({ page }) 
   await expect(page.getByRole('region', { name: '看看生成效果' })).toHaveCount(0);
 });
 
+test('director reuses a single turn after an accepted request lost its response across reload', async ({ page }) => {
+  const { errors, uploads } = await app(page, { chat: true });
+  const turns: { id: string; messages: { id: string; metadata?: { referenceIds: string[] } }[] }[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    turns.push(route.request().postDataJSON());
+    // Treat the first request as executed, then lose the acknowledgement.
+    return turns.length === 1 ? route.abort('connectionreset') :
+      route.fulfill({ status: 503, json: { detail: '服务暂不可用' } });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  const prompt = '按这张图试拍一次';
+  await input.fill(prompt);
+  await composer.locator('input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png', buffer: png });
+  await send.click();
+  await expect(page.locator('.agent-error')).toBeVisible();
+  await page.reload();
+  await expect(input).toHaveValue(prompt);
+  await send.click();
+  await expect(page.locator('.agent-error')).toBeVisible();
+  await input.fill('改成另外一个镜头');
+  await send.click();
+  await expect.poll(() => turns.length).toBe(3);
+  expect(uploads).toHaveLength(1);
+  expect(turns.map(t => t.id)).toEqual(Array(3).fill('conversation-test'));
+  const ids = turns.map(t => t.messages[0].id);
+  expect(ids.every(Boolean)).toBeTruthy();
+  expect(turns.map(t => t.messages[0].metadata?.referenceIds)).toEqual(Array(3).fill(['uploaded-1']));
+  expect(ids[2]).not.toBe(ids[1]);
+  expect(errors).toEqual([]);
+  expect(ids[1]).toBe(ids[0]);
+});
+
+test('director does not clear an unacknowledged draft and references after early SSE EOF', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  await page.route('**/api/studio-agent/chat', route => route.fulfill({
+    contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+    body: 'data: {"type":"start","messageId":"partial"}\n\ndata: {"type":"text-start","id":"t"}\n\n'
+      + 'data: {"type":"text-delta","id":"t","delta":"回复中断在这里"}\n\n',
+  }));
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const prompt = '按这张图试拍一次';
+  await input.fill(prompt);
+  await composer.locator('input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png', buffer: png });
+  await composer.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByText('回复中断在这里', { exact: true }).first()).toBeVisible();
+  await expect(composer.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+  await expect(input).toHaveValue(prompt);
+  await expect(composer.getByRole('button', { name: '移除 draft.png' })).toBeVisible();
+});
+
+test('a late director upload cannot replace a newer draft from another tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/agent/uploads', async route => {
+    await late;
+    await route.fallback();
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  await composer.locator('textarea').fill('临时想法');
+  const sent = page.waitForRequest('**/api/agent/uploads');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png });
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('临时想法');
+    await next.getByRole('button', { name: '移除 old.png' }).click();
+    await prompt.fill('另一页已经移除参考图');
+  } finally {
+    release();
+  }
+  await expect(composer.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+  await second.reload();
+  await expect(prompt).toHaveValue('另一页已经移除参考图');
+  await expect(next.getByRole('button', { name: '移除 old.png' })).toHaveCount(0);
+  // The original tab can still take over with an intentional edit.
+  await composer.locator('textarea').fill('重新编辑原方案');
+  await page.reload();
+  await expect(composer.locator('textarea')).toHaveValue('重新编辑原方案');
+  await expect(composer.getByRole('button', { name: '移除 old.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
+test('a late director receipt cannot erase a newer draft and uploads from a second tab', async ({ page, context }) => {
+  const second = await context.newPage();
+  const left = await app(page, { chat: true });
+  const right = await app(second, { chat: true });
+  let release!: () => void;
+  const late = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/studio-agent/chat', async route => {
+    await late;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const input = page.locator('.agent-composer textarea');
+  await input.fill('先发出的消息');
+  const sent = page.waitForRequest('**/api/studio-agent/chat');
+  await page.locator('.agent-composer').getByRole('button', { name: '发送', exact: true }).click();
+  await sent;
+  const next = second.locator('.agent-composer');
+  const prompt = next.locator('textarea');
+  try {
+    await second.goto('/#/create');
+    await expect(prompt).toHaveValue('先发出的消息');
+    await prompt.fill('第二页刚编辑的镜头');
+    await next.locator('input[type=file]').setInputFiles({ name: 'next.png', mimeType: 'image/png', buffer: png });
+    await expect(next.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    await expect.poll(() => right.uploads.length).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(input).toHaveValue('');
+  await second.reload();
+  await expect(prompt).toHaveValue('第二页刚编辑的镜头');
+  await expect(next.getByRole('button', { name: '移除 next.png' })).toBeVisible();
+  expect([...left.errors, ...right.errors]).toEqual([]);
+});
+
+test('the director composer empties on send and gets the message back when the reply is lost', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const sent: { id: string; metadata?: { referenceIds: string[] } }[] = [];
+  let release!: () => void;
+  const hold = () => new Promise<void>(resolve => { release = resolve; });
+  let pending = hold();
+  let ending = '';
+  await page.route('**/api/studio-agent/chat', async route => {
+    sent.push(route.request().postDataJSON().messages[0]);
+    await pending;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: `data: {"type":"start"}\n\n${ending}` });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.locator('textarea');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  await input.fill('拍一只猫');
+  await composer.locator('input[type=file]').setInputFiles({ name: 'cat.png', mimeType: 'image/png', buffer: png });
+  await expect(send).toBeEnabled();
+  await send.click();
+  // The reply has not started: the message is in the chat, not in the box.
+  await expect(input).toHaveValue('');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toHaveCount(0);
+  await expect(page.locator('.agent-message-list')).toContainText('拍一只猫');
+  await expect.poll(() => sent.length).toBe(1);
+
+  // The connection ends without a finish event.
+  release();
+  await expect(input).toHaveValue('拍一只猫');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toBeVisible();
+
+  // A new draft typed while waiting is never replaced by the failed message.
+  pending = hold();
+  await send.click();
+  await expect(input).toHaveValue('');
+  await input.fill('另一个想法');
+  await expect.poll(() => sent.length).toBe(2);
+  release();
+  const swap = page.getByRole('button', { name: '与当前草稿互换' });
+  await expect(swap).toBeVisible();
+  await expect(input).toHaveValue('另一个想法');
+  await page.reload();
+  await expect(input).toHaveValue('另一个想法');
+  await swap.click();
+  await expect(input).toHaveValue('拍一只猫');
+  await expect(composer.getByRole('button', { name: '移除 cat.png' })).toBeVisible();
+
+  // Reloading while the reply is pending restores the message being sent.
+  pending = hold();
+  await swap.click();
+  await page.getByRole('button', { name: '不再保留' }).click();
+  await input.fill('刷新前发送');
+  await send.click();
+  await expect(input).toHaveValue('');
+  await expect.poll(() => sent.length).toBe(3);
+  await page.reload();
+  release();
+  await expect(input).toHaveValue('刷新前发送');
+  ending = 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n';
+  await send.click();
+  await expect.poll(() => sent.length).toBe(4);
+  await expect(input).toHaveValue('');
+  await expect(page.getByText('上次回复未确认', { exact: false })).toHaveCount(0);
+
+  // Every unchanged resend is the same message to the server.
+  expect(sent[1].id).toBe(sent[0].id);
+  expect(sent[1].metadata?.referenceIds).toEqual(sent[0].metadata?.referenceIds);
+  expect(sent[3].id).toBe(sent[2].id);
+  expect(sent[2].id).not.toBe(sent[0].id);
+  expect(errors).toEqual([]);
+});
+
+test('director isolates a late reply when switching conversations and reuses the unresolved turn', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const ids: string[] = [];
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let received!: () => void;
+  const sent = new Promise<void>(resolve => { received = resolve; });
+  await page.route('**/api/studio-agent/chat', async route => {
+    ids.push(route.request().postDataJSON().messages[0].id);
+    received();
+    await delayed;
+    await route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const panel = page.getByRole('complementary', { name: 'AI 导演' });
+  const input = panel.getByRole('textbox', { name: '给 AI 导演发消息' });
+  await input.fill('第一条已发送');
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await sent;
+  const interrupted = page.waitForEvent('requestfailed', request => request.url().endsWith('/studio-agent/chat'));
+  try {
+    await panel.getByRole('button', { name: '新对话' }).click();
+    await expect(input).toHaveValue('');
+    await input.fill('第二条未发送');
+  } finally {
+    release();
+  }
+  await interrupted;
+  await expect(input).toHaveValue('第二条未发送');
+  await panel.getByRole('button', { name: '历史对话' }).click();
+  await panel.getByRole('button', { name: /^Long chat/ }).click();
+  await expect(input).toHaveValue('第一条已发送');
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(input).toHaveValue('');
+  expect(errors).toEqual([]);
+  expect(ids).toEqual([ids[0], ids[0]]);
+});
+
+test('director keeps a failed turn through SSE errors but changes it after new media or completion', async ({ page }) => {
+  const { errors, uploads } = await app(page, { chat: true });
+  const turns: { id: string; ref: string }[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    const { messageId, messages: [message] } = route.request().postDataJSON();
+    expect(message.id).toBe(messageId);
+    turns.push({ id: message.id, ref: message.metadata.referenceIds[0] });
+    const event = turns.length <= 2 ? { type: 'error', errorText: '暂时无法回复' } :
+      { type: 'finish', finishReason: 'stop' };
+    return route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: ' + JSON.stringify(event) + '\r\n\r\ndata: [DONE]\r\n\r\n' });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  const send = composer.getByRole('button', { name: '发送', exact: true });
+  const prompt = '用同名但不同的图片试拍一次';
+  const upload = async (buffer: Buffer) => composer.locator('input[type=file]').setInputFiles({
+    name: 'draft.png', mimeType: 'image/png', buffer,
+  });
+  await input.fill(prompt);
+  await upload(png);
+  for (let n = 1; n <= 2; n++) {
+    await send.click();
+    await expect.poll(() => turns.length).toBe(n);
+    await expect(page.locator('.agent-error')).toContainText('暂时无法回复');
+    await expect(input).toHaveValue(prompt);
+  }
+  await composer.getByRole('button', { name: '移除 draft.png' }).click();
+  await upload(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+  await send.click();
+  await expect(input).toHaveValue('');
+  expect(uploads).toHaveLength(2);
+  expect(uploads[0]).not.toBe(uploads[1]);
+  expect(turns[0]).toEqual(turns[1]);
+  expect(turns[2].ref).not.toBe(turns[0].ref);
+  expect(turns[2].id).not.toBe(turns[0].id);
+  expect(errors).toEqual([]);
+});
+
+test('director sends the same text as a new turn only after successful completion', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const ids: string[] = [];
+  await page.route('**/api/studio-agent/chat', route => {
+    ids.push(route.request().postDataJSON().messages[0].id);
+    return route.fulfill({ contentType: 'text/event-stream', headers: { 'x-vercel-ai-ui-message-stream': 'v1' },
+      body: 'data: {"type":"finish","finishReason":"stop"}\n\ndata: [DONE]\n\n' });
+  });
+  await page.goto('/#/create');
+  const composer = page.locator('.agent-composer');
+  const input = composer.getByLabel('给 AI 导演发消息');
+  for (let n = 0; n < 2; n++) {
+    await input.fill('再来一次');
+    await composer.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(input).toHaveValue('');
+  }
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(errors).toEqual([]);
+});
+
 test('director draft and uploaded attachment survive a refresh in an unsent conversation', async ({ page }) => {
   await app(page, { chat: true });
   await page.goto('/#/create');
@@ -4676,6 +6267,44 @@ test('director draft and uploaded attachment survive a refresh in an unsent conv
   await page.reload();
   await expect(message).toHaveValue('最后一个镜头需要保留咖啡杯的倒影');
   await expect(panel.getByRole('button', { name: '移除 look.png' })).toBeVisible();
+});
+
+test('phone deletion card distinguishes matching titles by ID and dismisses without approving', async ({ page }) => {
+  const state = await app(page, { chat: true });
+  await page.setViewportSize({ width: 320, height: 700 });
+  const ids = ['agent-1798544099123-cc329dee', 'agent-1798544099123-cc329def', 'agent-1798544099124-cc329def'];
+  const view = {
+    kind: 'delete_runs', actionId: 'check-removal', status: 'pending', updatedAt: 1,
+    runs: ids.map((runId, index) => ({ runId, idea: index < 2 ? '雨夜霓虹街道慢镜头' : '', taskLabel: '文生视频', status: 'completed' })),
+  };
+  const decisions: string[] = [];
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', messages: [{ id: 'remove', role: 'assistant', parts: [
+      { type: 'tool-propose_delete_runs', toolCallId: 'review', state: 'output-available', output: view },
+    ] }] },
+  }));
+  await page.route('**/api/studio-agent/actions/check-removal', (route) => route.fulfill({ json: view }));
+  await page.route('**/api/studio-agent/actions/check-removal/*', (route) => {
+    const decision = route.request().url().split('/').at(-1)!;
+    decisions.push(decision);
+    return route.fulfill({ json: { ...view, updatedAt: 2, status: 'dismissed' } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'AI 导演', exact: true }).click();
+  const card = page.locator('.agent-action-card.change.danger');
+  await expect(card.getByRole('button', { name: '确认删除' })).toBeVisible();
+  await expect(card.getByText('删除后记录和生成结果都无法恢复。')).toBeVisible();
+  for (const id of ids) {
+    const label = card.getByText(id, { exact: true });
+    await expect(label).toBeVisible();
+    await expect(card.getByRole('button', { name: '打开任务 ' + id, exact: true })).toBeVisible();
+    expect(await label.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+  }
+  expect(decisions).toEqual([]);
+  await card.getByRole('button', { name: '不用了' }).click();
+  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  expect(decisions).toEqual(['dismiss']);
+  expect(state.errors).toEqual([]);
 });
 
 test('director exposes the full estimate and edits a video shot before paying for images', async ({ page }) => {
@@ -4768,25 +6397,32 @@ test('director quotes a single video take and lets the user adopt the result', a
     ] }] },
   }));
   await page.route('**/api/studio-agent/actions/takes', (route) => route.fulfill({ json: view }));
-  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=frame', (route) => route.fulfill({ json: { credits: 3 } }));
-  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=video', (route) => route.fulfill({ json: { credits: 10 } }));
+  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=frame', (route) => {
+    // Another tab edited the duration without changing the price or prompt.
+    view = { ...view, updatedAt: 2, shots: [{ ...shot, duration: 4 }] };
+    return route.fulfill({ json: { credits: 3, updatedAt: 2 } });
+  });
+  await page.route('**/api/studio-agent/actions/takes/shots/0/takes/quote?kind=video', (route) => route.fulfill({ json: { credits: 10, updatedAt: 2 } }));
   const take = { id: 'take-1', kind: 'video', status: 'completed', url: '/take-video.webm' };
   await page.route('**/take-video.webm', (route) => route.fulfill({ contentType: 'video/webm', body: previewClip }));
   await page.route('**/api/studio-agent/actions/takes/shots/0/takes', (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({ kind: 'video', expectedCredits: 10 });
-    view = { ...view, updatedAt: 2, shots: [{ ...shot, takes: [take] }] };
+    expect(route.request().postDataJSON()).toMatchObject({ kind: 'video', expectedCredits: 10, expectedUpdatedAt: 2 });
+    view = { ...view, updatedAt: 3, shots: [{ ...view.shots[0], takes: [take] }] };
     return route.fulfill({ json: view });
   });
   await page.route('**/api/studio-agent/actions/takes/shots/0/takes/select', (route) => {
-    expect(route.request().postDataJSON()).toEqual({ runId: 'take-1' });
-    view = { ...view, status: 'completed', updatedAt: 3, remainingCredits: 0,
-      shots: [{ ...shot, takes: [take], state: 'succeeded', preferredRunId: take.id }] };
+    expect(route.request().postDataJSON()).toEqual({ runId: 'take-1', expectedUpdatedAt: 3 });
+    view = { ...view, status: 'completed', updatedAt: 4, remainingCredits: 0,
+      shots: [{ ...view.shots[0], takes: [take], state: 'succeeded', preferredRunId: take.id }] };
     return route.fulfill({ json: view });
   });
   await page.goto('/#/create');
   await page.getByRole('button', { name: /镜头详情.*收尾/ }).click();
   await page.getByRole('button', { name: '出构图', exact: true }).click();
   const quote = page.getByRole('group', { name: '试生成报价' });
+  await expect(page.getByRole('alert').filter({ hasText: '方案已更新' })).toBeVisible();
+  await expect(quote).toHaveCount(0);
+  await page.getByRole('button', { name: '出构图', exact: true }).click();
   await expect(quote.getByText('构图预览 3 积分')).toBeVisible();
   await quote.getByRole('button', { name: '取消', exact: true }).click();
   await page.getByRole('button', { name: '试生成视频', exact: true }).click();
@@ -4932,6 +6568,54 @@ test('desktop plan floats outside chat, expands over the composer and folds back
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.agent-floating-plan')).toHaveCount(0);
   await expect(page.locator('.agent-chat .agent-pinned-toggle')).toBeVisible();
+});
+
+test('director retry switch keeps the displayed revision and discloses a previous spending limit', async ({ page }) => {
+  await app(page, { chat: true });
+  const action = '/api/studio-agent/actions/retry-switch';
+  const limited = '本次有预算或次数限制，自动重试已关闭。再次生成需要手动确认。';
+  const view = { kind: 'generation_plan', actionId: 'retry-switch', title: '雨夜咖啡馆', status: 'running',
+    autoFollow: false, autoExecute: true, updatedAt: 170.125, remainingCredits: 0,
+    shots: [{ index: 0, title: '镜头一', mediaType: 'video', duration: 5, credits: 10, prompt: '咖啡杯', state: 'generating' }] };
+  const sent: Record<string, unknown>[] = [];
+  const snapshot = () => ({ ...view, ...(!view.autoFollow ? { retryNotice: limited } : {}) });
+  await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, (route) => route.fulfill({
+    json: { id: 'conversation-test', latestPlan: snapshot(), messages: [] },
+  }));
+  await page.route('**' + action, (route) => route.fulfill({ json: snapshot() }));
+  await page.route('**' + action + '/autopilot', (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    if (sent.length === 1) {
+      view.updatedAt = 180.25;
+      view.title = '其他设备已关闭重试';
+      return route.fulfill({ status: 409, json: { detail: '方案已更新，请核对最新分镜和积分后再操作' } });
+    }
+    view.updatedAt += 1;
+    view.autoFollow = body.enabled;
+    return route.fulfill({ json: snapshot() });
+  });
+  await page.goto('/#/create');
+  const row = page.locator('.agent-follow-state:visible').first();
+  const start = row.getByRole('button', { name: '开启自动重试' });
+  await expect(start).toBeVisible();
+  const warning = await row.innerText();
+  await start.click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ enabled: true, expectedUpdatedAt: 170.125 });
+  expect(warning).toContain('本次有预算或次数限制');
+  expect(warning).toContain('可能额外扣积分');
+  await expect(page.getByText('其他设备已关闭重试', { exact: true }).first()).toBeVisible();
+  await expect(start).toBeEnabled();
+  expect(sent).toHaveLength(1);
+  await start.click();
+  const stop = row.getByRole('button', { name: '停止自动重试' });
+  await expect(stop).toBeVisible();
+  expect(sent[1]).toMatchObject({ enabled: true, expectedUpdatedAt: 180.25 });
+  await stop.click();
+  await expect(start).toBeVisible();
+  expect(sent[2]).toMatchObject({ enabled: false });
+  expect(sent).toHaveLength(3);
 });
 
 test('a revised plan makes the floating card flash and read 已更新 until it is opened', async ({ page }) => {
@@ -5497,8 +7181,20 @@ test('pending story keeps the quote in view while review settings and shot costs
   await expect(card.getByRole('tablist')).toHaveCount(0);
   await expect(card.locator('.plan-frame canvas:not([hidden])')).toHaveCount(3);
   expect([...loaded].sort()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
-  await card.getByRole('button', { name: /预览第 3 镜/ }).click();
   const player = page.getByRole('dialog', { name: '方案审片' });
+  const played = await page.evaluateHandle(() => {
+    const clips: string[] = [];
+    document.addEventListener('ended', event => {
+      if (event.target instanceof HTMLVideoElement && event.target.matches('.reel-stage video')) {
+        clips.push(new URL(event.target.currentSrc).pathname);
+      }
+    }, true);
+    return clips;
+  });
+  await card.getByRole('button', { name: '连播' }).click();
+  await expect.poll(() => played.jsonValue()).toEqual(['/chosen-0.webm', '/chosen-1.webm', '/chosen-2.webm']);
+  await player.getByRole('button', { name: '关闭预览' }).click();
+  await card.getByRole('button', { name: /预览第 3 镜/ }).click();
   await expect(player.locator('.reel-stage video')).toHaveAttribute('src', '/chosen-2.webm');
   await player.getByRole('button', { name: '关闭预览' }).click();
   expect(errors).toEqual([]);
@@ -5607,6 +7303,111 @@ test('an opened shot shows its details below the selected story beat', async ({ 
   await expect(box.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(async () => { const now = await size(); return now.shown >= now.full; }).toBe(true);
   await expect(box.getByRole('button', { name: '复制' })).toBeVisible();
+});
+
+test('removing a failed image keeps an existing @图2 bound to its original upload', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => {
+    const body = route.request().postDataBuffer()!;
+    if (body.includes('first.png')) return route.fulfill({ status: 400, json: { detail: '首图上传失败' } });
+    return route.fulfill({ json: { id: body.includes('second.png') ? 'b' : 'c', mediaType: 'image' } });
+  });
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '全能参考', exact: true }).click();
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['first.png', 'second.png', 'third.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  await expect(page.getByRole('textbox', { name: 'second.png的名称' })).toHaveAttribute('placeholder', '图2');
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  await prompt.fill('@图2 走进画面');
+  await page.locator('.single-submit-button').click();
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '移除first.png' }).click();
+  const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+  await page.locator('.single-submit-button').click();
+  const payload = (await submitted).postDataJSON();
+  expect(payload.imageIds).toEqual(['b', 'c']);
+  expect(payload.imageIds[payload.imageRoles.indexOf('图2')]).toBe('b');
+  expect(payload.idea).toBe('@图2 走进画面');
+});
+
+test('a phone refuses to remove a mentioned upload without rewriting the prompt', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => route.request().postDataBuffer()!.includes('second.png')
+    ? route.fulfill({ status: 400, json: { detail: '上传失败' } })
+    : route.fulfill({ json: { id: 'a', mediaType: 'image' } }));
+  await page.goto('/#/create');
+  await page.getByRole('tab', { name: '全能参考', exact: true }).click();
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['first.png', 'second.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  const text = '@图2走向 @主角，灯光来自 @图20';
+  await page.getByRole('textbox', { name: 'first.png的名称' }).fill('主角');
+  await prompt.fill(text);
+  await page.locator('.single-submit-button').click();
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+  for (const [file, role] of [['second', '图2'], ['first', '主角']]) {
+    const remove = page.getByRole('button', { name: '移除' + file + '.png' });
+    await remove.click();
+    await expect(page.getByText('请先修改提示词中的 @' + role, { exact: false }).first()).toBeVisible();
+    await expect(remove).toBeVisible();
+    await expect(prompt).toHaveValue(text);
+  }
+  await prompt.fill('@图20 在 @视频2 中');
+  await page.getByRole('button', { name: '移除second.png' }).click();
+  await page.getByRole('button', { name: '移除first.png' }).click();
+  await expect(page.locator('.single-reference-item')).toHaveCount(0);
+  await expect(prompt).toHaveValue('@图20 在 @视频2 中');
+});
+
+test('mixed media keep role bindings across reordering, undo and page restoration', async ({ page }) => {
+  await app(page);
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.route('**/api/agent/uploads', route => {
+    const body = route.request().postDataBuffer()!;
+    const id = body.includes('background.mp4') ? 'v' : body.includes('actor.png') ? 'b' : 'a';
+    return route.fulfill({ json: { id, mediaType: id === 'v' ? 'video' : 'image', durationSeconds: id === 'v' ? 3 : null } });
+  });
+  await page.goto('/#/create');
+  const choose = (name: string) => page.getByRole('tab', { name, exact: true }).click();
+  const role = (file: string) => page.getByRole('textbox', { name: file + '.png的名称' });
+  const prompt = page.getByRole('textbox', { name: '全能参考提示词' });
+  const text = '@图2 走向 @同伴，运镜参考 @视频1';
+  await choose('全能参考');
+  await page.locator('.single-composer input[type=file]').first().setInputFiles(
+    ['other.png', 'actor.png'].map(name => ({ name, mimeType: 'image/png', buffer: png })),
+  );
+  await role('other').fill('同伴');
+  await prompt.fill(text);
+  await choose('首尾帧');
+  await page.getByRole('button', { name: '将actor.png前移' }).click();
+  await choose('全能参考');
+  await expect(role('actor')).toHaveValue('图2');
+  await page.locator('.single-composer input[type=file][accept*="video"]').first()
+    .setInputFiles({ name: 'background.mp4', mimeType: 'video/mp4', buffer: Buffer.from('synthetic-mp4') });
+  const removeVideo = page.getByRole('button', { name: '移除background.mp4' });
+  await removeVideo.click();
+  await expect(page.getByText('请先修改提示词中的 @视频1', { exact: false }).first()).toBeVisible();
+  await page.locator('.single-composer-clear').click();
+  await page.getByRole('button', { name: '撤销清空' }).click();
+  await expect(prompt).toHaveValue(text);
+  await expect.poll(() => page.evaluate(() => {
+    const draft = JSON.parse(localStorage.getItem('dreamina-draft-v1:browser-user') || 'null')?.draft;
+    return draft?.references.map((item: { name: string }) => item.name);
+  })).toEqual(['actor.png', 'other.png', 'background.mp4']);
+  await page.reload();
+  await expect(prompt).toHaveValue(text);
+  await expect(role('actor')).toHaveValue('图2');
+  await expect(role('other')).toHaveValue('同伴');
+  await expect(removeVideo).toBeVisible();
+  const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/agent/runs'));
+  await page.locator('.single-submit-button').click();
+  expect((await submitted).postDataJSON()).toMatchObject({
+    imageIds: ['b', 'a'], imageRoles: ['图2', '同伴'], videoIds: ['v'], idea: text,
+  });
 });
 
 test('multimodal reference images can submit without typing names, defaulting to asset library name or 图N', async ({ page }) => {

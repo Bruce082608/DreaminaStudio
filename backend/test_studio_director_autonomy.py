@@ -1,5 +1,6 @@
 """End-to-end tests for AI 导演 full-autonomy mode and user-scoped studio tools."""
 
+import base64
 import time
 import unittest
 from pathlib import Path
@@ -13,6 +14,7 @@ from backend import (
     account_service,
     agent_service,
     app_config,
+    billing_service,
     follow_up_service,
     history_service,
     main,
@@ -26,12 +28,9 @@ from backend.schemas import AgentRun, AgentRunScene, Shot, UploadedReference
 from backend.test_studio_actions import StudioActionTestBase
 from backend.test_studio_agent import IsolatedDataMixin, ScriptedModel, chat_body, user_message
 
-# Minimal valid 1x1 PNG bytes for disk-backed image tests.
-TINY_PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc`\x00\x00"
-    b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+# Distinct decodable 1x1 RGBA fixtures for disk-backed image tests.
+TINY_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=")
+BLUE_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==")
 
 
 class DirectorExecutionModeHttpTest(IsolatedDataMixin, unittest.TestCase):
@@ -113,6 +112,14 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
 
     async def asyncTearDown(self):
         self.stop_actions()
+
+    def _request_removal(self, text):
+        main.get_state_store().set_studio_conversation_options(
+            conversation_id=self.conv_id, user_id=self.alice.id,
+            reasoning_effort="high", execution_mode="auto",
+        )
+        self.auto_ctx.deps.current_brief = text
+        return self.auto_ctx
 
     def _make_shot(self, title="开场镜头", prompt="清晨阳光洒在木质咖啡馆吧台上，蒸汽缓缓升起，固定中景镜头"):
         return studio_actions.PlanShotInput(
@@ -228,7 +235,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
             videoUrl=url if status == "completed" else None,
         )
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
-        main.get_state_store().upsert_shot(shot.model_dump())
+        main.get_state_store().upsert_shot(shot.model_dump(), default_run_id=run.id)
         main.agent_runs[run.id] = run
         main.shots_db[shot.id] = shot
         return run
@@ -283,6 +290,106 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         self.assertIn("积分不足", poor_res["autoExecuteError"])
         self.assertEqual(poor_res["status"], studio_actions.STATUS_PENDING)
 
+    async def test_same_price_edit_during_automatic_plan_approval_keeps_the_new_draft_unpaid(self):
+        approve = studio_actions.approve
+
+        async def change_then_approve(action_id, user, **options):
+            await studio_actions.edit_plan_shot(
+                action_id, 0, user, studio_actions.ShotEdit(title="另一端的新草稿", prompt="月光下的海岸，海浪轻轻拍打岸边"),
+            )
+            return await approve(action_id, user, **options)
+
+        with patch.object(studio_actions, "approve", side_effect=change_then_approve):
+            plan = await studio_agent.propose_production_plan(
+                self.auto_ctx, "咖啡广告", "单镜测试", [self._make_shot()],
+            )
+        self.assertFalse(plan["autoExecuted"])
+        self.assertEqual((plan["status"], plan["shots"][0]["title"]), ("pending", "另一端的新草稿"))
+        self.assertIn("更新", plan["autoExecuteError"])
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (0, 500))
+
+    async def test_same_price_edit_after_director_rewrite_is_not_automatically_approved(self):
+        plan = await studio_agent.propose_production_plan(
+            self.confirm_ctx, "咖啡广告", "单镜测试", [self._make_shot()],
+        )
+        dispatch = studio_actions.auto_dispatch_edited_shot
+
+        async def change_then_dispatch(action_id, index, user, **options):
+            await studio_actions.edit_plan_shot(
+                action_id, index, user, studio_actions.ShotEdit(title="另一端的新草稿", prompt="月光下的海岸，海浪轻轻拍打岸边"),
+            )
+            return await dispatch(action_id, index, user, **options)
+
+        with patch.object(studio_actions, "auto_dispatch_edited_shot", side_effect=change_then_dispatch):
+            revised = await studio_agent.revise_plan_shot(
+                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"), submit=True,
+            )
+        self.assertFalse(revised["autoExecuted"])
+        self.assertEqual((revised["status"], revised["shots"][0]["title"]), ("pending", "另一端的新草稿"))
+        self.assertIn("更新", revised["autoExecuteError"])
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (0, 500))
+
+    async def test_switching_to_confirm_after_quote_prevents_automatic_plan_approval(self):
+        approve = studio_actions.approve
+
+        async def switch_then_approve(action_id, user, **options):
+            main.get_state_store().set_studio_conversation_options(
+                conversation_id=self.conv_id, user_id=user.id, execution_mode="confirm", reasoning_effort="high",
+            )
+            return await approve(action_id, user, **options)
+
+        with patch.object(studio_actions, "approve", side_effect=switch_then_approve):
+            plan = await studio_agent.propose_production_plan(
+                self.auto_ctx, "咖啡广告", "单镜测试", [self._make_shot()],
+            )
+        self.assertFalse(plan["autoExecuted"])
+        self.assertIn("全托管", plan["autoExecuteError"])
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (0, 500))
+        await studio_actions.approve(plan["actionId"], self.alice, expected_credits=plan["totalCredits"])
+        self.assertEqual(len(self.scheduler.tasks), 1)
+
+    async def test_running_shot_rewrite_does_not_auto_approve_a_price_increase(self):
+        plan = await studio_agent.propose_production_plan(
+            self.auto_ctx, "咖啡广告", "单镜测试", [self._make_shot()],
+        )
+        run = main.agent_runs[plan["shots"][0]["run"]["id"]]
+        run.status = run.scenes[0].status = "completed"
+        main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
+        dispatch = studio_actions.auto_dispatch_edited_shot
+        before = self.balance(self.alice)
+
+        async def increase_then_dispatch(*args, **options):
+            pricing = billing_service.load_generation_pricing()
+            pricing.videoModels["seedance2.0fast"] += 7
+            billing_service.save_generation_pricing(pricing)
+            return await dispatch(*args, **options)
+
+        with patch.object(studio_actions, "auto_dispatch_edited_shot", side_effect=increase_then_dispatch):
+            revised = await studio_agent.revise_plan_shot(
+                self.auto_ctx, plan["actionId"], 1, studio_actions.DirectorShotEdit(prompt="咖啡师端上刚做好的拉花咖啡"), submit=True,
+            )
+        self.assertFalse(revised["autoExecuted"])
+        self.assertIn("积分", revised["autoExecuteError"])
+        self.assertEqual(revised["remainingCredits"], plan["totalCredits"] + 7)
+        await studio_actions.dispatch_running_plans()
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+
+    async def test_legacy_approval_without_price_still_pauses_before_charging_an_increase(self):
+        plan = await studio_agent.propose_production_plan(
+            self.confirm_ctx, "咖啡广告", "单镜测试", [self._make_shot()],
+        )
+        pricing = billing_service.load_generation_pricing()
+        pricing.videoModels["seedance2.0fast"] += 7
+        billing_service.save_generation_pricing(pricing)
+        with self.assertRaises(HTTPException) as raised:
+            await studio_actions.approve(plan["actionId"], self.alice)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (0, 500))
+        current = studio_actions.action_view(studio_actions.get_owned_action(plan["actionId"], self.alice), self.alice)
+        self.assertEqual(current["remainingCredits"], plan["totalCredits"] + 7)
+        await studio_actions.approve(plan["actionId"], self.alice)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500 - current["remainingCredits"]))
+
     async def test_two_phase_plan_auto_advances_references_to_video(self):
         ref_input = studio_actions.ReferenceImageInput(
             key="hero",
@@ -331,6 +438,139 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         self.assertEqual(after["status"], studio_actions.STATUS_RUNNING)
         self.assertIsNotNone(after["shots"][0]["run"])
         self.assertEqual(after["shots"][0]["run"]["mediaType"], "video")
+
+    async def _start_reference_plan(self, *extra_shots):
+        result = await studio_agent.propose_production_plan(
+            self.auto_ctx, "咖啡馆", "先补图，再生成视频", [
+                studio_actions.PlanShotInput(
+                    title="咖啡杯", task_type="image2video", prompt="清晨的咖啡杯在桌上缓缓转动",
+                    model="seedance2.0fast", ratio="16:9", resolution="720p", duration=5, image_ids=["asset:cup"],
+                ),
+                *extra_shots,
+            ],
+            reference_images=[studio_actions.ReferenceImageInput(
+                key="cup", title="咖啡杯", prompt="瓷白色咖啡杯，杯口朝右", ratio="16:9", model="5.0",
+            )],
+        )
+        self.assertTrue(result["autoExecuted"], result)
+        self.assertEqual(result["phase"], "references")
+        return result
+
+    def _finish_reference(self, result):
+        run_id = result["shots"][0]["run"]["id"]
+        path = app_config.OUTPUTS_DIR / run_id / "cup.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(TINY_PNG)
+        main.agent_runs[run_id].finalVideoUrl = agent_service.local_path_to_output_url(path)
+        self.finish_run(run_id)
+
+    async def test_edit_after_partial_reference_import_uses_the_regenerated_file_in_the_same_slot(self):
+        plan = await studio_agent.propose_production_plan(
+            self.auto_ctx, "咖啡馆", "两张素材先补图再合拍", [
+                studio_actions.PlanShotInput(
+                    title="咖啡杯", task_type="multimodal2video", prompt="@咖啡杯 放在 @咖啡馆 的木桌上",
+                    model="seedance2.0fast", ratio="16:9", resolution="720p", duration=5,
+                    image_ids=["asset:room", "asset:cup"], image_roles=["咖啡馆", "咖啡杯"],
+                ),
+            ],
+            reference_images=[
+                studio_actions.ReferenceImageInput(key="cup", title="咖啡杯", prompt="白瓷咖啡杯", model="5.0"),
+                studio_actions.ReferenceImageInput(key="room", title="咖啡馆", prompt="木质咖啡馆", model="5.0"),
+            ],
+        )
+        action_id = plan["actionId"]
+        cup, room = plan["shots"]
+        first_id = cup["generatedReferenceId"]
+        self._finish_reference(plan)
+        self.finish_run(room["run"]["id"])  # second output has not reached disk yet
+        await studio_actions.dispatch_plan(action_id)
+        paused = studio_actions.get_owned_action(action_id, self.alice)
+        self.assertEqual(paused["status"], "partial")
+        self.assertIn(first_id, main.uploaded_references)
+        revised = await studio_actions.edit_plan_shot(
+            action_id, 0, self.alice,
+            studio_actions.ShotEdit(prompt="蓝色玻璃咖啡杯", expectedUpdatedAt=paused["updatedAt"]),
+        )
+        resumed = await studio_actions.approve(
+            action_id, self.alice, phase="references", expected_credits=revised["remainingCredits"],
+            expected_updated_at=revised["updatedAt"],
+        )
+        self.assertEqual(resumed["shots"][1]["run"]["id"], room["run"]["id"])
+        self._finish_reference({"shots": [room]})
+        self._finish_reference(resumed)
+        new_run = main.agent_runs[resumed["shots"][0]["run"]["id"]]
+        (app_config.OUTPUTS_DIR / new_run.id / "cup.png").write_bytes(BLUE_PNG)
+        await studio_actions.dispatch_running_plans()
+        result = studio_actions.action_view(studio_actions.get_owned_action(action_id, self.alice), self.alice)
+        self.assertEqual(result["phase"], "video")
+        video = main.agent_runs[result["shots"][0]["run"]["id"]]
+        self.assertEqual(video.imageRoles, ["咖啡馆", "咖啡杯"])
+        self.assertEqual(video.imageIds[0], room["generatedReferenceId"])
+        self.assertEqual(Path(main.uploaded_references[video.imageIds[1]].path).read_bytes(), BLUE_PNG)
+        self.assertNotEqual(video.imageIds[1], first_id)
+        self.assertEqual(len(self.scheduler.tasks), 4)
+
+    async def test_video_handoff_keeps_the_selected_take_without_charging_it_twice(self):
+        plan = await self._start_reference_plan(self._make_shot())
+        action_id = plan["actionId"]
+        video, independent = plan["videoShots"]
+        index = independent["index"]
+        quote = studio_actions.quote_take(action_id, index, "video", self.alice)
+        taken = await studio_actions.generate_take(action_id, index, "video", quote["credits"], "cup-take", self.alice)
+        take_id = taken["videoShots"][1]["takes"][0]["id"]
+        self.finish_run(take_id)
+        await studio_actions.select_take(action_id, index, take_id, self.alice)
+        before = self.balance(self.alice)
+        self._finish_reference(plan)
+        await studio_actions.dispatch_running_plans()
+        action = studio_actions.get_owned_action(action_id, self.alice)
+        opening, closing = action["payload"]["shots"][1:]
+        self.assertEqual(len(self.scheduler.tasks), 3)
+        self.assertEqual(self.balance(self.alice), before - video["credits"])
+        self.assertEqual(main.agent_runs[opening["runId"]].imageIds, [video["references"][0]["id"]])
+        self.assertEqual((closing["runId"], closing["preferredRunId"], closing["outcome"]),
+                         (take_id, take_id, "succeeded"))
+
+    async def test_switching_to_confirm_during_reference_generation_prevents_automatic_video_charge(self):
+        plan = await self._start_reference_plan()
+        before = self.balance(self.alice)
+        main.get_state_store().set_studio_conversation_options(
+            conversation_id=self.conv_id, user_id=self.alice.id, execution_mode="confirm", reasoning_effort="high",
+        )
+        self._finish_reference(plan)
+        await studio_actions.dispatch_running_plans()
+        await studio_actions.dispatch_running_plans()
+        paused = studio_actions.action_view(studio_actions.get_owned_action(plan["actionId"], self.alice), self.alice)
+        self.assertEqual((paused["phase"], paused["status"]), ("video", "pending"))
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, before))
+        await studio_actions.approve(
+            plan["actionId"], self.alice, phase="video", expected_credits=paused["remainingCredits"],
+            expected_updated_at=paused["updatedAt"],
+        )
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (2, before - paused["remainingCredits"]))
+
+    async def test_video_handoff_requires_confirmation_if_price_went_up_during_image_generation(self):
+        plan = await self._start_reference_plan()
+        action_id = plan["actionId"]
+        pricing = billing_service.load_generation_pricing()
+        pricing.videoModels["seedance2.0fast"] += 7
+        billing_service.save_generation_pricing(pricing)
+        before = self.balance(self.alice)
+        self._finish_reference(plan)
+        await studio_actions.dispatch_running_plans()
+        await studio_actions.dispatch_running_plans()
+        paused = studio_actions.action_view(studio_actions.get_owned_action(action_id, self.alice), self.alice)
+        self.assertEqual((paused["phase"], paused["status"]), ("video", "partial"))
+        self.assertIn("积分", paused["pauseReason"])
+        self.assertEqual(paused["remainingCredits"], plan["videoCredits"] + 7)
+        self.assertEqual(self.balance(self.alice), before)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        await studio_actions.approve(
+            action_id, self.alice, phase="video", expected_credits=paused["remainingCredits"],
+            expected_updated_at=paused["updatedAt"],
+        )
+        self.assertEqual(len(self.scheduler.tasks), 2)
+        self.assertEqual(self.balance(self.alice), before - paused["remainingCredits"])
 
     async def test_two_phase_auto_handoff_pauses_cleanly_when_video_credits_short(self):
         # Enough for Phase 1 image, not enough for Phase 2 video.
@@ -387,7 +627,7 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
             self.auto_ctx,
             plan["actionId"],
             1,
-            studio_actions.ShotEdit(prompt="夜晚温馨的木质咖啡馆吧台，暖黄吊灯亮起，咖啡师倒出拿铁拉花"),
+            studio_actions.ShotEdit(prompt="夜晚温馨的木质咖啡馆吧台，暖黄吊灯亮起，咖啡师倒出拿铁拉花"), submit=True,
         )
         self.assertTrue(revised["autoExecuted"])
         self.assertEqual(revised["status"], studio_actions.STATUS_RUNNING)
@@ -396,13 +636,17 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         # Auto cancel a queued run.
         queued_run = self._create_stored_video_run("agent-queued-auto", self.alice, status="queued")
         with patch.object(agent_service, "cancel_queued_generation_run", return_value=True):
-            cancelled = await studio_agent.propose_cancel_runs(self.auto_ctx, [queued_run.id])
+            cancelled = await studio_agent.propose_cancel_runs(
+                self._request_removal(f"取消任务 {queued_run.id}"), [queued_run.id],
+            )
         self.assertTrue(cancelled["autoExecuted"])
         self.assertEqual(cancelled["status"], studio_actions.STATUS_COMPLETED)
 
         # Auto delete a finished run.
         done_run = self._create_stored_video_run("agent-done-auto", self.alice, status="completed")
-        deleted = await studio_agent.propose_delete_runs(self.auto_ctx, [done_run.id])
+        deleted = await studio_agent.propose_delete_runs(
+            self._request_removal(f"删除任务 {done_run.id}"), [done_run.id],
+        )
         self.assertTrue(deleted["autoExecuted"])
         self.assertEqual(deleted["status"], studio_actions.STATUS_COMPLETED)
 
@@ -441,7 +685,9 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         moved = await studio_agent.move_runs_to_folder(self.auto_ctx, [created["id"]], "folder:unfiled")
         self.assertEqual(moved["moved"], 1)
         self.assertTrue((await studio_agent.delete_output_folder(self.confirm_ctx, folder_key)).get("requiresConfirmation"))
-        deleted_folder = await studio_agent.delete_output_folder(self.auto_ctx, folder_key)
+        deleted_folder = await studio_agent.delete_output_folder(
+            self._request_removal("删除文件夹「赛博朋克专集」"), folder_key,
+        )
         self.assertIn("moved", deleted_folder)
 
         # Cross-user isolation: Bob cannot rename Alice's folder.
@@ -483,7 +729,9 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
 
         # Confirm mode refuses delete; auto mode deletes cleanly.
         self.assertTrue((await studio_agent.delete_library_asset(self.confirm_ctx, asset1["id"])).get("requiresConfirmation"))
-        deleted = await studio_agent.delete_library_asset(self.auto_ctx, asset1["id"])
+        deleted = await studio_agent.delete_library_asset(
+            self._request_removal(f"删除素材 ID {asset1['id']}"), asset1["id"],
+        )
         self.assertTrue(deleted["deleted"])
 
     async def test_follow_up_upscale_and_plan_retry_controls(self):
@@ -522,6 +770,47 @@ class DirectorAutonomyWorkflowTest(StudioActionTestBase, unittest.IsolatedAsynci
         self.assertGreaterEqual(stopped["stoppedPlans"], 1)
         re_enabled = await studio_agent.set_plan_autopilot(self.auto_ctx, enabled=True, action_id=plan["actionId"])
         self.assertTrue(re_enabled["autoFollow"])
+
+    async def test_director_preferences_merge_the_latest_fields_at_commit(self):
+        original = studio_agent.run_blocking
+
+        async def interleave(name, function, *args, **kwargs):
+            if name == "director_prefs_save":
+                other = studio_agent.AccountSettingsUpdate(
+                    directorDefaults={"style": "newer", "ratio": "16:9", "duration": 12},
+                    notifications={"lowBalance": False},
+                )
+                account_service.save_settings(self.alice, other)
+            return await original(name, function, *args, **kwargs)
+
+        with patch.object(studio_agent, "run_blocking", interleave):
+            saved = await studio_agent.update_my_preferences(
+                self.auto_ctx, director_defaults={"style": "chosen", "ratio": None},
+                notifications={"taskCompleted": False},
+            )
+        defaults = saved["settings"]["directorDefaults"]
+        self.assertEqual((defaults["style"], defaults["duration"], defaults["ratio"]), ("chosen", 12, None))
+        self.assertFalse(saved["settings"]["notifications"]["lowBalance"])
+        self.assertFalse(saved["settings"]["notifications"]["taskCompleted"])
+        self.assertEqual(self.auto_ctx.deps.director_defaults["duration"], 12)
+
+    async def test_revoked_director_cannot_mark_notifications_or_save_preferences(self):
+        store = main.get_state_store()
+        store.create_notification({
+            "id": "still-unread", "eventKey": "test:session", "recipientUserId": self.alice.id,
+            "type": "announcement", "severity": "info", "title": "公告", "message": "更新",
+            "createdAt": time.time(),
+        })
+        store.update_user_metadata(self.alice.id, increments=["tokenVersion"])
+        for request in ({"mark_read_id": "still-unread"}, {"mark_all_read": True}):
+            with self.subTest(request=request):
+                result = await studio_agent.manage_my_notifications(self.auto_ctx, **request)
+                self.assertIn("登录", result.get("error", ""))
+        unread = store.list_notifications(recipient_user_id=self.alice.id, unread_only=True, limit=5)
+        self.assertEqual([item["id"] for item in unread], ["still-unread"])
+        preferences = await studio_agent.update_my_preferences(self.auto_ctx, low_balance_threshold=42)
+        self.assertIn("登录", preferences.get("error", ""))
+        self.assertNotEqual(account_service.load_settings(store.get_user(user_id=self.alice.id)).lowBalanceThreshold, 42)
 
     async def test_preferences_notifications_inspiration_and_conversation_tools(self):
         # Partial update of preferences merges rather than wiping existing fields.

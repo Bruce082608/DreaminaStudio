@@ -154,7 +154,8 @@ ready() {  # at least as ready as the site was before the release
 install_file() {  # mode source target: never leaves a half-written file
     install -m "$1" "$2" "$3.$release" && mv -f "$3.$release" "$3"
 }
-restore_proxy() { install_file 0644 "$backup/nginx.conf" "$nginx_config" && nginx -t 2>/dev/null && systemctl reload nginx; }
+activate_proxy() { install_file 0644 "$1" "$nginx_config" && nginx -t 2>/dev/null && systemctl reload nginx; }
+restore_proxy() { activate_proxy "$backup/nginx.conf"; }
 restore_front() { cp -a "$backup/front/." "$front/"; }
 restore_backend() {
     install_file 0600 "$backup/production.env" "$live/.env" && install_file 0644 "$backup/docker-compose.yml" "$live/docker-compose.yml" &&
@@ -199,6 +200,13 @@ gate = '''    location ^~ /api/ {
         return 503 '{"detail":"服务正在更新，请稍后重试。"}';'''
 (backup / "maintenance.conf").write_text((config[:start] + gate + config[end:]).replace(
     "error_page 500 502 503 504", "error_page 500 502 504"))
+# The normal site denies framing and inline scripts. Only install the isolated
+# preview location when absent, preserving all other site-specific directives.
+preview = Path("agent-preview.conf").read_text()
+assert 'location = /agent-preview.html {' in preview and 'sandbox allow-scripts;' in preview
+if not re.search(r'(?m)^\s*location\s*=\s*/agent-preview\.html\s*\{', config):
+    config = config[:start] + preview + "\n" + config[start:]
+(backup / "nginx-next.conf").write_bytes(config.encode())
 env = (backup / "production.env").read_bytes()
 env, count = re.subn(rb"(?m)^DREAMINA_BACKEND_IMAGE=[^\r\n]*", b"DREAMINA_BACKEND_IMAGE=" + image.encode(), env)
 assert count == 1, "Expected one backend image setting"
@@ -264,7 +272,7 @@ PY
     say 'Swapping the website'
     front_swapped=1
     copy_front
-    restore_proxy
+    activate_proxy "$backup/nginx-next.conf"
     alive=0
     for _ in $(seq 1 20); do
         if public_curl -f "$site/api/health" 2>/dev/null | grep -q '"status":"alive"'; then alive=1; break; fi
@@ -273,6 +281,8 @@ PY
     [[ $alive == 1 ]]
     public_curl -f "$site/" | cmp - dist/index.html
     public_curl -f "$site/downloads/dreamina-agent-bridge.mjs" | cmp - dist/downloads/dreamina-agent-bridge.mjs
+    public_curl -f "$site/agent-preview.html" | cmp - dist/agent-preview.html
+    public_curl -fI "$site/agent-preview.html" | grep -i '^content-security-policy:.*sandbox allow-scripts;' >/dev/null
     asset=$(grep -o '/assets/index-[^"]*\.js' dist/index.html | head -1)
     public_curl -f "$site$asset" | cmp - "dist$asset"
     [[ $(public_curl -o /dev/null -w '%{http_code}' "$site/api/studio-agent/conversations") == 401 ]]
@@ -298,6 +308,7 @@ rollback() {
     # The database stays as it is: new tasks and credits must not be lost.
     restore_front
     restore_backend
+    if cmp -s "$nginx_config" "$backup/nginx-next.conf"; then restore_proxy; fi
     if [[ -d $backup/source ]]; then cp -a "$backup/source/." "$live/"; fi
     rm -f published-at staging-passed
     say ROLLED_BACK

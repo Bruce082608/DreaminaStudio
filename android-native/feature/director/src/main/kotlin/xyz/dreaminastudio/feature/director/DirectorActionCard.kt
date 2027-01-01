@@ -107,6 +107,7 @@ import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.StudioActionView
 import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotReference
+import xyz.dreaminastudio.core.model.generationErrorForDisplay
 import kotlin.math.roundToInt
 
 private val ACTIVE_STATUSES = setOf("queued", "generating", "reconciling")
@@ -248,7 +249,7 @@ fun ProductionPlanCard(
     val balanceKnown = view.creditBalance != null
     val balance = view.creditBalance ?: 0
     val shortOfCredits = balanceKnown && balance < remainingCredits
-    val decidable = view.status == "pending" || view.status == "partial"
+    val decidable = view.status == "pending" || (view.status == "partial" && !view.awaitingRetryFollowup)
     val continueLabel = if (referencePhase && shots.all { it.state == "succeeded" }) "重试导入" else "继续生成"
     val approveLabel = when {
         referencePhase -> "确认生图"
@@ -256,7 +257,11 @@ fun ProductionPlanCard(
         else -> "确认并生成"
     }
     val openPlan = view.status !in setOf("dismissed", "superseded", "failed")
-    val (statusLabel, statusTone) = PLAN_STATUS_META[view.status] ?: ("待确认" to BadgeTone.Warm)
+    val (statusLabel, statusTone) = when {
+        view.awaitingRetryFollowup -> "导演跟进中" to BadgeTone.Brand
+        view.awaitingDelivery -> "已生成，待交付" to BadgeTone.Success
+        else -> PLAN_STATUS_META[view.status] ?: ("待确认" to BadgeTone.Warm)
+    }
 
     val phaseTag = when {
         referencePhase -> "第一步 · 生成参考图"
@@ -583,7 +588,7 @@ fun ProductionPlanCard(
         }
 
         // Status / pause / running / completed banners
-        if (view.status == "partial" && !view.pauseReason.isNullOrBlank()) {
+        if (view.status == "partial" && !view.awaitingRetryFollowup && !view.pauseReason.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(10.dp))
             ActionInfoNote(
                 text = "已暂停：${view.pauseReason}",
@@ -591,7 +596,7 @@ fun ProductionPlanCard(
                 icon = Icons.Rounded.PauseCircleOutline,
             )
         }
-        if (view.status == "running" && submittedCount < shots.size) {
+        if (view.status == "running" && !view.awaitingDelivery && !view.awaitingRetryFollowup && submittedCount < shots.size) {
             Spacer(modifier = Modifier.height(10.dp))
             ActionInfoNote(
                 text = "已提交 $submittedCount / ${shots.size} $itemLabel，其余将自动排队提交。",
@@ -692,11 +697,12 @@ fun ProductionPlanCard(
                                 ActionApprovalPayload(
                                     phase = view.phase,
                                     expectedCredits = remainingCredits,
+                                    expectedUpdatedAt = view.updatedAt,
                                     reviewRetries = if (referencePhase) null else if (!reviewDisabled && view.autoFollow) reviewRetries else 0,
                                 ),
                             )
                         },
-                        enabled = !busy && !shortOfCredits,
+                        enabled = !busy && !shortOfCredits && view.canApprovePlan,
                         loading = busy,
                         modifier = Modifier.weight(0.64f),
                         leadingIcon = {
@@ -864,7 +870,7 @@ private fun PlanShotCard(
         }
     }
 
-    val canEdit = editable && shot.state !in setOf("generating", "reviewing")
+    val canEdit = editable && !shot.awaitingSettlement && shot.state !in setOf("generating", "reviewing")
     val canOpenDraft = editable && shot.references.none { it.pending }
     val style = shot.draft?.directorStyle?.trim().orEmpty()
     val styleHeader = if (style.isNotEmpty()) "画风：$style\n" else ""
@@ -1277,10 +1283,10 @@ private fun PlanShotCard(
                     )
                 }
                 if (shot.mediaType == "video" && (editable || shot.takes.isNotEmpty())) {
-                    val takesLabel = if (shot.takes.isNotEmpty()) {
-                        "试拍/构图 (${shot.takes.size})"
-                    } else {
-                        "试拍/构图"
+                    val takesLabel = when {
+                        shot.reselectTake -> "比较版本"
+                        shot.takes.isNotEmpty() -> "试拍/构图 (${shot.takes.size})"
+                        else -> "试拍/构图"
                     }
                     ShotActionChip(
                         label = takesLabel,
@@ -1485,6 +1491,31 @@ private fun ShotReferenceTile(
     }
 }
 
+internal fun StudioActionView.retryPolicyNote(): String {
+    val item = if (phase == "references") "参考图" else "镜头"
+    val nextStep = when {
+        phase != "references" -> "持续跟进至交付"
+        autoExecute -> "出图后自动进入视频生成"
+        else -> "出图后将素材挂到分镜"
+    }
+    val notice = retryNotice?.takeIf { !autoFollow && it.isNotBlank() }
+    val risk = if (autoExecute) "重试总次数不限，可能额外扣积分。" else "可能再次扣费。"
+    if (status == "pending") {
+        val frequency = if (autoExecute) "每轮" else "每项"
+        return notice.orEmpty() + "失败的${item}按原提示词重提，${frequency}最多 $maxAutoRetries 次。生成失败退回积分。$nextStep。" +
+            if (autoExecute) risk else ""
+    }
+    return when {
+        awaitingDelivery -> "作品已生成，可直接打开结果。AI 导演的交付消息稍后送达。"
+        !autoFollow -> (notice ?: "自动重试已关闭。已提交的任务会继续处理。") + "开启后$risk"
+        awaitingRetryFollowup -> "本轮重试已达到上限，AI 导演正在跟进。"
+        status == "partial" -> "自动跟进已暂停。" + if (autoExecute) "继续生成后$risk" else ""
+        directorBusy -> "AI 导演正在根据生成结果处理…"
+        autoExecute -> "失败的${item}会单独重试，每轮 $maxAutoRetries 次后只微调提示词。$risk"
+        else -> "失败的${item}会单独按原提示词重提，$nextStep。"
+    }
+}
+
 @Composable
 private fun FollowUpNoteSection(
     view: StudioActionView,
@@ -1492,8 +1523,6 @@ private fun FollowUpNoteSection(
     onToggleAutopilot: (Boolean) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val item = if (view.phase == "references") "参考图" else "镜头"
-    val nextStep = if (view.phase == "references") "出图后将素材挂到分镜" else "持续跟进至交付"
 
     if (view.status == "pending") {
         Spacer(modifier = Modifier.height(12.dp))
@@ -1516,7 +1545,7 @@ private fun FollowUpNoteSection(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "失败的${item}立即按原提示词重提，每项最多 ${view.maxAutoRetries} 次。生成失败退回积分。$nextStep。",
+                        text = view.retryPolicyNote(),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.muted,
                     )
@@ -1555,12 +1584,7 @@ private fun FollowUpNoteSection(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = when {
-                        !view.autoFollow -> "自动重试已关闭。已提交的任务会继续处理。"
-                        view.status == "partial" -> "自动跟进已暂停：${view.pauseReason ?: "请查看失败原因后继续生成。"}"
-                        view.directorBusy -> "AI 导演正在根据生成结果处理…"
-                        else -> "失败的${item}会单独按原提示词重提，$nextStep。"
-                    },
+                    text = view.retryPolicyNote(),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
@@ -1685,22 +1709,30 @@ fun RunChangeActionCard(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = run.idea.ifBlank { run.runId },
+                                    text = run.idea.ifBlank { if (view.status == "pending") "未命名任务" else run.runId },
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = colors.ink,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (view.status == "pending") {
+                                    Text(
+                                        text = run.runId,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.ink,
+                                    )
+                                }
                                 val statusPart = run.result?.let { resultLabels[it] } ?: run.status?.let { RUN_STATUS_LABELS[it] ?: it }
                                 val meta = listOfNotNull(
                                     run.taskLabel.takeIf { it.isNotBlank() },
                                     statusPart,
                                 ).joinToString(" · ")
-                                if (meta.isNotBlank() || !run.error.isNullOrBlank()) {
+                                val error = generationErrorForDisplay(run.error)
+                                if (meta.isNotBlank() || error != null) {
                                     Text(
-                                        text = meta + if (!run.error.isNullOrBlank()) "：${run.error}" else "",
+                                        text = meta + if (error != null) "：$error" else "",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (!run.error.isNullOrBlank()) colors.dangerInk else colors.muted,
+                                        color = if (error != null) colors.dangerInk else colors.muted,
                                     )
                                 }
                             }
@@ -1711,7 +1743,7 @@ fun RunChangeActionCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "打开任务",
+                                        contentDescription = "打开任务 ${run.runId}",
                                         modifier = Modifier.size(14.dp),
                                     )
                                 }
@@ -1946,7 +1978,10 @@ internal fun FullscreenImagePreviewDialog(
 private fun formatDurationValue(duration: Double): String =
     if (duration % 1.0 == 0.0) duration.roundToInt().toString() else duration.toString()
 
-private fun formatShotStatusText(shot: StudioPlanShot): String {
+internal fun formatShotStatusText(shot: StudioPlanShot): String {
+    if (shot.reselectTake) return "待选版本"
+    if (shot.refundPending) return "等待退款"
+    if (shot.awaitingSettlement) return "等待核对"
     if (shot.state == "reviewing") return "正在审阅画面"
     if (shot.state == "review_rejected") return "画面未通过审阅"
     val run = shot.run
@@ -1954,11 +1989,11 @@ private fun formatShotStatusText(shot: StudioPlanShot): String {
         val label = RUN_STATUS_LABELS[run.status] ?: run.status
         return when (run.status) {
             "generating" -> "$label ${run.progress}%"
-            "failed" -> run.error?.takeIf { it.isNotBlank() } ?: "生成失败"
+            "failed" -> generationErrorForDisplay(run.error) ?: "生成失败"
             else -> label
         }
     }
-    if (shot.status == "failed") return shot.error?.takeIf { it.isNotBlank() } ?: "未提交"
+    if (shot.status == "failed") return generationErrorForDisplay(shot.error) ?: "未提交"
     return if (shot.attempt > 1) "等待重新生成" else "待生成"
 }
 

@@ -100,9 +100,10 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
                                   prompt="画风：{{画风预设}}\n@主角 走入庭院"), style=style)
         action_id = plan["actionId"]
         for changed in ("CG 写实风格", "画风：{{画风预设}}\n画风：次世代 3D 游戏 CG。"):
-            with self.assertRaises(HTTPException):
-                await studio_actions.edit_plan_shot(action_id, 0, self.user, studio_actions.ShotEdit(prompt=changed),
-                                                    director_style=style)
+            updated = await studio_actions.edit_plan_shot(
+                action_id, 0, self.user, studio_actions.ShotEdit(prompt=changed), director_style=style,
+            )
+            self.assertEqual(updated["status"], "pending")
         revised = await studio_actions.edit_plan_shot(
             action_id, 0, self.user, studio_actions.ShotEdit(prompt="画风：{{画风预设}}\n@主角 推开木门"),
             director_style=style,
@@ -130,6 +131,61 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
         chosen = await studio_actions.select_take(action_id, 0, run_id, self.user)
         self.assertEqual(chosen["shots"][0]["preferredRunId"], run_id)
         self.assertEqual(self.balance(self.user), 500 - 2 * price)
+
+    async def test_trial_cancelled_before_admission_never_charges_a_dismissed_plan(self):
+        plan = self.proposal(shot())
+        action_id = plan["actionId"]
+        submit = self.scheduler.submit_many
+
+        async def dismiss_before_charge(*args, **kwargs):
+            studio_actions.dismiss(action_id, self.user)
+            return await submit(*args, **kwargs)
+
+        with patch.object(self.scheduler, "submit_many", side_effect=dismiss_before_charge):
+            with self.assertRaises(HTTPException) as conflict:
+                await studio_actions.generate_take(
+                    action_id, 0, "video", plan["remainingCredits"], "trial-dismiss", self.user,
+                    expected_updated_at=plan["updatedAt"],
+                )
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertEqual(self.action(action_id)["status"], "dismissed")
+        self.assertEqual(self.balance(self.user), 500)
+        self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_trial_stays_attached_when_client_disconnects_just_after_charge(self):
+        plan = self.proposal(shot())
+        action_id = plan["actionId"]
+        submit = self.scheduler.submit_many
+        charged, resume = asyncio.Event(), asyncio.Event()
+
+        async def pause_after_charge(*args, **kwargs):
+            result = await submit(*args, **kwargs)
+            charged.set()
+            await resume.wait()
+            return result
+
+        async def generate():
+            return await studio_actions.generate_take(
+                action_id, 0, "video", plan["remainingCredits"], "trial-disconnect", self.user,
+                expected_updated_at=plan["updatedAt"],
+            )
+
+        with patch.object(self.scheduler, "submit_many", side_effect=pause_after_charge):
+            client = asyncio.create_task(generate())
+            try:
+                await asyncio.wait_for(charged.wait(), timeout=5)
+                client.cancel()
+            finally:
+                resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await client
+        run_id = self.scheduler.tasks[0].run_id
+        stored = self.action(action_id)["payload"]["shots"][0]
+        self.assertEqual([take["runId"] for take in stored.get("takes", [])], [run_id])
+        replay = await generate()
+        self.assertEqual(replay["shots"][0]["takes"][0]["id"], run_id)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.user), 500 - plan["remainingCredits"])
 
     async def test_a_failed_shot_retries_after_refund_even_with_an_active_sibling(self):
         plan = self.proposal(shot(), shot(title="收尾"))

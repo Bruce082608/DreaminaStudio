@@ -1,0 +1,391 @@
+/* Desktop client: the pages, panels, menus and dialogs shared with the website.
+   Colours arrive through the tokens in desktop-theme.css; the rules here only
+   settle shape and emphasis: grey fills for the chosen item, small radii,
+   hairlines, compact menu rows. Every selector starts at .is-native-desktop,
+   so nothing here reaches the website or the Android app, and the extra class
+   wins over the shared styles whatever order the lazy pages load them in. */
+
+/* ---------- icons ---------- */
+
+/* The client draws its icons as lines (AdaptiveIcon.jsx). Marks of AI services
+   keep their shape and drop their colour; menus of models name them in words. */
+:root.is-native-desktop .local-agent-brand-icon {
+  filter: grayscale(1) contrast(1.4) brightness(0.45);
+}
+
+:root.is-native-desktop[data-theme='dark'] .local-agent-brand-icon {
+  filter: grayscale(1) brightness(2);
+}
+
+:root.is-native-desktop .workspace-shell :is(.single-dropdown-option-visual.has-logo, .single-dropdown-option-visual.group),
+:root.is-native-desktop .workspace-shell .single-dropdown-group-back img {
+  display: none;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option:has(> .has-logo) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-group:has(> .group) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-series button[aria-pressed="true"] {
+  background: var(--dt-selected);
+  color: var(--studio-ink);
+  font-weight: 500;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-check {
+  color: var(--studio-ink);
+}
+
+/* White marks and knobs on what is a light grey in the dark theme. */
+:root.is-native-desktop .local-library-tile b {
+  color: var(--studio-on-brand);
+}
+
+:root.is-native-desktop .profile-shell .profile-switch[aria-checked="true"] > span,
+:root.is-native-desktop .agent-composer .local-agent-memory input:checked::before {
+  background: var(--studio-on-brand);
+}
+
+/* Links keep a line under them now that they are not blue. */
+:root.is-native-desktop .agent-message.assistant a:not([class]) {
+  text-decoration: underline;
+  text-decoration-color: var(--studio-line-hover);
+  text-underline-offset: 0.18em;
+}
+
+/* Icons that carry the brand colour on the website. */
+:root.is-native-desktop .profile-shell .profile-aside svg,
+:root.is-native-desktop .notification-panel :is(.tone-brand, .tone-warm, .tone-success) .notification-icon {
+  color: var(--studio-muted);
+}
+
+:root.is-native-desktop .notification-panel .notification-icon {
+  background: var(--dt-segment);
+}
+
+:root.is-native-desktop .credits-shell .credits-kicker,
+:root.is-native-desktop .workspace-shell .history-output-tag {
+  background: var(--dt-segment);
+  color: var(--studio-muted);
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-mark,
+:root.is-native-desktop .asset-library-panel .asset-photo-stack {
+  display: none;
+}
+
+/* ---------- menus ---------- */
+
+:root.is-native-desktop .workspace-shell .single-dropdown-menu {
+  border-radius: 12px;
+  box-shadow: var(--studio-shadow-pop);
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option-list {
+  gap: 0;
+  padding: 5px;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option {
+  min-height: 2.125rem;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: 7px;
+}
+
+:root.is-native-desktop .workspace-shell .agent-composer-tools .single-dropdown-option {
+  min-height: 2.625rem;
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option:is(:hover, :focus-visible) {
+  background: var(--dt-chrome-hover);
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option.selected {
+  background: var(--dt-selected);
+}
+
+:root.is-native-desktop .workspace-shell .single-dropdown-option-label,
+:root.is-native-desktop .workspace-shell .agent-composer-tools .selected .single-dropdown-option-label {
+  color: var(--studio-text);
+  font-weight: 500;
+}
+
+:root.is-native-desktop .workspace-shell :is(.single-dropdown-option-visual, .single-dropdown-ratio-visual):not(.has-logo) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--studio-muted);
+}
+
+:root.is-native-desktop .workspace-shell .agent-composer-tools .selected .single-dropdown-option-visual:not(.has-logo) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--studio-ink);
+}
+
+:root.is-native-desktop .workspace-shell .history-card-menu-list {
+  padding: 5px;
+  border-radius: 12px;
+}
+
+:root.is-native-desktop .workspace-shell .history-card-menu-list button {
+  min-height: 1.875rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 7px;
+}
+
+:root.is-native-desktop .workspace-shell .history-card-menu-list button:hover {
+  background: var(--dt-chrome-hover);
+}
+
+/* ---------- director ---------- */
+
+:root.is-native-desktop .workspace-shell .studio-agent-panel .agent-message-list {
+  gap: 1.15rem;
+}
+
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-message {
+  font-size: var(--studio-text-md);
+  font-weight: 400;
+}
+
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-message.user {
+  max-width: 80%;
+  padding: 0.5rem 0.8rem;
+  border-radius: 12px;
+  background: var(--dt-bubble);
+  color: var(--studio-text);
+}
+
+/* Steps read as quiet lines of the reply; only a failed one keeps its colour. */
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-tool-label {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-sm);
+}
+
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-tool-step.failed .agent-tool-label {
+  color: var(--studio-warm);
+}
+
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-typing i {
+  background: var(--dt-working);
+}
+
+:root.is-native-desktop :is(.studio-agent-panel, .agent-plan-portal) .agent-send {
+  border-radius: 9px;
+}
+
+:root.is-native-desktop .agent-action-card.plan.studio-plan {
+  --plan-accent: var(--studio-brand-ink);
+  --plan-tint: var(--studio-brand-soft);
+  box-shadow: none;
+}
+
+/* ---------- history and the asset library ---------- */
+
+:root.is-native-desktop .workspace-shell .history-filters {
+  border-radius: 9px;
+}
+
+:root.is-native-desktop .workspace-shell :is(.history-search, .history-back-button, .history-edit-button, .history-icon-button),
+:root.is-native-desktop .workspace-shell .history-folder-actions > button {
+  border-radius: 8px;
+}
+
+/* The second sheet covers the bottom edge of the card, which shows as a gap in a one pixel border. */
+:root.is-native-desktop .workspace-shell .history-folder-card::before {
+  content: none;
+}
+
+:root.is-native-desktop .asset-upload-label {
+  border-radius: 8px;
+}
+
+:root.is-native-desktop .workspace-shell .history-filters button {
+  min-height: 1.75rem;
+  padding: 0 0.62rem;
+  border-radius: 7px;
+}
+
+:root.is-native-desktop .workspace-shell .history-filters button:hover {
+  background: var(--dt-chrome-hover);
+}
+
+:root.is-native-desktop .workspace-shell .history-filters button.active {
+  background: var(--dt-selected);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+:root.is-native-desktop .workspace-shell .single-history-card:not(.selected) {
+  box-shadow: none;
+}
+
+:root.is-native-desktop .workspace-shell .single-history-card:hover {
+  translate: none;
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-header {
+  min-height: 3.25rem;
+  border-bottom: 0;
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-search {
+  background: var(--studio-surface);
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-search:focus-within {
+  border-color: var(--dt-composer-line-focus);
+  box-shadow: none;
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-tabs {
+  gap: 0;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--dt-segment);
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-tab {
+  height: 1.75rem;
+  border: 0;
+  border-radius: 6px;
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-tab.active {
+  background: var(--dt-segment-on);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 5%);
+  font-weight: 500;
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-tab.active svg {
+  color: var(--studio-ink);
+}
+
+:root.is-native-desktop .asset-library-panel .asset-library-empty {
+  border-radius: 12px;
+  background: transparent;
+}
+
+:root.is-native-desktop .asset-library-footer progress::-webkit-progress-value {
+  background: var(--studio-brand);
+}
+
+/* ---------- credits, profile and dialogs ---------- */
+
+:root.is-native-desktop .credits-shell .credits-overview-band,
+:root.is-native-desktop .profile-shell .profile-card {
+  box-shadow: none;
+}
+
+:root.is-native-desktop .workspace-shell:is(.credits-shell, .profile-shell) {
+  background: var(--dt-canvas);
+}
+
+:root.is-native-desktop .contact-modal-backdrop,
+:root.is-native-desktop .server-sheet-backdrop {
+  background: rgb(0 0 0 / 32%);
+  backdrop-filter: none;
+}
+
+:root.is-native-desktop .server-sheet-backdrop {
+  align-items: center;
+}
+
+:root.is-native-desktop .server-sheet {
+  max-height: calc(100vh - var(--dt-titlebar-h) - 2rem);
+  padding: 1rem 1.1rem 1.1rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 14px;
+}
+
+:root.is-native-desktop .server-sheet-handle {
+  display: none;
+}
+
+/* ---------- notifications ---------- */
+
+:root.is-native-desktop .notification-panel {
+  border-radius: 12px;
+}
+
+:root.is-native-desktop .notification-tabs button {
+  height: 1.75rem;
+  padding: 0 0.62rem;
+  border: 0;
+  border-radius: 7px;
+}
+
+:root.is-native-desktop .notification-tabs button.active {
+  background: var(--dt-selected);
+}
+
+/* ---------- admin ---------- */
+
+:root.is-native-desktop .admin-shell {
+  --a-bg: var(--dt-canvas);
+  --a-surface: var(--studio-surface);
+  --a-sunken: var(--studio-n50);
+  --a-hover: var(--dt-chrome-hover);
+  --a-selected: var(--dt-selected);
+  --a-border: var(--studio-line);
+  --a-border-strong: var(--studio-line-hover);
+  --a-text: var(--studio-text);
+  --a-text-2: var(--studio-n700);
+  --a-muted: var(--studio-muted);
+  --a-faint: var(--studio-faint);
+  --a-ink: var(--studio-ink);
+  --a-ink-hover: var(--studio-accent-strong);
+  --a-good: var(--studio-success);
+  --a-good-bg: var(--studio-success-soft);
+  --a-warn: var(--studio-warm);
+  --a-warn-bg: var(--studio-warm-soft);
+  --a-warn-border: var(--studio-warm-line);
+  --a-bad: var(--studio-danger);
+  --a-bad-bg: var(--studio-danger-soft);
+  --a-bad-border: var(--studio-danger-line);
+  --a-info: var(--studio-brand-ink);
+  --a-info-bg: var(--studio-brand-soft);
+  --a-info-border: var(--studio-brand-line);
+  --a-shadow: none;
+  --a-shadow-pop: var(--studio-shadow-pop);
+  --a-ring: var(--studio-ring);
+
+  --app-ink: var(--studio-ink);
+  --app-paper: var(--dt-canvas);
+  --app-paper-strong: var(--studio-surface);
+  --app-panel: var(--studio-surface);
+  --app-panel-soft: var(--studio-surface-soft);
+  --app-line: var(--studio-line);
+  --app-line-dark: var(--studio-line);
+  --app-muted: var(--studio-muted);
+  --app-muted-dark: var(--studio-faint);
+  --app-acid: var(--studio-ink);
+  --app-cyan: var(--studio-muted);
+  --app-warm: var(--studio-warm);
+  --app-control-text: var(--studio-muted);
+  --app-control-border-hover: var(--studio-line-hover);
+}
+
+:root.is-native-desktop .admin-shell .admin-sidebar {
+  border-color: var(--dt-hairline);
+  background: var(--dt-chrome);
+}
+
+:root.is-native-desktop .admin-shell :is(.primary-button, .submit-button) {
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+:root.is-native-desktop .admin-shell :is(button, a, input, select, textarea):focus-visible {
+  outline-color: var(--studio-brand);
+}

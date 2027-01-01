@@ -1,6 +1,5 @@
 """Zexi V1 video generation. A POST is never replayed, even after a timeout."""
 import asyncio
-import logging
 import math
 import re
 import time
@@ -13,14 +12,16 @@ try:
     from . import zexi_settings
     from .jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from .provider_errors import ExternalProviderError, ExternalTaskPending
-    from .provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
+    from .provider_submission import poll_headers, submission_headers, task_payload, task_receipt
+    from .provider_media import DOWNLOAD_TIMEOUT, private_media_stream, publish_download, reference_prompt, signed_provider_media_url
     from .zexi_catalog import ZEXI_MODELS
     from .zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
 except ImportError:  # pragma: no cover - flat layout fallback
     import zexi_settings
     from jimeng_cli import JimengCliResult, JimengCliSubmissionUncertain, JimengCliTaskUpdate
     from provider_errors import ExternalProviderError, ExternalTaskPending
-    from provider_media import DOWNLOAD_TIMEOUT, is_mp4, reference_prompt, signed_provider_media_url
+    from provider_submission import poll_headers, submission_headers, task_payload, task_receipt
+    from provider_media import DOWNLOAD_TIMEOUT, private_media_stream, publish_download, reference_prompt, signed_provider_media_url
     from zexi_catalog import ZEXI_MODELS
     from zexi_pricing import ZEXI_PRICING, zexi_cost_yuan
 
@@ -119,13 +120,8 @@ def _headers(model: str) -> dict:
     return {"Authorization": f"Bearer {key}"}
 
 
-def _payload(response: httpx.Response) -> dict:
-    try:
-        payload = response.json()
-    except ValueError:
-        return {}
-    if not isinstance(payload, dict):
-        return {}
+def _payload(response: httpx.Response, *, submission: bool = False) -> dict:
+    payload = task_payload(response, submission=submission)
     data = payload.get("data")
     return {**data, **payload} if isinstance(data, dict) else payload
 
@@ -153,7 +149,10 @@ def _error(model: str, status: int, payload: dict, task_id: Optional[str] = None
         code, message = "TaskExpired", "泽西视频任务已过期"
     elif any(s in detail for s in ("sensitive", "policyviolation", "contentpolicy", "moderation", "riskdetection",
                                     "contentfilter", "审核", "敏感", "违规")):
-        code, message = "ContentRejected", "内容未通过泽西审核，请修改提示词或参考素材"
+        # A refused POST identifies an input problem. A later result can
+        # instead be a rejection of the generated material.
+        subject = "内容" if task_id else "输入内容"
+        code, message = "ContentRejected", f"{subject}未通过泽西审核，请修改提示词或参考素材"
     elif status in {401, 402, 403} or any(s in detail for s in (
         "invalidapikey", "invalidtoken", "unauthorized", "insufficientquota", "quotaexceeded", "insufficientbalance",
         "insufficientcredit", "余额不足", "额度不足", "无效令牌", "密钥无效", "无权使用",
@@ -171,18 +170,29 @@ def _error(model: str, status: int, payload: dict, task_id: Optional[str] = None
     return ExternalProviderError(message, code=code, submit_id=task_id, reason=f"HTTP {status}")
 
 
-async def _create_task(model: str, body: dict) -> str:
+def _receipt_fields(payload: dict) -> list:
+    # Legacy responses can omit the id on a GET, or put it inside data.
+    return [
+        source[key] for source in (payload, payload.get("data")) if isinstance(source, dict)
+        for key in ("task_id", "id") if source.get(key) is not None
+    ]
+
+
+async def _create_task(model: str, body: dict, headers: dict) -> str:
     try:
         async with httpx.AsyncClient(timeout=API_TIMEOUT, follow_redirects=False) as client:
-            response = await client.post(VIDEOS, json=body, headers=_headers(model))
+            response = await client.post(VIDEOS, json=body, headers=headers)
     except (httpx.HTTPError, httpx.InvalidURL, UnicodeError):
         raise JimengCliSubmissionUncertain(UNCERTAIN) from None
-    payload = _payload(response)
+    payload = _payload(response, submission=True)
     # Even non-2xx and 202 awaiting_confirmation receipts may carry a real task.
     relay = response.headers.get("X-Relay-Request-Id", "")
-    for candidate in (payload.get("task_id"), payload.get("id"), relay if relay.startswith("task_") else None):
-        if isinstance(candidate, str) and TASK_ID.fullmatch(candidate):
+    fields = _receipt_fields(payload)
+    if fields or relay.startswith("task_"):
+        candidate = task_receipt("泽西", response.status_code, *(fields or [relay]))
+        if TASK_ID.fullmatch(candidate):
             return candidate
+        raise JimengCliSubmissionUncertain(UNCERTAIN)
     if 400 <= response.status_code < 500 and response.status_code != 408:
         raise _error(model, response.status_code, payload)
     if response.is_success and payload.get("error"):
@@ -200,6 +210,9 @@ def _media_url(task_id: str, value: Any) -> httpx.URL:
             url = httpx.URL(ORIGIN).join(value)
             if (url.scheme == "https" and url.host == "zexitongxue.com" and url.port is None
                     and not url.userinfo and not url.fragment and not value.startswith("//")):
+                match = re.match(r"^/v1/videos/([^/]+)/content(?:/|$)", url.path)
+                if match and match[1] != task_id:
+                    raise ExternalTaskPending(task_id, "泽西成片编号不匹配，将继续查询原任务")
                 return url
         except (httpx.InvalidURL, ValueError):
             pass
@@ -208,34 +221,16 @@ def _media_url(task_id: str, value: Any) -> httpx.URL:
 
 async def _download(client: httpx.AsyncClient, model: str, task_id: str, url: httpx.URL, output_dir: Path) -> Path:
     destination = Path(output_dir) / f"zexi-{task_id}.mp4"
-    temporary = destination.with_suffix(".mp4.part")
     pending = ExternalTaskPending(task_id, "泽西成片暂时无法下载，将继续查询原任务", status="completed")
-    # httpx normally logs the full request URL at INFO, including private signatures.
-    logger = logging.getLogger("httpx")
-
-    def hide_private_url(record: logging.LogRecord) -> bool:
-        return str(url) not in record.getMessage()
-
-    logger.addFilter(hide_private_url)
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        async with client.stream("GET", url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=False) as response:
+        async with private_media_stream(client, url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=False) as response:
             if response.status_code in {401, 402, 403}:
                 raise _error(model, response.status_code, {}, task_id)
-            if response.status_code != 200:
-                raise pending
-            with temporary.open("wb") as handle:
-                async for chunk in response.aiter_bytes(1024 * 1024):
-                    handle.write(chunk)
-        if not is_mp4(temporary):
-            raise pending
-        temporary.replace(destination)
+            await publish_download(response, destination)
         return destination
     except (httpx.HTTPError, httpx.InvalidURL, OSError):
         raise pending from None
-    finally:
-        logger.removeFilter(hide_private_url)
-        temporary.unlink(missing_ok=True)
 
 
 def _record_usage(shot: Any, task: dict, model: str, resolution: str, has_input_video: bool) -> None:
@@ -305,7 +300,8 @@ async def wait_for_zexi_task(
         raise ExternalProviderError("泽西任务编号无效", code="InvalidTaskId")
     deadline = time.monotonic() + max(float(timeout_seconds), 0.0)
     last_status = None
-    async with httpx.AsyncClient(headers=_headers(model), timeout=API_TIMEOUT, follow_redirects=False) as client:
+    headers = poll_headers(shot, "zexi", task_id, lambda: _headers(model))
+    async with httpx.AsyncClient(headers=headers, timeout=API_TIMEOUT, follow_redirects=False) as client:
         while True:
             try:
                 response = await client.get(f"{VIDEOS}/{task_id}")
@@ -313,12 +309,9 @@ async def wait_for_zexi_task(
                 raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务") from None
             status_code = response.status_code
             task = _payload(response)
-            if status_code in {408, 425, 429} or status_code >= 500 or response.is_redirect:
-                raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务")
             if not response.is_success:
-                raise _error(model, status_code, task, task_id)
-            returned_id = task.get("task_id") or task.get("id")
-            if returned_id and returned_id != task_id:
+                raise ExternalTaskPending(task_id, "泽西任务查询暂时异常，将继续查询原任务")
+            if any(receipt != task_id for receipt in _receipt_fields(task)):
                 raise ExternalTaskPending(task_id, "泽西回执编号不匹配，将继续查询原任务")
             status = str(task.get("status") or "").lower()
             if status not in PENDING | FAILED | {"completed", "succeeded"}:
@@ -373,10 +366,11 @@ async def generate_zexi_media(
         )
         # Journal the in-flight request before network I/O. A restart while
         # waiting for a receipt must never trigger a second billable POST.
+        headers = submission_headers(shot, "zexi", _headers(model))
         if before_submit:
             await before_submit()
         try:
-            task_id = await _create_task(model, body)
+            task_id = await _create_task(model, body, headers)
         except ExternalProviderError:
             shot.externalSubmissionUncertain = False
             raise

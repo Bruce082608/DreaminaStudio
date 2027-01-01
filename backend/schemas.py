@@ -69,6 +69,14 @@ class NovelImagePart(BaseModel):
     deductedCredits: Optional[int] = None
 
 
+class NovelNodeReceipt(BaseModel):
+    # A canvas key can outlive an individual paid generation on that node.
+    taskRef: str
+    threadId: Optional[str] = None
+    runId: Optional[str] = None
+    ambiguous: bool = False
+
+
 class Shot(BaseModel):
     id: str
     characterIds: List[str] = Field(default_factory=list)
@@ -93,6 +101,19 @@ class Shot(BaseModel):
     externalQueueUpdatedAt: Optional[float] = None
     externalSubmissionUncertain: bool = False
     externalReconciliationState: Optional[str] = None
+    # Internal SQLite state. Never include credential bindings in public models.
+    providerCredentialId: Optional[str] = Field(default=None, exclude=True, repr=False)
+    providerPausedAt: Optional[float] = Field(default=None, exclude=True, repr=False)
+    providerPausedSeconds: float = Field(default=0.0, exclude=True, repr=False)
+    # A paid sample conversion is tied to the canvas accepted at checkout.
+    sourceTaskRef: Optional[str] = Field(default=None, exclude=True, repr=False)
+    sourceAccountId: Optional[str] = Field(default=None, exclude=True, repr=False)
+    sourceMediaDigest: Optional[str] = Field(default=None, exclude=True, repr=False)
+    # Ordered local files accepted before the final transaction. A recovered
+    # path alone cannot identify the bytes that belonged to this generation.
+    receivedMediaDigests: List[str] = Field(default_factory=list, exclude=True, repr=False)
+    # A failed first read must never take the pre-fingerprint legacy path.
+    receivedMediaUnverified: bool = Field(default=False, exclude=True, repr=False)
     # External providers: billed upstream usage, for margin reconciliation.
     providerTokens: Optional[int] = None
     providerCostYuan: Optional[float] = None
@@ -101,6 +122,10 @@ class Shot(BaseModel):
     # actually deducted, to calibrate the site's price tables.
     providerEstimatedCredits: Optional[int] = None
     providerCredits: Optional[int] = None
+    # Only the free node-creation step grants permission for the first paid run.
+    novelPreparedNode: Optional[str] = Field(default=None, exclude=True, repr=False)
+    novelNodeReceipt: Optional[NovelNodeReceipt] = Field(default=None, exclude=True, repr=False)
+    novelFollowSourceVideo: bool = Field(default=False, exclude=True, repr=False)
     novelImageParts: List[NovelImagePart] = Field(default_factory=list)
 
 class UserRecord(BaseModel):
@@ -407,6 +432,23 @@ class AdminSelfGrantPayload(BaseModel):
     @classmethod
     def strip_admin_grant_text(cls, value: Any) -> Any:
         return strip_text(value)
+
+
+class ConfirmUndeliveredPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    confirmedUndelivered: bool
+    expectedUpdatedAt: float = Field(gt=0, allow_inf_nan=False)
+    expectedCreditCost: int = Field(gt=0)
+    expectedAccountId: str = Field(min_length=1, max_length=256)
+    reason: str = Field(min_length=1, max_length=200)
+
+    @field_validator("confirmedUndelivered")
+    @classmethod
+    def require_confirmation(cls, confirmed: bool) -> bool:
+        if not confirmed:
+            raise ValueError("请先核实上游未交付原任务")
+        return confirmed
 
 
 class AdminSelfGrantResult(BaseModel):
@@ -735,6 +777,7 @@ class LibraryAssetOrderPayload(BaseModel):
 
 class AgentRunAutoRetry(BaseModel):
     enabled: bool = False
+    revision: Optional[int] = Field(default=None, exclude_if=lambda value: value is None)
     stopped: bool = Field(default=False, exclude_if=lambda stopped: not stopped)
     canStart: bool = False
     attempts: int = 0
@@ -745,6 +788,7 @@ class AgentRunAutoRetryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+    expectedRevision: Optional[int] = Field(None, strict=True, ge=0)
 
 
 class AgentRun(BaseModel):
@@ -788,6 +832,7 @@ class AgentRun(BaseModel):
     transitionDurations: List[float] = Field(default_factory=list)
     scenes: List[AgentRunScene] = Field(default_factory=list)
     finalVideoUrl: Optional[str] = None
+    previewUrl: Optional[str] = None
     error: Optional[str] = None
     idempotencyKey: Optional[str] = None
     folderKey: Optional[str] = None

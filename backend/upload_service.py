@@ -8,16 +8,16 @@ import secrets
 import tempfile
 import threading
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional
 from fastapi import HTTPException
-from fastapi.encoders import jsonable_encoder
 from fastapi.routing import APIRoute
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 try:
     from . import agent_service, app_config, media_thumbs
+    from .deps import revalidate_session
     from .runtime_state import agent_runs, uploaded_references
     from .schemas import AgentRun, UploadedReference, UserRecord, normalize_library_category
     from .security_utils import detect_image_type
@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover
     import agent_service
     import app_config
     import media_thumbs
+    from deps import revalidate_session
     from runtime_state import agent_runs, uploaded_references
     from schemas import AgentRun, UploadedReference, UserRecord, normalize_library_category
     from security_utils import detect_image_type
@@ -36,6 +37,7 @@ CHUNK_BYTES = 1024 * 1024
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _active_paths: set[Path] = set()
 _active_lock = threading.Lock()
+_library_write_lock = threading.Lock()
 _previous_tempdir = None
 _configured = False
 
@@ -103,10 +105,12 @@ def restore_multipart_directory() -> None:
         _configured = False
 
 
-def create_staging_file():
+def create_staging_file(*, video_extension: str = ""):
+    if video_extension and video_extension not in agent_service.media_extensions("video"):
+        raise ValueError("Invalid video extension")
     directory = staging_directory()
     with _active_lock:
-        fd, name = tempfile.mkstemp(prefix="upload-", suffix=".part", dir=directory)
+        fd, name = tempfile.mkstemp(prefix="upload-", suffix=".part" + video_extension, dir=directory)
         path = Path(name)
         _active_paths.add(path)
     return path, os.fdopen(fd, "wb")
@@ -118,6 +122,45 @@ def release_staging_file(path: Path) -> None:
     finally:
         with _active_lock:
             _active_paths.discard(path)
+
+
+def pin_upscale_path(path: Path, shot_id: str, digest: str) -> Path:
+    """Keep the same CLI input path on a retry, even after an interrupted poll."""
+    key = hashlib.sha256(f"{shot_id}:{digest}".encode()).hexdigest()
+    stable = path.with_name(f"upload-upscale-{key}.part{path.suffix}")
+    with _active_lock:
+        if path not in _active_paths or stable in _active_paths:
+            raise OSError("Upscale input is already in use")
+        path.replace(stable)
+        _active_paths.remove(path)
+        _active_paths.add(stable)
+    return stable
+
+
+def video_file_identity(path: Path) -> tuple:
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def fingerprint_video(path: Path, destination: Optional[BinaryIO] = None) -> tuple[str, tuple]:
+    """Read in bounded chunks, optionally making a private input for a paid CLI call."""
+    identity = video_file_identity(path)
+    remaining = identity[3]  # st_size
+    # Reuse a single buffer, sized down for small thumbnails and short outputs.
+    buffer = memoryview(bytearray(min(CHUNK_BYTES, max(1, remaining))))
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while count := source.readinto(buffer):
+            remaining -= count
+            if remaining < 0:
+                raise OSError("Video grew while reading")
+            chunk = buffer[:count]
+            digest.update(chunk)
+            if destination is not None and destination.write(chunk) != count:
+                raise OSError("Incomplete video snapshot")
+    if remaining or video_file_identity(path) != identity:
+        raise OSError("Video changed while reading")
+    return digest.hexdigest(), identity
 
 
 def register_generated_image(run: AgentRun, reference_id: str, title: str) -> UploadedReference:
@@ -198,7 +241,11 @@ def cleanup_staging_files(now: float | None = None) -> int:
     cutoff = (time.time() if now is None else now) - 86400
     removed = 0
     with _active_lock:
-        for path in staging_directory().glob("upload-*.part"):
+        for path in staging_directory().glob("upload-*.part*"):
+            if path.suffix != ".part" and not (
+                path.with_suffix("").suffix == ".part" and path.suffix in agent_service.media_extensions("video")
+            ):
+                continue
             if path in _active_paths:
                 continue
             try:
@@ -266,6 +313,50 @@ def _validate_library_category(category: str) -> str:
     return cleaned
 
 
+@contextmanager
+def _library_write(store):
+    """Publish cache entries only after commit and in the same order as writers."""
+    with _library_write_lock:
+        pending = {}
+        with store.transaction() as connection:
+            yield connection, pending
+        for asset_id, reference in pending.items():
+            if reference is None:
+                uploaded_references.pop(asset_id, None)
+            else:
+                uploaded_references[asset_id] = reference
+
+
+def _promote_reference(reference: UploadedReference, changes: dict, size: int) -> Dict[str, Any]:
+    store = app_config.get_state_store()
+    with _library_write(store) as (connection, pending):
+        try:
+            current = store.get_uploaded_reference(reference.id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="参考素材不存在或已清理") from exc
+        if (current["userId"] != reference.userId or current["path"] != reference.path
+                or (current.get("mediaType") or "image") != "image"
+                or (reference.inLibrary and not current.get("inLibrary"))):
+            raise HTTPException(status_code=404, detail="参考素材不存在或已清理")
+        if not current.get("inLibrary"):
+            usage = connection.execute(
+                """SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes
+                   FROM uploaded_references WHERE user_id = ? AND json_extract(payload, '$.inLibrary') = 1""",
+                (reference.userId,),
+            ).fetchone()
+            if int(usage["cnt"]) >= app_config.MAX_LIBRARY_ASSETS_PER_USER:
+                raise HTTPException(status_code=429, detail=f"资产库最多保存 {app_config.MAX_LIBRARY_ASSETS_PER_USER} 张图片")
+            if int(usage["bytes"]) + size > app_config.MAX_LIBRARY_BYTES_PER_USER:
+                raise HTTPException(status_code=429, detail="资产库存储空间已满，请先清理不用的资产")
+        record = current
+        if changes or not current.get("inLibrary"):
+            record = store.upsert_uploaded_reference(
+                {**current, **changes, "inLibrary": True}, connection=connection,
+            )
+        pending[reference.id] = UploadedReference(**record)
+    return record
+
+
 def save_image_to_library(
     user: UserRecord,
     *,
@@ -301,24 +392,9 @@ def save_image_to_library(
         changes: Dict[str, Any] = {"inLibrary": True, "libraryCategory": target_category}
         if cleaned_name:
             changes["name"] = cleaned_name
-        updated = reference.model_copy(update=changes)
-        with store.transaction() as connection:
-            if not reference.inLibrary:
-                usage = connection.execute(
-                    """SELECT
-                           COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = 1 THEN 1 ELSE 0 END), 0) AS cnt,
-                           COALESCE(SUM(CASE WHEN COALESCE(json_extract(payload, '$.inLibrary'),0) = 1 THEN size_bytes ELSE 0 END), 0) AS bytes
-                       FROM uploaded_references WHERE user_id = ?""",
-                    (user.id,),
-                ).fetchone()
-                if int(usage["cnt"]) >= app_config.MAX_LIBRARY_ASSETS_PER_USER:
-                    raise HTTPException(status_code=429, detail=f"资产库最多保存 {app_config.MAX_LIBRARY_ASSETS_PER_USER} 张图片")
-                if int(usage["bytes"]) + size > app_config.MAX_LIBRARY_BYTES_PER_USER:
-                    raise HTTPException(status_code=429, detail="资产库存储空间已满，请先清理不用的资产")
-            store.upsert_uploaded_reference(jsonable_encoder(updated), connection=connection)
-        uploaded_references[updated.id] = updated
-        media_thumbs.ensure_upload_thumbnail(Path(updated.path), user.id, updated.id)
-        return _library_item_summary(store.get_uploaded_reference(updated.id))
+        record = _promote_reference(reference, changes, size)
+        media_thumbs.ensure_upload_thumbnail(file_path, user.id, reference.id)
+        return _library_item_summary(record)
 
     run = agent_runs.get(run_id) or agent_service.load_agent_run_from_store(run_id)
     if not run or run.userId != user.id:
@@ -406,14 +482,53 @@ def save_image_to_library(
         updates["name"] = final_name[:80]
     if normalize_library_category(reference.libraryCategory) != target_category:
         updates["libraryCategory"] = target_category
-    if not reference.inLibrary:
-        updates["inLibrary"] = True
-    if updates:
-        reference = reference.model_copy(update=updates)
-        store.upsert_uploaded_reference(jsonable_encoder(reference))
-    uploaded_references[reference.id] = reference
+    record = _promote_reference(reference, updates, size)
     media_thumbs.ensure_upload_thumbnail(Path(reference.path), user.id, reference.id)
-    return _library_item_summary(store.get_uploaded_reference(reference.id))
+    return _library_item_summary(record)
+
+
+def edit_library_assets(
+    user_id: str, asset_ids: List[str], *, name: Optional[str] = None,
+    category: Optional[str] = None, reorder: bool = False,
+) -> List[Dict[str, Any]]:
+    """Apply only the requested changes to the latest owned library rows."""
+    ids = list(dict.fromkeys(asset_ids))
+    changes = {}
+    if name is not None:
+        cleaned = _CONTROL_CHARS.sub("", name).strip()[:80]
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="资产名称不能为空")
+        changes["name"] = cleaned
+    target = _validate_library_category(category) if category is not None else None
+    if not changes and target is None:
+        raise HTTPException(status_code=400, detail="请提供新的资产名称或分类")
+
+    store = app_config.get_state_store()
+    with _library_write(store) as (connection, pending):
+        rows = store.list_uploaded_references(
+            user_id=user_id, library_only=True, reference_ids=ids, connection=connection,
+        )
+        if len(rows) != len(ids):
+            raise HTTPException(status_code=404, detail="资产不存在或已删除")
+        by_id = {row["id"]: row for row in rows}
+        ordered = [by_id[key] for key in ids]
+        # A single move puts the asset at the top. Explicit reordering
+        # leaves the positions of unlisted assets untouched.
+        if not reorder and target and ordered and normalize_library_category(ordered[0].get("libraryCategory")) != target:
+            others = [
+                item for item in store.list_uploaded_references(user_id=user_id, library_only=True, connection=connection)
+                if item["id"] not in by_id and normalize_library_category(item.get("libraryCategory")) == target
+            ]
+            ordered.extend(sorted(others, key=_library_sort_key))
+            reorder = True
+        for index, record in enumerate(ordered):
+            if record["id"] in by_id:
+                record.update(changes)
+            if reorder:
+                record.update(libraryCategory=target, libraryOrder=index)
+            store.upsert_uploaded_reference(record, connection=connection)
+            pending[record["id"]] = UploadedReference(**record)
+    return ordered
 
 
 def update_user_library_asset(
@@ -423,64 +538,31 @@ def update_user_library_asset(
     name: Optional[str] = None,
     category: Optional[str] = None,
 ) -> Dict[str, Any]:
-    reference = uploaded_references.get(asset_id)
-    if not reference or reference.userId != user_id or not reference.inLibrary:
-        raise HTTPException(status_code=404, detail="资产不存在或已删除")
-    changes: Dict[str, Any] = {}
-    if name is not None:
-        cleaned = _CONTROL_CHARS.sub("", name).strip()[:80]
-        if not cleaned:
-            raise HTTPException(status_code=400, detail="资产名称不能为空")
-        changes["name"] = cleaned
-    target_category: Optional[str] = None
-    if category is not None:
-        target_category = _validate_library_category(category)
-    if not changes and target_category is None:
-        raise HTTPException(status_code=400, detail="请提供新的资产名称或分类")
+    record = edit_library_assets(user_id, [asset_id], name=name, category=category)[0]
+    return _library_item_summary(record)
 
+
+def delete_user_library_asset(user: UserRecord, asset_id: str, *, authorize=None) -> Dict[str, Any]:
+    # The library flag and the decision to keep a task's reference must be
+    # committed together, including when the request comes from the agent.
     store = app_config.get_state_store()
-    if target_category is not None and target_category != normalize_library_category(reference.libraryCategory):
-        others = [
-            uploaded_references[record["id"]]
-            for record in store.list_uploaded_references(user_id=user_id, library_only=True)
-            if record.get("inLibrary") and record["id"] in uploaded_references
-            and normalize_library_category(record.get("libraryCategory")) == target_category
-        ]
-        others.sort(key=lambda item: _library_sort_key({"libraryOrder": item.libraryOrder}))
-        reordered = [
-            item.model_copy(update={
-                **(changes if item.id == asset_id else {}),
-                "libraryCategory": target_category,
-                "libraryOrder": index,
-            })
-            for index, item in enumerate([reference, *others])
-        ]
-        with store.transaction() as connection:
-            for item in reordered:
-                store.upsert_uploaded_reference(jsonable_encoder(item), connection=connection)
-        for item in reordered:
-            uploaded_references[item.id] = item
-        return _library_item_summary(store.get_uploaded_reference(asset_id))
-
-    updated = reference.model_copy(update=changes)
-    uploaded_references[asset_id] = updated
-    agent_service.persist_uploaded_reference(updated)
-    return _library_item_summary(store.get_uploaded_reference(asset_id))
-
-
-def delete_user_library_asset(user_id: str, asset_id: str) -> Dict[str, Any]:
-    reference = uploaded_references.get(asset_id)
-    if not reference or reference.userId != user_id or not reference.inLibrary:
-        raise HTTPException(status_code=404, detail="资产不存在或已删除")
-    updated = reference.model_copy(update={"inLibrary": False})
-    uploaded_references[asset_id] = updated
-    agent_service.persist_uploaded_reference(updated)
-    store = app_config.get_state_store()
-    if asset_id not in store.list_referenced_upload_ids() and store.delete_uploaded_reference(asset_id):
-        uploaded_references.pop(asset_id, None)
+    user_id = user.id
+    with _library_write(store) as (connection, pending):
+        revalidate_session(store, user, connection)
+        if authorize:
+            authorize(connection)
         try:
-            Path(updated.path).unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Failed to remove library asset file %s", updated.path, exc_info=True)
-        media_thumbs.remove_upload_thumbnail(updated.userId, asset_id)
-    return {"deleted": True, "assetId": asset_id, "name": reference.name}
+            record = store.get_uploaded_reference(asset_id, connection=connection)
+        except RecordNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="资产不存在或已删除") from exc
+        if record["userId"] != user_id or not record.get("inLibrary"):
+            raise HTTPException(status_code=404, detail="资产不存在或已删除")
+        record["inLibrary"] = False
+        store.upsert_uploaded_reference(record, connection=connection)
+        removed = store.detach_unused_uploads(
+            user_id=user_id, cutoff=float("inf"), reference_id=asset_id, connection=connection,
+        )
+        pending[asset_id] = None if removed else UploadedReference(**record)
+    if removed:
+        agent_service.remove_detached_uploads(removed)
+    return {"deleted": True, "assetId": asset_id, "name": record["name"]}

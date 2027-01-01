@@ -286,6 +286,32 @@ class GenerationSchedulerConcurrencyTest(unittest.IsolatedAsyncioTestCase):
 class GenerationSchedulerAccountRegistrationTest(unittest.IsolatedAsyncioTestCase):
     """Accounts added while running (admin "add Jimeng account") get workers."""
 
+    async def test_startup_profiles_replace_placeholders_once_and_never_replace_a_running_slot(self):
+        seen = []
+
+        async def executor(_task, account):
+            seen.append(account)
+
+        placeholder = GenerationAccount(id="configured")
+        managed = GenerationAccount(id="configured", env={"HOME": "isolated"}, command=("fake",))
+        collision = GenerationAccount(id="configured", backend="ark")
+        scheduler = GenerationScheduler(accounts=[placeholder], executor=executor)
+        for invalid in ([], [managed, collision]):
+            with self.assertRaises(ValueError):
+                scheduler.configure_startup_accounts(invalid)
+            self.assertEqual(scheduler.accounts, [placeholder])
+        scheduler.configure_startup_accounts([managed])
+        await scheduler.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                scheduler.configure_startup_accounts([placeholder])
+            self.assertFalse(scheduler.register_account(placeholder))
+            await scheduler.submit_many([GenerationTask(run_id="order", scene_id="scene")])
+            await scheduler.wait_idle(timeout=2)
+            self.assertEqual(seen, [managed])
+        finally:
+            await scheduler.stop()
+
     async def test_account_registered_from_worker_thread_gets_workers(self):
         ran = []
         done = asyncio.Event()
@@ -435,6 +461,59 @@ class GenerationDispatcherCapacityTest(unittest.IsolatedAsyncioTestCase):
     async def settle(self):
         for _ in range(5):
             await asyncio.sleep(0.02)
+
+    async def test_full_serial_lane_stops_testing_accounts_after_the_last_slot(self):
+        checks = 0
+
+        class CountedDeadline(float):
+            def __le__(self, now):
+                nonlocal checks
+                checks += 1
+                return super().__le__(now)
+
+        accounts = [GenerationAccount(id=str(index)) for index in range(4)]
+        self.scheduler = GenerationScheduler(accounts=accounts, executor=self.blocking_executor)
+        for account in accounts:
+            self.scheduler._account_state[account.id]["cooldownUntil"] = CountedDeadline(0)
+        await self.scheduler.submit_many(self.task(str(i), parallel=False) for i in range(500))
+        # Drive one pass before yielding to the dispatcher. Each account has
+        # one slot, then a single empty candidate search suffices for the tail.
+        self.scheduler._dispatch_pass()
+        self.assertEqual(self.scheduler.active_run_ids(), ["0", "1", "2", "3"])
+        self.assertLessEqual(checks, len(accounts) * (len(accounts) + 1))
+        checks = 0
+        self.scheduler._dispatch_pass()
+        self.assertLessEqual(checks, len(accounts))
+
+    async def test_saturated_lane_still_finds_late_holder_when_account_returns(self):
+        online = asyncio.Event()
+        resumed = asyncio.Event()
+
+        async def execute(task, account):
+            self.running.setdefault(account.id, []).append(task.run_id)
+            resumed.set()
+            await self.release.wait()
+
+        self.scheduler = GenerationScheduler(
+            accounts=[GenerationAccount(id="a")],
+            executor=execute,
+            availability_predicate=lambda account: online.is_set(),
+            task_slot_holder=lambda task: "a" if task.run_id == "paid" else None,
+            parallel_account_limit=1,
+            dispatch_interval_seconds=0.05,
+        )
+        await self.scheduler.submit_many([self.task("fresh"), self.task("cancel"), self.task("paid")])
+        self.scheduler._dispatch_pass()
+        self.assertEqual(self.scheduler.active_run_ids(), [])
+        self.assertTrue(self.scheduler.cancel_run("cancel"))
+        online.set()
+        await asyncio.wait_for(resumed.wait(), timeout=2)
+        self.assertEqual(self.running, {"a": ["paid"]})
+        self.assertEqual(self.scheduler.queue_details("fresh")["runQueued"], 1)
+        self.release.set()
+        await self.scheduler.wait_idle(timeout=2)
+        self.assertEqual(self.running, {"a": ["paid", "fresh"]})
+        self.assertEqual(self.scheduler.snapshot()["completed"], 2)
 
     async def test_parallel_lane_respects_the_account_limit_and_balances_accounts(self):
         self.scheduler = GenerationScheduler(

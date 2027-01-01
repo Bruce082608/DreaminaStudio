@@ -52,6 +52,34 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
     def assert_clean(self):
         self.assertEqual(list(upload_service.staging_directory().glob('upload-*.part')), [])
 
+    def test_video_snapshot_copies_exact_bytes_across_chunk_boundaries(self):
+        chunk = upload_service.CHUNK_BYTES
+        path = self.root / "input.mp4"
+        for size in (0, 7, chunk - 1, chunk, chunk + 1, 2 * chunk + 37):
+            with self.subTest(size=size):
+                data = (bytes(range(256)) * (size // 256 + 1))[:size]
+                path.write_bytes(data)
+                output = io.BytesIO()
+                digest, identity = upload_service.fingerprint_video(path, output)
+                self.assertEqual(output.getvalue(), data)
+                self.assertEqual(identity, upload_service.video_file_identity(path))
+                self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+
+    def test_video_snapshot_refuses_short_io_even_when_file_metadata_is_unchanged(self):
+        path = self.root / "input.mp4"
+        path.write_bytes(b"full-input")
+        for data in (b"short", b"full-input-extra"):
+            with self.subTest(data=data), patch.object(Path, "open", return_value=io.BytesIO(data)):
+                with self.assertRaises(OSError):
+                    upload_service.fingerprint_video(path)
+
+        class ShortWrite(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:-1])
+
+        with self.assertRaises(OSError):
+            upload_service.fingerprint_video(path, ShortWrite())
+
     def test_iso_media_brands_are_scoped_to_ftyp(self):
         for brands, mime in [
             (b'heicmif1heic', 'image/heic'), (b'mif1heixmiaf', 'image/heic'),
@@ -283,6 +311,37 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(StateStore(self.store.database_path).get_uploaded_reference('legacy')['sizeBytes'], len(PNG))
         self.assertEqual(restored.database_info()['user_version'], 15)
 
+    def test_upload_session_rotation_before_admission_publishes_nothing_and_allows_a_fresh_retry(self):
+        client = TestClient(main.app)
+        self.addCleanup(client.close)
+        accept = self.store.accept_uploaded_reference
+        files = {"image": ("reference.png", PNG, "image/png")}
+
+        def rotate_then_accept(*args, **kwargs):
+            self.store.update_user_metadata(self.user.id, increments=["tokenVersion"])
+            return accept(*args, **kwargs)
+
+        for path in ("/agent/uploads", "/agent/assets"):
+            with self.subTest(path=path):
+                original = self.store.list_uploaded_references()
+                cache = dict(runtime_state.uploaded_references)
+                existing = set(app_config.UPLOADS_DIR.rglob("*.png"))
+                version = self.store.get_user(user_id=self.user.id).get("tokenVersion", 0)
+                headers = {"Authorization": f"Bearer {main.create_auth_token(self.user.email, version)}",
+                           "Idempotency-Key": "rotating-upload"}
+                with patch.object(self.store, "accept_uploaded_reference", side_effect=rotate_then_accept):
+                    response = client.post(path, headers=headers, files=files)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(self.store.list_uploaded_references(), original)
+                self.assertEqual(runtime_state.uploaded_references, cache)
+                self.assertEqual(set(app_config.UPLOADS_DIR.rglob("*.png")), existing)
+                self.assert_clean()
+                headers["Authorization"] = f"Bearer {main.create_auth_token(self.user.email, version + 1)}"
+                fresh = client.post(path, headers=headers, files=files)
+                self.assertEqual(fresh.status_code, 200, fresh.text)
+                retry = client.post(path, headers=headers, files=files)
+                self.assertEqual(retry.json()["id"], fresh.json()["id"])
+
     async def test_http_retries_and_asset_rename_keep_idempotency(self):
         client = TestClient(main.app)
         self.addCleanup(client.close)
@@ -326,12 +385,19 @@ class AtomicUploadTest(unittest.IsolatedAsyncioTestCase):
         active, writer = upload_service.create_staging_file()
         old = upload_service.staging_directory() / 'upload-old.part'
         recent = upload_service.staging_directory() / 'upload-recent.part'
+        abandoned = upload_service.staging_directory() / 'upload-upscale-fixture.part.mp4'
+        unrelated = upload_service.staging_directory() / 'upload-unrelated.part.txt'
         old.write_bytes(b'x')
         recent.write_bytes(b'x')
         yesterday = time.time() - 90000
+        for path in (abandoned, unrelated):
+            path.write_bytes(b'x')
+            os.utime(path, (yesterday, yesterday))
         os.utime(active, (yesterday, yesterday))
         os.utime(old, (yesterday, yesterday))
-        self.assertEqual(upload_service.cleanup_staging_files(), 1)
+        self.assertEqual(upload_service.cleanup_staging_files(), 2)
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(unrelated.exists())
         self.assertTrue(active.exists())
         self.assertTrue(recent.exists())
         writer.close()

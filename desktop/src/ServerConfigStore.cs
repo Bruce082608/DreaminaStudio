@@ -12,6 +12,8 @@ namespace DreaminaStudio.Desktop
     {
         public string ServerUrl;
         public string ApiPrefix;
+        // Process-local identity of this routing decision. Never persisted.
+        public string RouteId;
         public string DownloadDir;
         public bool DarkTheme;
         public int WindowWidth;
@@ -53,16 +55,19 @@ namespace DreaminaStudio.Desktop
         private static readonly object SyncLock = new object();
         private readonly string _configPath;
         private DesktopConfig _config;
+        internal event Action<DesktopConfig> ServerChanged;
 
-        public ServerConfigStore()
-        {
-            string appData = Path.Combine(
+        public ServerConfigStore() : this(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "DreaminaStudio"
-            );
+            )) { }
+
+        internal ServerConfigStore(string appData)
+        {
             Directory.CreateDirectory(appData);
             _configPath = Path.Combine(appData, "desktop_config.json");
             _config = LoadInternal();
+            _config.RouteId = Guid.NewGuid().ToString("N");
         }
 
         public string GetAppDataRoot()
@@ -98,6 +103,7 @@ namespace DreaminaStudio.Desktop
                 {
                     ServerUrl = _config.ServerUrl,
                     ApiPrefix = _config.ApiPrefix,
+                    RouteId = _config.RouteId,
                     DownloadDir = _config.DownloadDir,
                     DarkTheme = _config.DarkTheme,
                     WindowWidth = _config.WindowWidth,
@@ -118,11 +124,17 @@ namespace DreaminaStudio.Desktop
             string normalizedPrefix = NormalizeApiPrefix(rawPrefix, normalizedUrl);
             lock (SyncLock)
             {
-                _config.ServerUrl = normalizedUrl;
-                _config.ApiPrefix = normalizedPrefix;
-                SaveInternal(_config);
+                if (_config.ServerUrl == normalizedUrl && _config.ApiPrefix == normalizedPrefix)
+                    return GetSnapshot();
+                DesktopConfig replacement = GetSnapshot();
+                replacement.RouteId = Guid.NewGuid().ToString("N");
+                replacement.ServerUrl = normalizedUrl;
+                replacement.ApiPrefix = normalizedPrefix;
+                SaveInternal(replacement, true);
+                _config = replacement;
+                if (ServerChanged != null) ServerChanged(GetSnapshot());
+                return GetSnapshot();
             }
-            return GetSnapshot();
         }
 
         public void SetDownloadDir(string dir)
@@ -349,8 +361,9 @@ namespace DreaminaStudio.Desktop
             }
         }
 
-        private void SaveInternal(DesktopConfig cfg)
+        private void SaveInternal(DesktopConfig cfg, bool required = false)
         {
+            string pending = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 var map = new Dictionary<string, object>
@@ -369,11 +382,16 @@ namespace DreaminaStudio.Desktop
                     { "autoCheckUpdates", cfg.AutoCheckUpdates },
                 };
                 var ser = new JavaScriptSerializer();
-                File.WriteAllText(_configPath, ser.Serialize(map));
+                File.WriteAllText(pending, ser.Serialize(map));
+                if (File.Exists(_configPath)) File.Replace(pending, _configPath, null);
+                else File.Move(pending, _configPath);
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore disk write failures on restricted paths.
+                try { File.Delete(pending); } catch { }
+                // Window preferences remain best effort. A failed server
+                // selection must leave the active route and saved URL intact.
+                if (required) throw new InvalidOperationException("保存服务器配置失败，仍连接原服务器。", ex);
             }
         }
     }

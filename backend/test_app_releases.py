@@ -6,11 +6,11 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, main
+from backend import app_config, app_release_service as releases, main
 
 
 def build_fake_apk(payload: bytes = b"fake-dex-bytes", include_manifest: bool = True) -> bytes:
@@ -86,6 +86,185 @@ class AppReleasesTest(unittest.TestCase):
 
     def _headers(self, email: str) -> dict:
         return {"Authorization": f"Bearer {main.create_auth_token(email)}"}
+
+    def _publish_apk(self, headers=None, version=2, apk=None):
+        return self.client.post(
+            "/admin/app-releases/android",
+            headers=headers or self._headers(self.admin.email),
+            data={"versionCode": str(version), "versionName": f"1.{version}"},
+            files={"apk": ("test.apk", apk or build_fake_apk(), "application/octet-stream")},
+        )
+
+    def test_admin_revoked_while_checking_a_package_cannot_publish(self):
+        for index, (platform, field, blob, validator) in enumerate((
+            ("android", "apk", build_fake_apk(), "_validate_apk_archive"),
+            ("desktop", "exe", b"MZ" + b"test" * 128, "_validate_exe_binary"),
+            ("desktop/macos", "dmg", build_fake_dmg(), "_validate_macos_package"),
+        )):
+            with self.subTest(platform=platform):
+                original = getattr(releases, validator)
+
+                def revoke(*args):
+                    original(*args)
+                    app_config.get_state_store().update_user_metadata(self.admin.id, increments=("tokenVersion",))
+
+                with patch.object(releases, validator, side_effect=revoke) as check:
+                    result = self.client.post(
+                        f"/admin/app-releases/{platform}",
+                        headers={"Authorization": f"Bearer {main.create_auth_token(self.admin.email, index)}"},
+                        data={"versionCode": "2", "versionName": "1.2"},
+                        files={field: (f"test.{field}", blob, "application/octet-stream")},
+                    )
+                check.assert_called_once()
+                self.assertEqual(result.status_code, 401, result.text)
+                self.assertEqual(list(app_config.APP_RELEASES_DIR.iterdir()), [])
+
+    def test_rotated_ci_key_cannot_publish_an_in_flight_upload(self):
+        headers = {"X-Release-Token": app_config.APP_RELEASE_UPLOAD_TOKEN}
+
+        def rotate(_):
+            app_config.APP_RELEASE_UPLOAD_TOKEN = "rotated-during-ci-upload"
+
+        with patch.object(releases, "_validate_apk_archive", side_effect=rotate):
+            result = self._publish_apk(headers=headers)
+        self.assertEqual(result.status_code, 401, result.text)
+        self.assertEqual(list(app_config.APP_RELEASES_DIR.iterdir()), [])
+
+    def test_late_apk_publication_cannot_erase_a_concurrent_web_update(self):
+        self._populate_web_dist()
+
+        def publish_web(_):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+
+        with patch.object(releases, "_validate_apk_archive", side_effect=publish_web):
+            stale = self._publish_apk()
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(list(app_config.APP_RELEASES_DIR.iterdir()), [])
+        fresh = self._publish_apk()
+        self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.assertEqual(fresh.json()["otaCurrent"]["bundleVersion"], 1)
+        self.assertEqual(fresh.json()["current"]["versionCode"], 2)
+
+    def test_failed_release_write_leaves_only_the_previous_public_package(self):
+        package = build_fake_apk()
+        previous = self._publish_apk(apk=package)
+        self.assertEqual(previous.status_code, 200)
+        filename = previous.json()["current"]["fileName"]
+        with patch.object(app_config.get_state_store(), "set_metadata", side_effect=OSError("no space")):
+            with self.assertRaisesRegex(OSError, "no space"):
+                self._publish_apk(version=3)
+            with self.assertRaisesRegex(OSError, "no space"):
+                self._publish_apk(version=2, apk=package)
+        self.assertEqual([p.name for p in app_config.APP_RELEASES_DIR.iterdir()], [filename])
+        self.assertEqual(self.client.get("/app/android/latest").json()["latest"]["versionCode"], 2)
+        self.assertEqual(self.client.get(f"/app/android/download/{filename}").status_code, 200)
+
+    def test_uncommitted_package_stays_private_and_outside_the_pruning_set(self):
+        app_config.APP_RELEASES_DIR.mkdir()
+        orphan = app_config.APP_RELEASES_DIR / "interrupted.apk"
+        orphan.write_bytes(build_fake_apk())
+        self.assertEqual(self.client.get("/app/android/download/interrupted.apk").status_code, 404)
+        first = self._publish_apk().json()["current"]["fileName"]
+        for version in range(3, 6):
+            self.assertEqual(self._publish_apk(version=version).status_code, 200)
+        self.assertFalse((app_config.APP_RELEASES_DIR / first).exists())
+        self.assertTrue(orphan.is_file())
+        self.assertEqual(len(list(app_config.APP_RELEASES_DIR.iterdir())), 4)
+
+    def test_cloud_build_rechecks_admin_before_dispatch(self):
+        client = AsyncMock()
+
+        async def demote():
+            app_config.get_state_store().update_user_role(self.admin.id, "user")
+            return client
+
+        client.__aenter__.side_effect = demote
+        with (
+            patch.object(app_config, "GITHUB_RELEASE_TOKEN", "synthetic"),
+            patch.object(app_config, "GITHUB_RELEASE_REPO", "test/local"),
+            patch.object(releases.httpx, "AsyncClient", return_value=client),
+        ):
+            result = self.client.post(
+                "/admin/app-releases/desktop/cloud-build",
+                headers=self._headers(self.admin.email), json={"versionName": "2.0"},
+            )
+        client.post.assert_not_awaited()
+        self.assertEqual(result.status_code, 403, result.text)
+
+    def test_ota_package_checks_publisher_role_after_zipping(self):
+        self._populate_web_dist()
+        stream = releases._stream_web_dist
+
+        def demote(root, files, archive=None):
+            result = stream(root, files, archive)
+            if archive:
+                app_config.get_state_store().update_user_role(self.admin.id, "user")
+            return result
+
+        with patch.object(releases, "_stream_web_dist", demote):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+        self.assertEqual(result.status_code, 403, result.text)
+        self.assertEqual(list(app_config.APP_OTA_DIR.iterdir()), [])
+
+    def test_ota_does_not_publish_a_mixed_build_if_files_change_during_packaging(self):
+        self._populate_web_dist()
+        collect = releases._collect_web_dist_files
+
+        def replace_dist(*args, **kwargs):
+            result = collect(*args, **kwargs)
+            self._populate_web_dist("<html>v2</html>")
+            return result
+
+        with patch.object(releases, "_collect_web_dist_files", side_effect=replace_dist):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(list(app_config.APP_OTA_DIR.iterdir()), [])
+        self.assertIsNone(releases.get_admin_android_release_state()["otaCurrent"])
+
+    def test_ota_skips_files_resolving_outside_the_distribution_root(self):
+        self._populate_web_dist()
+        root = app_config.WEB_DIST_DIR.resolve()
+        linked = root / "linked.txt"
+        linked.write_text("placeholder")
+        outside = self.data_dir / "other.txt"
+        outside.write_text("not a web asset")
+        resolve = Path.resolve
+
+        # Simulate a mounted link also on Windows hosts without symlink privileges.
+        def resolve_link(path, *args, **kwargs):
+            return outside if path == linked else resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", resolve_link):
+            result = self.client.post(
+                "/admin/app-releases/android/ota/publish-live",
+                headers=self._headers(self.admin.email), json={},
+            )
+        self.assertEqual(result.status_code, 200, result.text)
+        with zipfile.ZipFile(app_config.APP_OTA_DIR / result.json()["otaCurrent"]["fileName"]) as archive:
+            self.assertEqual(sorted(archive.namelist()), ["assets/index-abc.js", "index.html"])
+
+    def test_ota_rollback_rejects_an_incomplete_bundle(self):
+        self._populate_web_dist()
+        headers = self._headers(self.admin.email)
+        root = "/admin/app-releases/android/ota/"
+        v1 = self.client.post(root + "publish-live", headers=headers, json={}).json()["otaCurrent"]
+        self._populate_web_dist("<html>v2</html>")
+        v2 = self.client.post(root + "publish-live", headers=headers, json={}).json()["otaCurrent"]
+        (app_config.APP_OTA_DIR / v1["fileName"]).write_bytes(b"incomplete")
+        rollback = self.client.post(root + "rollback", headers=headers, json={"bundleVersion": 1})
+        self.assertEqual(rollback.status_code, 409, rollback.text)
+        self.assertEqual(releases.get_admin_android_release_state()["otaCurrent"], v2)
+        self.assertEqual(len(list(app_config.APP_OTA_DIR.iterdir())), 2)
 
     def test_public_latest_empty_initially(self):
         resp = self.client.get("/app/android/latest?currentVersionCode=1")

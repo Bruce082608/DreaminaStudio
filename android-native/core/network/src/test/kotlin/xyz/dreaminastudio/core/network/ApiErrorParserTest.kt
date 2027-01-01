@@ -8,6 +8,15 @@ import org.junit.Test
 
 class ApiErrorParserTest {
     @Test
+    fun `accepts a positive revised quote only on a price conflict`() {
+        fun parse(code: Int, value: String) =
+            ApiErrorParser.parse(code, null, mapOf("x-required-credits" to value)).requiredCredits
+        assertEquals(17, parse(409, "17"))
+        assertNull(parse(503, "17"))
+        for (bad in listOf("0", "-1", "1.2", "2147483648")) assertNull(parse(409, bad))
+    }
+
+    @Test
     fun `does not expose raw serialization failures to the interface`() {
         val error = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 0")
         assertEquals("无法读取服务器数据，请刷新重试", ApiErrorParser.parseThrowable(error).message)

@@ -19,6 +19,7 @@ const agentStageLabels = {
   local_generating: '本地 ComfyUI 正在生成视频',
   provider_retrying: '生成服务繁忙，正在自动重试',
   manual_reconciliation: '提交结果待人工核对',
+  manual_refunded: '核实未交付，积分已退回',
   result_ready: '正在整理视频结果',
   completed: '视频片段已全部返回',
   failed: '任务处理失败',

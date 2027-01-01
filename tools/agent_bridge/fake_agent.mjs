@@ -10,32 +10,92 @@ const modes = {
   id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: startMode,
   options: [{ value: 'default', name: 'Manual' }, { value: 'bypassPermissions', name: 'Bypass permissions' }],
 };
+const harness = process.argv.includes('--harness');
+const configOptions = harness ? [
+  { id: 'model', type: 'select', category: 'model', currentValue: 'api-flash', options: [
+    { group: 'deepseek-official', name: 'DeepSeek API', options: [{ name: 'API Flash', value: 'api-flash' }] },
+    { group: 'deepseek-account', name: 'DeepSeek Account', options: [
+      { name: 'DeepSeek-V4-Pro', value: 'account-pro' }, { name: 'DeepSeek-V4.1-Flash', value: 'account-flash' },
+    ] },
+  ] },
+  { id: 'reasoning_effort', type: 'select', category: 'thought_level', currentValue: 'high',
+    options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }] },
+] : [modes];
+const settings = new Map();
+function settingsOf(sessionId) {
+  if (!settings.has(sessionId)) settings.set(sessionId, structuredClone(configOptions));
+  return settings.get(sessionId);
+}
 const sessions = new Map([['old-1', { cwd: process.cwd(), title: '桌面上的旧对话' }]]);
 const waiting = new Map();
 let nextId = 1000;
 let nextSession = 1;
+let forms = false;
+const steerable = process.argv.includes('--steering');
+
+function ask(sessionId, scenario) {
+  if (!forms) throw new Error('client did not advertise form elicitation');
+  const id = ++nextId;
+  const async = scenario !== 'ask';
+  const message = '希望这次做到哪一步？';
+  const options = ['只准备分镜', '试做第一段', '制作完整成片'];
+  if (async) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text(message + '\n\n- ' + options.join('\n- ')) });
+  const reply = new Promise((resolve) => waiting.set(id, resolve));
+  write({ id, method: 'elicitation/create', params: {
+    mode: 'form', sessionId, message,
+    ...(async && { _meta: { codex: { delivery: 'async' } } }),
+    requestedSchema: { type: 'object', required: async ? [] : ['question_0'], properties: {
+      question_0: { type: 'string', title: message, oneOf: [...options, 'None of the above'].map((label) => ({ const: label, title: label })) },
+      question_0_note: { type: 'string', _meta: { codex: { role: 'user_note', questionId: 'question_0' } } },
+    } },
+  } });
+  if (scenario === 'withdraw') write({ method: '$/cancel_request', params: { requestId: id } });
+  return reply;
+}
 
 const handlers = {
-  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: canLoad, promptCapabilities: { image: true }, sessionCapabilities: { list: {}, resume: {}, close: {} } } }),
+  initialize: ({ clientCapabilities }) => {
+    forms = !!clientCapabilities.elicitation?.form;
+    return { protocolVersion: 1, _meta: { steering: { supported: steerable } },
+      agentCapabilities: { loadSession: canLoad, promptCapabilities: { image: true }, sessionCapabilities: { list: {}, resume: {}, close: {} } } };
+  },
   'session/list': () => ({ sessions: [...sessions].map(([sessionId, session]) => ({ sessionId, ...session, updatedAt: '2026-12-20T00:00:00Z' })) }),
   'session/new': ({ cwd }) => {
     const sessionId = `new-${nextSession}`;
     nextSession += 1;
     sessions.set(sessionId, { cwd, title: '' });
-    return { sessionId, configOptions: [modes] };
+    return { sessionId, configOptions: settingsOf(sessionId) };
   },
   'session/load': ({ sessionId }) => {
     update(sessionId, { sessionUpdate: 'user_message_chunk', content: text('之前的问题') });
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text('之前的') });
     update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text('回答') });
-    return { configOptions: [modes] };
+    return { configOptions: settingsOf(sessionId) };
   },
-  'session/resume': () => ({ configOptions: [modes] }),
+  'session/resume': ({ sessionId }) => ({ configOptions: settingsOf(sessionId) }),
   'session/close': () => ({}),
-  'session/set_config_option': ({ value }) => { modes.currentValue = value; return { configOptions: [modes] }; },
+  'session/set_config_option': ({ sessionId, configId, value }) => {
+    settingsOf(sessionId).find((entry) => entry.id === configId).currentValue = value;
+    return { configOptions: settingsOf(sessionId) };
+  },
+  '_session/steering': ({ sessionId, prompt, _meta }) => {
+    if (!steerable || _meta?.steering?.idleBehavior !== 'promptRequired') throw new Error('invalid steering request');
+    if (prompt[0].text === 'busy') return { outcome: 'promptRequired' };
+    if (prompt[0].text === 'reject') throw new Error('steering rejected');
+    setTimeout(() => update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text('补充：' + prompt[0].text) }), 15);
+    return { outcome: 'injected' };
+  },
   'session/prompt': async ({ sessionId, prompt }) => {
     const said = prompt.filter(({ type }) => type === 'text').map((part) => part.text).join('');
     if (said === 'crash') process.exit(3);
+    if (['ask', 'async', 'withdraw', 'later'].includes(said)) {
+      const response = ask(sessionId, said);
+      if (said !== 'later') {
+        const result = await response;
+        if (result) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text(JSON.stringify(result)) });
+      }
+      return { stopReason: 'end_turn' };
+    }
     if (said === 'login') throw Object.assign(new Error('Authentication required'), { code: -32000 });
     if (said === 'wait') return new Promise((resolve) => { waiting.set(`cancel-${sessionId}`, () => resolve({ stopReason: 'cancelled' })); });
     if (said.startsWith('run ')) {

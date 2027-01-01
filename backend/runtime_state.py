@@ -21,7 +21,9 @@ except ImportError:  # pragma: no cover - flat layout fallback
 shots_db: Dict[str, Shot] = {}
 active_workers = []
 agent_runs: Dict[str, AgentRun] = {}
-agent_run_idempotency: Dict[str, str] = {}
+# Keep the same two-column identity as SQLite, including imported IDs and
+# client-supplied keys that can themselves contain separators.
+agent_run_idempotency: Dict[tuple[str, str], str] = {}
 agent_submission_lock = asyncio.Lock()
 uploaded_references: Dict[str, UploadedReference] = {}
 _data_lock = threading.RLock()
@@ -42,6 +44,13 @@ MAX_CACHED_TERMINAL_RUNS = 200
 MAX_CACHED_IDEMPOTENCY_KEYS = 2000
 
 
+def refund_pending(run: AgentRun) -> bool:
+    return bool(
+        run.status == "failed" and run.stage != "manual_reconciliation"
+        and run.creditChargedAt and not run.creditRefundedAt and run.creditCost > 0
+    )
+
+
 def evict_terminal_run_cache(
     *,
     protected_run_ids=None,
@@ -57,6 +66,7 @@ def evict_terminal_run_cache(
             (run_id, run)
             for run_id, run in agent_runs.items()
             if getattr(run, "status", None) not in ACTIVE_CACHE_RUN_STATUSES and run_id not in protected
+            and not refund_pending(run)
         ]
         evicted = 0
         if len(terminal) > limit_runs:
@@ -66,7 +76,7 @@ def evict_terminal_run_cache(
                 for scene in getattr(run, "scenes", ()) or ():
                     shots_db.pop(scene.id, None)
                 if getattr(run, "idempotencyKey", None):
-                    agent_run_idempotency.pop(f"{run.userId}:{run.idempotencyKey}", None)
+                    agent_run_idempotency.pop((run.userId, run.idempotencyKey), None)
                 evicted += 1
         if len(agent_run_idempotency) > limit_keys:
             for key, target_run_id in list(agent_run_idempotency.items()):

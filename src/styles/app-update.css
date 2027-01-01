@@ -445,7 +445,7 @@
 .app-ota-banner-copy small {
   overflow: hidden;
   color: var(--studio-muted);
-  font-size: 0.7rem;
+  font-size: var(--dt-note, 0.7rem);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

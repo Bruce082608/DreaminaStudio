@@ -6,7 +6,6 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -27,13 +26,17 @@ namespace DreaminaStudio.Desktop
         private const long MaxUnzippedBytes = 120L * 1024L * 1024L;
         private const int MaxUnconfirmedBoots = 2;
 
-        private readonly string _appDataRoot;
-        private readonly string _bundlesDir;
-        private readonly string _tmpDir;
-        private readonly string _statePath;
+        private readonly ServerConfigStore _settings;
+        private int _nativeVersion;
+        private string _routeId;
+        private bool _storageUnavailable;
+        private string _appDataRoot;
+        private string _bundlesDir;
+        private string _tmpDir;
+        private string _statePath;
         private readonly object _stateLock = new object();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
-        private int _downloading;
+        private volatile object _download;
 
         private volatile int _activeVersion;
         private volatile string _activeLabel = "";
@@ -48,23 +51,31 @@ namespace DreaminaStudio.Desktop
             public string ActiveSha;
             public int ConfirmedVersion;
             public string ConfirmedLabel;
+            public string ConfirmedSha;
             public int PendingVersion;
             public string PendingLabel;
             public string PendingSha;
             public int BootAttempts;
         }
 
-        public DesktopOtaManager(string appDataRoot)
+        public DesktopOtaManager(ServerConfigStore settings)
         {
-            _appDataRoot = appDataRoot;
-            _bundlesDir = Path.Combine(_appDataRoot, "ota_bundles");
-            _tmpDir = Path.Combine(_appDataRoot, "ota_tmp");
-            _statePath = Path.Combine(_appDataRoot, "ota_state.json");
+            _settings = settings;
+            _settings.ServerChanged += SelectServer;
+        }
+
+        public void RequireRoute(string documentRoute, string requestRoute)
+        {
+            lock (_stateLock)
+            {
+                if (documentRoute != _routeId || (!string.IsNullOrEmpty(requestRoute) && requestRoute != _routeId))
+                    throw new InvalidOperationException("服务器已切换，请重新检查热更新。");
+            }
         }
 
         public int ActiveVersion
         {
-            get { return _activeVersion; }
+            get { lock (_stateLock) return HasActiveBundleLocked() ? _activeVersion : 0; }
         }
 
         public string ActiveLabel
@@ -83,6 +94,7 @@ namespace DreaminaStudio.Desktop
             {
                 lock (_stateLock)
                 {
+                    if (_storageUnavailable) return 0;
                     OtaState st = LoadStateLocked();
                     return st.PendingVersion > 0 && HasValidBundle(st.PendingVersion) ? st.PendingVersion : 0;
                 }
@@ -95,6 +107,7 @@ namespace DreaminaStudio.Desktop
             {
                 lock (_stateLock)
                 {
+                    if (_storageUnavailable) return "";
                     OtaState st = LoadStateLocked();
                     if (st.PendingVersion > 0 && HasValidBundle(st.PendingVersion))
                     {
@@ -107,66 +120,101 @@ namespace DreaminaStudio.Desktop
 
         public void PrepareOnStartup(int currentNativeVersionCode)
         {
+            _nativeVersion = currentNativeVersionCode;
+            SelectServer(_settings.GetSnapshot());
+        }
+
+        private void SelectServer(DesktopConfig config)
+        {
             lock (_stateLock)
             {
-                OtaState st = LoadStateLocked();
-                if (st.NativeVersionCode != currentNativeVersionCode)
-                {
-                    ResetLocked(st, currentNativeVersionCode);
-                    return;
-                }
-
-                if (st.PendingVersion > 0 && HasValidBundle(st.PendingVersion))
-                {
-                    st.ActiveVersion = st.PendingVersion;
-                    st.ActiveLabel = st.PendingLabel ?? "";
-                    st.ActiveSha = st.PendingSha ?? "";
-                    st.PendingVersion = 0;
-                    st.PendingLabel = "";
-                    st.PendingSha = "";
-                    st.BootAttempts = 1;
-                    SaveStateLocked(st);
-                }
-                else if (st.ActiveVersion > 0 && st.ActiveVersion != st.ConfirmedVersion)
-                {
-                    st.BootAttempts += 1;
-                    if (st.BootAttempts > MaxUnconfirmedBoots)
-                    {
-                        if (st.ConfirmedVersion > 0 && HasValidBundle(st.ConfirmedVersion))
-                        {
-                            st.ActiveVersion = st.ConfirmedVersion;
-                            st.ActiveLabel = st.ConfirmedLabel ?? "";
-                            st.BootAttempts = 0;
-                        }
-                        else
-                        {
-                            st.ActiveVersion = 0;
-                            st.ActiveLabel = "";
-                            st.ActiveSha = "";
-                            st.BootAttempts = 0;
-                        }
-                    }
-                    SaveStateLocked(st);
-                }
-
-                if (st.ActiveVersion > 0 && !HasValidBundle(st.ActiveVersion))
-                {
-                    st.ActiveVersion = 0;
-                    st.ActiveLabel = "";
-                    st.ActiveSha = "";
-                    st.BootAttempts = 0;
-                    SaveStateLocked(st);
-                }
-
-                SyncRuntimeFieldsLocked(st);
-                PruneUnusedBundlesLocked(st);
+                // Backend version numbers are local to that server and API prefix.
+                // Legacy root-level bundles lack an owner; leave them untouched and boot embedded assets.
+                string key = config.ServerUrl + "\n" + config.ApiPrefix;
+                using (var sha = SHA256.Create())
+                    _appDataRoot = Path.Combine(_settings.GetAppDataRoot(), "ota", BytesToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(key))));
+                _bundlesDir = Path.Combine(_appDataRoot, "ota_bundles");
+                _tmpDir = Path.Combine(_appDataRoot, "ota_tmp");
+                _statePath = Path.Combine(_appDataRoot, "ota_state.json");
+                _routeId = config.RouteId;
+                _download = null;
+                _activeVersion = 0;
+                _activeLabel = "";
+                _activeDir = _activeDirFull = null;
+                // Configuration is already committed. Cache I/O failures must leave this
+                // server on the embedded UI, never fail the switch or load the old UI.
+                _storageUnavailable = false;
+                try { RestoreSelectedBundleLocked(); }
+                catch (IOException) { _storageUnavailable = true; }
+                catch (UnauthorizedAccessException) { _storageUnavailable = true; }
             }
+        }
+
+        private void RestoreSelectedBundleLocked()
+        {
+            OtaState st = LoadStateLocked();
+            if (st.NativeVersionCode != _nativeVersion)
+            {
+                ResetLocked(st, _nativeVersion);
+                return;
+            }
+
+            if (st.PendingVersion > 0 && HasValidBundle(st.PendingVersion))
+            {
+                st.ActiveVersion = st.PendingVersion;
+                st.ActiveLabel = st.PendingLabel ?? "";
+                st.ActiveSha = st.PendingSha ?? "";
+                st.PendingVersion = 0;
+                st.PendingLabel = "";
+                st.PendingSha = "";
+                st.BootAttempts = 1;
+                SaveStateLocked(st);
+            }
+            else if (st.ActiveVersion > 0 && st.ActiveVersion != st.ConfirmedVersion)
+            {
+                st.BootAttempts += 1;
+                if (st.BootAttempts > MaxUnconfirmedBoots)
+                {
+                    if (st.ConfirmedVersion > 0 && HasValidBundle(st.ConfirmedVersion))
+                    {
+                        st.ActiveVersion = st.ConfirmedVersion;
+                        st.ActiveLabel = st.ConfirmedLabel ?? "";
+                        st.ActiveSha = st.ConfirmedSha ?? "";
+                        st.BootAttempts = 0;
+                    }
+                    else
+                    {
+                        st.ActiveVersion = 0;
+                        st.ActiveLabel = "";
+                        st.ActiveSha = "";
+                        st.BootAttempts = 0;
+                    }
+                }
+                SaveStateLocked(st);
+            }
+
+            if (st.ActiveVersion > 0 && !HasValidBundle(st.ActiveVersion))
+            {
+                st.ActiveVersion = 0;
+                st.ActiveLabel = "";
+                st.ActiveSha = "";
+                st.BootAttempts = 0;
+                SaveStateLocked(st);
+            }
+
+            SyncRuntimeFieldsLocked(st);
+            PruneUnusedBundlesLocked(st);
         }
 
         public byte[] TryReadStaticFile(string lookupPath)
         {
-            string dir = _activeDir;
-            string dirFull = _activeDirFull;
+            return TryReadStaticFile(lookupPath, File.ReadAllBytes);
+        }
+
+        internal byte[] TryReadStaticFile(string lookupPath, Func<string, byte[]> readBytes)
+        {
+            string dir, dirFull, route;
+            lock (_stateLock) { dir = _activeDir; dirFull = _activeDirFull; route = _routeId; }
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(dirFull) || string.IsNullOrEmpty(lookupPath))
             {
                 return null;
@@ -191,7 +239,15 @@ namespace DreaminaStudio.Desktop
                 {
                     return null;
                 }
-                return File.ReadAllBytes(candidate);
+                byte[] data = readBytes(candidate);
+                lock (_stateLock)
+                {
+                    // File I/O is deliberately outside the lock. Discard stale results
+                    // even after switching back to the same service and directory.
+                    if (_routeId != route || !ReferenceEquals(_activeDir, dir) || !HasActiveBundleLocked())
+                        return null;
+                    return data;
+                }
             }
             catch
             {
@@ -221,11 +277,15 @@ namespace DreaminaStudio.Desktop
                 ? ""
                 : expectedSha256.Trim().ToLowerInvariant();
 
+            object attempt = new object();
+            string tmpDir;
             lock (_stateLock)
             {
                 OtaState st = LoadStateLocked();
-                if (_activeVersion == bundleVersion && HasValidBundle(bundleVersion))
+                if (ActiveVersion == bundleVersion)
                 {
+                    if (normalizedExpected.Length > 0 && !string.Equals(normalizedExpected, st.ActiveSha, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("热更新版本号与已启用的内容冲突，请重新检查更新。");
                     return new Dictionary<string, object>
                     {
                         { "status", "ready" },
@@ -250,21 +310,21 @@ namespace DreaminaStudio.Desktop
                         };
                     }
                 }
+                if (_download != null)
+                    throw new InvalidOperationException("热更新正在下载中，请稍候。");
+                _download = attempt;
+                tmpDir = _tmpDir;
             }
 
-            if (Interlocked.CompareExchange(ref _downloading, 1, 0) != 0)
-            {
-                throw new InvalidOperationException("热更新正在下载中，请稍候。");
-            }
-
+            var progress = emitProgress;
+            emitProgress = value => { if (progress != null && _download == attempt) progress(value); };
+            string transfer = Guid.NewGuid().ToString("N");
             string partZip = null;
             string stagingDir = null;
             try
             {
-                Directory.CreateDirectory(_tmpDir);
-                Directory.CreateDirectory(_bundlesDir);
-                partZip = Path.Combine(_tmpDir, "ota-v" + bundleVersion + ".zip.part");
-                SafeDeleteFile(partZip);
+                Directory.CreateDirectory(tmpDir);
+                partZip = Path.Combine(tmpDir, transfer + ".zip.part");
 
                 Emit(emitProgress, "downloading", 0L, -1L, 0, "正在后台下载热更新…");
 
@@ -324,27 +384,45 @@ namespace DreaminaStudio.Desktop
                 }
 
                 Emit(emitProgress, "extracting", downloaded, downloaded, 100, "正在准备热更新资源…");
-                stagingDir = Path.Combine(_tmpDir, "stage-v" + bundleVersion + "-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                stagingDir = Path.Combine(tmpDir, transfer);
                 SafeDeleteDirectory(stagingDir);
                 Directory.CreateDirectory(stagingDir);
 
                 ExtractZipSafe(partZip, stagingDir);
 
-                string finalDir = GetBundleDir(bundleVersion);
                 lock (_stateLock)
                 {
-                    if (_activeVersion != bundleVersion)
+                    if (_download != attempt)
+                        throw new InvalidOperationException("服务器已切换或热更新已重置，请重新检查更新。");
+                    // Never replace a usable package, including a watchdog fallback.
+                    // A damaged registered directory can only be repaired with its original bytes.
+                    // ApplyPendingNow may have changed these roles while the download ran.
+                    OtaState st = LoadStateLocked();
+                    if (st.NativeVersionCode != _nativeVersion || HasValidBundle(bundleVersion) ||
+                        (st.ActiveVersion == bundleVersion && st.ActiveSha != computedSha) ||
+                        (st.PendingVersion == bundleVersion && st.PendingSha != computedSha) ||
+                        (st.ConfirmedVersion == bundleVersion && st.ConfirmedSha != computedSha))
+                        throw new InvalidOperationException("热更新版本与已有内容冲突，请重新检查更新。");
+                    Directory.CreateDirectory(_bundlesDir);
+                    string finalDir = GetBundleDir(bundleVersion);
+                    string previous = Directory.Exists(finalDir) ? stagingDir + ".previous" : null;
+                    if (previous != null) Directory.Move(finalDir, previous);
+                    try
                     {
-                        SafeDeleteDirectory(finalDir);
                         Directory.Move(stagingDir, finalDir);
                         stagingDir = null;
+                        st.PendingVersion = bundleVersion;
+                        st.PendingLabel = safeLabel;
+                        st.PendingSha = computedSha;
+                        SaveStateLocked(st);
                     }
-
-                    OtaState st = LoadStateLocked();
-                    st.PendingVersion = bundleVersion;
-                    st.PendingLabel = safeLabel;
-                    st.PendingSha = computedSha;
-                    SaveStateLocked(st);
+                    catch
+                    {
+                        if (stagingDir == null) SafeDeleteDirectory(finalDir);
+                        if (previous != null) Directory.Move(previous, finalDir);
+                        throw;
+                    }
+                    if (previous != null) SafeDeleteDirectory(previous);
                     PruneUnusedBundlesLocked(st);
                 }
 
@@ -364,7 +442,7 @@ namespace DreaminaStudio.Desktop
                 {
                     SafeDeleteDirectory(stagingDir);
                 }
-                Interlocked.Exchange(ref _downloading, 0);
+                lock (_stateLock) { if (_download == attempt) _download = null; }
             }
         }
 
@@ -387,7 +465,7 @@ namespace DreaminaStudio.Desktop
                     PruneUnusedBundlesLocked(st);
                     return st.ActiveVersion;
                 }
-                return _activeVersion;
+                return ActiveVersion;
             }
         }
 
@@ -397,11 +475,11 @@ namespace DreaminaStudio.Desktop
             {
                 OtaState st = LoadStateLocked();
                 int active = st.ActiveVersion;
-                if (active <= 0)
+                if (active <= 0 || active != ActiveVersion)
                 {
                     return new Dictionary<string, object>
                     {
-                        { "confirmed", true },
+                        { "confirmed", active <= 0 },
                         { "webVersion", 0 },
                     };
                 }
@@ -409,6 +487,7 @@ namespace DreaminaStudio.Desktop
                 {
                     st.ConfirmedVersion = active;
                     st.ConfirmedLabel = st.ActiveLabel ?? "";
+                    st.ConfirmedSha = st.ActiveSha ?? "";
                     st.BootAttempts = 0;
                     SaveStateLocked(st);
                     PruneUnusedBundlesLocked(st);
@@ -432,12 +511,14 @@ namespace DreaminaStudio.Desktop
 
         private void ResetLocked(OtaState st, int nativeVersionCode)
         {
+            _download = null;
             st.NativeVersionCode = nativeVersionCode;
             st.ActiveVersion = 0;
             st.ActiveLabel = "";
             st.ActiveSha = "";
             st.ConfirmedVersion = 0;
             st.ConfirmedLabel = "";
+            st.ConfirmedSha = "";
             st.PendingVersion = 0;
             st.PendingLabel = "";
             st.PendingSha = "";
@@ -494,11 +575,25 @@ namespace DreaminaStudio.Desktop
             catch { }
         }
 
+        private bool HasActiveBundleLocked()
+        {
+            if (_activeVersion <= 0) return false;
+            if (HasValidBundle(_activeVersion)) return true;
+            _activeVersion = 0;
+            _activeLabel = "";
+            _activeDir = _activeDirFull = null;
+            return false;
+        }
+
         private bool HasValidBundle(int version)
         {
-            if (version <= 0) return false;
-            string dir = GetBundleDir(version);
-            return File.Exists(Path.Combine(dir, "index.html"));
+            return version > 0 && HasIndex(GetBundleDir(version));
+        }
+
+        private static bool HasIndex(string directory)
+        {
+            var index = new FileInfo(Path.Combine(directory, "index.html"));
+            return index.Exists && index.Length > 0;
         }
 
         private string GetBundleDir(int version)
@@ -567,7 +662,7 @@ namespace DreaminaStudio.Desktop
                 }
             }
 
-            if (!File.Exists(Path.Combine(stageFull, "index.html")))
+            if (!HasIndex(stageFull))
             {
                 throw new InvalidOperationException("热更新包缺少 index.html，已中止应用。");
             }
@@ -575,6 +670,8 @@ namespace DreaminaStudio.Desktop
 
         private OtaState LoadStateLocked()
         {
+            if (_storageUnavailable)
+                throw new InvalidOperationException("热更新缓存暂时不可用，请检查存储权限和剩余空间后重启客户端。");
             try
             {
                 if (!File.Exists(_statePath))
@@ -592,6 +689,7 @@ namespace DreaminaStudio.Desktop
                     if (map.ContainsKey("activeSha") && map["activeSha"] is string) st.ActiveSha = (string)map["activeSha"];
                     if (map.ContainsKey("confirmedVersion")) st.ConfirmedVersion = Convert.ToInt32(map["confirmedVersion"]);
                     if (map.ContainsKey("confirmedLabel") && map["confirmedLabel"] is string) st.ConfirmedLabel = (string)map["confirmedLabel"];
+                    if (map.ContainsKey("confirmedSha") && map["confirmedSha"] is string) st.ConfirmedSha = (string)map["confirmedSha"];
                     if (map.ContainsKey("pendingVersion")) st.PendingVersion = Convert.ToInt32(map["pendingVersion"]);
                     if (map.ContainsKey("pendingLabel") && map["pendingLabel"] is string) st.PendingLabel = (string)map["pendingLabel"];
                     if (map.ContainsKey("pendingSha") && map["pendingSha"] is string) st.PendingSha = (string)map["pendingSha"];
@@ -616,6 +714,7 @@ namespace DreaminaStudio.Desktop
                 { "activeSha", st.ActiveSha ?? "" },
                 { "confirmedVersion", st.ConfirmedVersion },
                 { "confirmedLabel", st.ConfirmedLabel ?? "" },
+                { "confirmedSha", st.ConfirmedSha ?? "" },
                 { "pendingVersion", st.PendingVersion },
                 { "pendingLabel", st.PendingLabel ?? "" },
                 { "pendingSha", st.PendingSha ?? "" },

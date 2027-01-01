@@ -1,34 +1,27 @@
-/* Windows client (WebView2) chrome and layout.
+/* Desktop client (WebView2 / WKWebView) chrome and layout.
    Every page of the client is a fixed window: a 40px title bar on top and the
    page below it, scrolling inside its own column so scroll bars never run past
-   the caption buttons. Colours come from the studio tokens (theme.css), so
-   light and dark follow the site. `?desktop=1` previews this in a browser. */
+   the caption buttons. Colours, radii and fonts come from desktop-theme.css;
+   desktop-surfaces.css carries them into the pages shared with the website.
+   `?desktop=1` previews this in a browser. */
+
+@import './desktop-theme.css';
+@import './desktop-surfaces.css';
 
 @property --dt-rail-w {
   syntax: '<length>';
   inherits: true;
-  initial-value: 208px;
+  initial-value: 224px;
 }
 
 :root.is-native-desktop {
   --dt-titlebar-h: 40px;
-  --dt-rail-expanded-w: 13rem;
+  /* 14rem in a small window, up to 316px in a large one. */
+  --dt-rail-expanded-w: clamp(14rem, 23.5vw, 19.75rem);
   --dt-rail-w: var(--dt-rail-expanded-w);
-  --dt-chrome: #f7f7f5;
-  --dt-canvas: #ffffff;
-  --dt-chrome-hover: rgb(20 20 18 / 5%);
-  --dt-chrome-press: rgb(20 20 18 / 9%);
-  --dt-canvas-radius: 10px;
   /* Docked panels, drawers and menus measure from the bottom of the header. */
   --studio-header-height: var(--dt-titlebar-h);
   overscroll-behavior: none;
-}
-
-:root.is-native-desktop[data-theme='dark'] {
-  --dt-chrome: #1a1a1d;
-  --dt-canvas: #141417;
-  --dt-chrome-hover: rgb(255 255 255 / 6%);
-  --dt-chrome-press: rgb(255 255 255 / 10%);
 }
 
 :root.is-native-desktop[data-desktop-text-size='90'] {
@@ -55,7 +48,7 @@
   height: 100vh;
   min-height: 0;
   overflow: hidden;
-  background: var(--dt-chrome);
+  background: var(--dt-canvas);
   color: var(--studio-text);
 }
 
@@ -105,10 +98,9 @@
   z-index: 60;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
+  align-items: stretch;
   height: var(--dt-titlebar-h);
-  padding-left: 12px;
-  background: var(--dt-chrome);
+  background: var(--dt-canvas);
   color: var(--studio-text);
   font-size: var(--studio-text-sm);
   user-select: none;
@@ -116,51 +108,72 @@
 }
 
 .dt-titlebar.is-macos {
-  padding-left: 78px;
-  padding-right: 12px;
+  padding-right: 8px;
 }
 
 .dt-titlebar img {
   -webkit-user-drag: none;
 }
 
-.dt-titlebar-left,
+.dt-titlebar-side,
+.dt-titlebar-main,
 .dt-titlebar-right {
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 100%;
 }
 
-.dt-titlebar-left {
-  gap: 6px;
-}
-
-.dt-titlebar-center {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  height: 100%;
-}
-
-.dt-titlebar-right {
+.dt-titlebar-side {
   gap: 4px;
+  padding: 0 7px 0 16px;
+}
+
+/* Over the sidebar the strip takes its width and colour, so both read as one column. */
+.dt-titlebar.has-rail:not(.is-rail-collapsed) .dt-titlebar-side {
+  width: var(--dt-rail-w);
+  border-right: 1px solid var(--dt-hairline);
+  background: var(--dt-chrome);
+}
+
+.dt-titlebar.is-macos .dt-titlebar-side {
+  padding-left: 78px;
+}
+
+/* The traffic lights leave no room for the brand beside the sidebar controls. */
+.dt-titlebar.is-macos.has-rail .dt-titlebar-brand {
+  display: none;
+}
+
+.dt-titlebar.is-macos.has-rail:not(.is-rail-collapsed) .dt-titlebar-side {
+  min-width: 216px;
+}
+
+.dt-titlebar-main {
+  padding-inline: 16px 8px;
+}
+
+.dt-titlebar.is-rail-collapsed .dt-titlebar-main {
+  padding-left: 6px;
+}
+
+.dt-titlebar-right {
+  gap: 2px;
   padding-left: 8px;
 }
 
 .dt-titlebar-brand {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 8px;
-  padding-right: 4px;
+  margin-right: 4px;
   white-space: nowrap;
 }
 
 .dt-titlebar-brand img {
   display: block;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
 }
 
@@ -168,62 +181,49 @@
   color: var(--studio-ink);
   font-size: var(--studio-text-sm);
   font-weight: 600;
-  letter-spacing: -0.005em;
 }
 
 .dt-titlebar-crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  display: block;
   min-width: 0;
-  color: var(--studio-muted);
+  overflow: hidden;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-md);
+  font-weight: 400;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .dt-titlebar-crumb-text {
-  animation: studio-crumb-in 180ms var(--studio-ease-out) backwards;
-}
-
-.dt-titlebar-sep {
-  color: var(--studio-n400);
+  animation: studio-fade-in 180ms var(--studio-ease-out) backwards;
 }
 
 .dt-titlebar-icon,
 .dt-titlebar-back {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--studio-muted);
+  color: var(--studio-text);
   cursor: pointer;
-  transition: background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.dt-titlebar-icon {
-  width: 30px;
-  padding: 0;
+.dt-titlebar-icon,
+.dt-titlebar.has-rail .dt-titlebar-back {
+  width: 28px;
 }
 
-.dt-titlebar-icon-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  animation: studio-pop-in 160ms var(--studio-ease-out) backwards;
-}
-
-.dt-titlebar-back {
-  margin-left: 4px;
+.dt-titlebar:not(.has-rail) .dt-titlebar-back {
+  padding: 0 9px 0 5px;
   font-size: var(--studio-text-sm);
   font-weight: 500;
-}
-
-.dt-titlebar-back svg {
-  transition: transform var(--studio-fast) var(--studio-ease-out);
 }
 
 .dt-titlebar-icon:hover,
@@ -232,35 +232,26 @@
   color: var(--studio-ink);
 }
 
-.dt-titlebar-back:hover svg {
-  transform: translateX(-2px);
-}
-
-.dt-titlebar-icon:active {
-  transform: scale(0.94);
-}
-
+.dt-titlebar-icon:active,
 .dt-titlebar-back:active {
-  transform: scale(0.97);
+  background: var(--dt-chrome-press);
 }
 
 .dt-mode-switch {
   position: relative;
   isolation: isolate;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 2px;
   height: 28px;
-  padding: 2px;
-  margin-left: 2px;
-  border-radius: 9px;
-  background: rgb(20 20 18 / 6%);
-  border: 1px solid rgb(20 20 18 / 5%);
+  margin-left: auto;
+  padding: 1px;
+  border-radius: 8px;
+  background: var(--dt-segment);
 }
 
-:root[data-theme='dark'] .dt-mode-switch {
-  background: rgb(255 255 255 / 7%);
-  border-color: rgb(255 255 255 / 6%);
+.dt-titlebar.is-rail-collapsed .dt-mode-switch {
+  margin-left: 6px;
 }
 
 .dt-mode-switch[data-indicator]::before {
@@ -273,67 +264,54 @@
   height: var(--indicator-h, 0px);
   translate: var(--indicator-x, 0px) var(--indicator-y, 0px);
   border-radius: 7px;
-  background: var(--studio-surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 5%);
+  background: var(--dt-segment-on);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 5%);
   pointer-events: none;
   transition: opacity var(--studio-fast) ease;
 }
 
 .dt-mode-switch[data-indicator='ready']::before {
   transition:
-    translate var(--studio-slow) var(--studio-ease-spring),
-    width var(--studio-slow) var(--studio-ease-spring),
+    translate var(--studio-base) var(--studio-ease-out),
+    width var(--studio-base) var(--studio-ease-out),
     opacity var(--studio-fast) ease;
 }
 
-:root[data-theme='dark'] .dt-mode-switch[data-indicator]::before {
-  background: rgb(255 255 255 / 13%);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 28%);
-}
-
+/* 任务记录 and the other pages belong to neither mode, so the choice steps back. */
 .dt-mode-switch.is-subview[data-indicator]::before {
-  opacity: 0.58;
+  opacity: 0.5;
 }
 
 .dt-mode-switch-btn {
   position: relative;
   z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 10px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 26px;
+  padding: 0;
   border: 0;
   border-radius: 7px;
   background: transparent;
-  color: var(--studio-muted);
-  font-size: 12.5px;
-  font-weight: 500;
+  color: var(--studio-faint);
   line-height: 1;
-  white-space: nowrap;
   cursor: pointer;
   transition: color var(--studio-fast) ease;
 }
 
 .dt-mode-switch-btn svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
 }
 
-.dt-mode-switch-btn:hover {
-  color: var(--studio-ink);
-}
-
+.dt-mode-switch-btn:hover,
 .dt-mode-switch-btn[aria-checked='true'] {
   color: var(--studio-ink);
-  font-weight: 600;
 }
 
 .dt-mode-switch.is-subview .dt-mode-switch-btn[aria-checked='true'] {
   color: var(--studio-muted);
-  font-weight: 500;
 }
 
 /* Web header controls, resized to the bar. The web header rules (workspace.css)
@@ -341,14 +319,14 @@
    specificity to stay flat and even. */
 :root.is-native-desktop .dt-titlebar .theme-toggle,
 :root.is-native-desktop .dt-titlebar .notification-bell {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   min-height: 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
-  color: var(--studio-muted);
+  color: var(--studio-text);
 }
 
 :root.is-native-desktop .dt-titlebar .theme-toggle:hover,
@@ -364,9 +342,16 @@
 }
 
 :root.is-native-desktop .dt-titlebar .theme-toggle svg,
-:root.is-native-desktop .dt-titlebar .notification-bell svg {
-  width: 16px;
-  height: 16px;
+:root.is-native-desktop .dt-titlebar .notification-bell svg,
+.dt-titlebar.has-rail :is(.dt-titlebar-icon, .dt-titlebar-back) svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.5;
+}
+
+.dt-settings-trigger svg {
+  width: 18px;
+  height: 18px;
 }
 
 /* ---------- settings ---------- */
@@ -380,45 +365,36 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--studio-muted);
   cursor: pointer;
-  transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
-}
-
-.dt-settings-trigger svg {
-  transition: transform 240ms var(--studio-ease);
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
 .dt-settings-trigger:hover,
 .dt-settings-trigger[aria-expanded='true'] {
-  border-color: var(--studio-line);
-  background: var(--studio-surface);
+  background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
-.dt-settings-trigger[aria-expanded='true'] svg {
-  transform: rotate(45deg);
-}
-
 .dt-settings-trigger:active {
-  transform: scale(0.94);
+  background: var(--dt-chrome-press);
 }
 
 .dt-account-dot {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 3px;
+  right: 3px;
   width: 8px;
   height: 8px;
   border: 2px solid var(--dt-chrome);
   border-radius: 50%;
-  background: var(--studio-brand);
+  background: var(--dt-working);
   animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
 }
 
@@ -428,12 +404,12 @@
   right: 0;
   z-index: var(--studio-z-menu);
   display: grid;
-  gap: 1px;
+  gap: 0;
   width: min(15rem, calc(100vw - 1.5rem));
   max-height: calc(100vh - 5rem);
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 6px;
+  padding: 5px;
   border: 1px solid var(--studio-line);
   border-radius: 12px;
   background: var(--studio-surface);
@@ -467,10 +443,10 @@
 
 .dt-settings-panel h2 {
   margin: 0;
-  padding: 0.35rem 0.625rem;
-  color: var(--studio-ink);
-  font-size: var(--studio-text-sm);
-  font-weight: 600;
+  padding: 0.35rem 0.5rem 0.25rem;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
 }
 
 .dt-settings-service {
@@ -488,25 +464,23 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 34px;
-  padding: 0.35rem 0.625rem;
+  min-height: 30px;
+  padding: 0.28rem 0.5rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   color: var(--studio-text);
   font-size: var(--studio-text-sm);
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
-  transition: background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
-}
-
-.dt-shell .dt-menu-item:active {
-  transform: scale(0.985);
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
 .dt-menu-item svg {
   flex: none;
+  width: 15px;
+  height: 15px;
   color: var(--studio-muted);
   transition: color var(--studio-fast) ease;
 }
@@ -534,7 +508,7 @@
   width: 7.25rem;
   max-width: 60%;
   padding: 0.25rem 0.35rem;
-  border: 1px solid var(--studio-line-hover);
+  border: 1px solid var(--studio-line);
   border-radius: 6px;
   background: var(--studio-surface);
   color: var(--studio-ink);
@@ -549,13 +523,13 @@
   color: var(--studio-brand-ink);
   font-size: 11px;
   font-style: normal;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .dt-menu-item:hover,
 .dt-menu-item:focus-visible {
-  background: var(--studio-n150);
+  background: var(--dt-chrome-hover);
   outline: none;
 }
 
@@ -570,8 +544,8 @@
 
 .dt-menu-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--studio-line-soft);
+  margin: 5px 8px;
+  background: var(--dt-hairline);
 }
 
 /* ---------- caption buttons (Windows 11) ---------- */
@@ -579,7 +553,7 @@
 .dt-caption {
   display: flex;
   align-self: stretch;
-  margin-left: 4px;
+  margin-left: 6px;
 }
 
 .dt-caption-btn {
@@ -645,18 +619,18 @@
 /* ---------- workspace: title bar, rail and the canvas ---------- */
 
 .workspace-shell.dt-workspace {
-  --dt-composer-width: min(46rem, calc(100% - clamp(2rem, 6%, 4rem)));
+  --dt-composer-width: min(41rem, calc(100% - clamp(2rem, 6%, 4rem)));
   --dt-page-width: min(56rem, calc(100% - clamp(2rem, 6%, 4rem)));
   --dt-dock-bottom: clamp(0.5rem, 1.25vh, 0.875rem);
-  --dt-input-min-height: clamp(3.4rem, 7vh, 4.25rem);
+  --dt-input-min-height: 2.8125rem;
   display: grid;
   grid-template-columns: var(--dt-rail-w) minmax(0, 1fr);
   grid-template-rows: var(--dt-titlebar-h) auto auto minmax(0, 1fr);
   height: 100vh;
   min-height: 0;
   overflow: hidden;
-  background: var(--dt-chrome);
-  transition: --dt-rail-w 240ms var(--studio-ease);
+  background: var(--dt-canvas);
+  transition: --dt-rail-w 200ms var(--studio-ease);
 }
 
 .dt-workspace:has(> .dt-rail.is-collapsed) {
@@ -690,18 +664,17 @@
 }
 
 .dt-workspace > .dt-notices .site-notification-banner {
-  margin: 0 12px 8px 0;
-  border-radius: 10px;
+  margin: 8px 12px 0;
+  border-radius: var(--studio-radius-card);
 }
 
 .workspace-shell.dt-workspace > .workspace-submission-pause {
   grid-column: 2;
   grid-row: 3;
   width: auto;
-  margin: 0 12px 8px 0;
+  margin: 8px 12px 0;
 }
 
-/* The page sits on a canvas inset from the rail and the bar. */
 .workspace-shell.dt-workspace > .workspace-body {
   display: grid;
   grid-column: 2;
@@ -711,9 +684,6 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  border-top: 1px solid var(--studio-line-soft);
-  border-left: 1px solid var(--studio-line-soft);
-  border-top-left-radius: var(--dt-canvas-radius);
   background: var(--dt-canvas);
 }
 
@@ -853,7 +823,8 @@
 }
 
 .workspace-shell.dt-workspace .dt-studio-view.is-idle > :is(.single-clip-stage, .single-clip-stage.is-compact) {
-  padding-bottom: clamp(3rem, calc(50vh - 11rem), 18rem);
+  padding-top: 0;
+  padding-bottom: max(1.5rem, calc(50vh - 8.6875rem));
 }
 
 .workspace-shell.dt-workspace .dt-studio-view.is-active > :is(.single-clip-stage, .single-clip-stage.is-compact) {
@@ -865,61 +836,81 @@
   margin: 0.55rem 0 0;
 }
 
-.workspace-shell.dt-workspace .task-switch {
-  justify-content: flex-start;
-  gap: 0.35rem;
-  margin-bottom: 0.45rem;
+/* The task type menu: 视频 / 图片 on top, their task types as rows below. */
+.workspace-shell.dt-workspace .dt-task-type-menu {
+  width: 13rem;
+  max-height: min(22rem, var(--dropdown-available-height, 60vh));
+  padding: 5px;
 }
 
-/* Reserve the cat's click target only while docked on the composer. */
-@media (min-width: 721px) {
-  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
-    padding-inline-end: calc(60px + 1.45rem);
-  }
+.workspace-shell.dt-workspace .dt-task-type-menu[data-placement='above'] {
+  top: auto;
+  bottom: calc(100% + 0.5rem);
 }
-@media (max-width: 720px) {
-  .workspace-shell.dt-workspace .task-switch:has(+ .single-composer > .workspace-pet:not(.is-floating)) {
-    margin-bottom: 48px;
-  }
-  .workspace-shell.dt-workspace .task-switch + .single-composer:has(> .workspace-pet:not(.is-floating)) {
-    margin-top: 0;
-  }
+
+.workspace-shell.dt-workspace .task-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: start stretch;
+  place-items: stretch;
+  width: 100%;
+  gap: 5px;
+  min-height: 0;
+  margin: 0;
 }
 
 .workspace-shell.dt-workspace .task-kind-toggle {
-  padding: 2px;
-  background: var(--studio-n100);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 1px;
+  border-radius: 8px;
+  background: var(--dt-segment);
 }
 
-.workspace-shell.dt-workspace .task-kind-toggle button,
-.workspace-shell.dt-workspace .single-task-tab {
+.workspace-shell.dt-workspace .task-kind-toggle button {
+  justify-content: center;
   height: 1.75rem;
-  padding: 0 0.68rem;
-  font-size: 0.78rem;
+  padding: 0 0.6rem;
+  border-radius: 7px;
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .task-kind-toggle[data-indicator]::before {
+  border-radius: 7px;
+  background: var(--dt-segment-on);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 5%);
 }
 
 .workspace-shell.dt-workspace .single-task-tabs {
-  justify-content: flex-start;
+  display: grid;
+  justify-content: stretch;
+  gap: 2px;
+  overflow-y: auto;
 }
 
-@media (max-width: 860px) {
-  .workspace-shell.dt-workspace .task-kind-toggle button,
-  .workspace-shell.dt-workspace .single-task-tab {
-    padding-inline: 0.31rem;
-  }
+.workspace-shell.dt-workspace .single-task-tab {
+  justify-content: space-between;
+  height: 2rem;
+  padding: 0 0.55rem;
+  border: 0;
+  border-radius: 7px;
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .single-task-tab:hover:not(:disabled) {
+  background: var(--dt-chrome-hover);
 }
 
 .workspace-shell.dt-workspace .single-task-tabs[data-indicator]::before,
 .workspace-shell.dt-workspace .single-task-tab.active {
-  border-color: transparent;
-  background: var(--studio-n150);
+  border: 0;
+  border-radius: 7px;
+  background: var(--dt-selected);
   color: var(--studio-ink);
   box-shadow: none;
-}
-
-:root.is-native-desktop[data-theme='dark'] .workspace-shell.dt-workspace .single-task-tabs[data-indicator]::before,
-:root.is-native-desktop[data-theme='dark'] .workspace-shell.dt-workspace .single-task-tab.active {
-  background: rgb(255 255 255 / 10%);
 }
 
 .workspace-shell.dt-workspace .single-task-tabs[data-indicator] .single-task-tab.active {
@@ -928,35 +919,46 @@
 
 .workspace-shell.dt-workspace .single-composer {
   position: relative;
-  border: 1px solid var(--studio-line);
-  border-radius: 1.15rem;
-  background: var(--studio-surface);
-  box-shadow: 0 2px 12px rgb(20 20 18 / 4%), 0 1px 2px rgb(20 20 18 / 3%);
-  transition: border-color var(--studio-base) ease, box-shadow var(--studio-base) var(--studio-ease-out);
-}
-
-:root.is-native-desktop[data-theme='dark'] .workspace-shell.dt-workspace .single-composer {
-  box-shadow: 0 4px 18px rgb(0 0 0 / 24%);
+  padding-bottom: 0;
+  border: 1px solid var(--dt-composer-line);
+  border-radius: 0.875rem;
+  background: var(--dt-composer);
+  box-shadow: var(--dt-composer-shadow);
+  transition: border-color var(--studio-fast) ease;
 }
 
 .workspace-shell.dt-workspace .single-composer:focus-within {
-  border-color: var(--studio-line-hover);
-  box-shadow: 0 4px 18px rgb(20 20 18 / 7%), 0 0 0 2px color-mix(in srgb, var(--studio-brand) 12%, transparent);
+  border-color: var(--dt-composer-line-focus);
+  box-shadow: var(--dt-composer-shadow);
 }
 
 .workspace-shell.dt-workspace .single-composer-main {
-  padding: 0.9rem 1.05rem 0.2rem;
+  padding: 0.6875rem 0.9375rem 0;
+  font-size: var(--dt-text-input);
+  line-height: 1.5;
 }
 
 .workspace-shell.dt-workspace .single-composer-main textarea {
   min-height: var(--dt-input-min-height);
   max-height: clamp(8.5rem, 32vh, 18rem);
-  padding-bottom: 0.4rem;
+  padding: 0;
+  font-size: var(--dt-text-input);
+  line-height: 1.5;
+}
+
+.workspace-shell.dt-workspace :is(.single-composer-main, .agent-composer) textarea::placeholder {
+  color: var(--dt-placeholder);
+  opacity: 1;
 }
 
 .workspace-shell.dt-workspace .single-composer-toolbar {
-  gap: 0.35rem;
-  padding: 0.3rem 0.6rem 0.55rem;
+  gap: 0.25rem;
+  padding: 0.4375rem 0.375rem 0.375rem;
+}
+
+/* A flex box, so no line of text adds its own height around the button. */
+.workspace-shell.dt-workspace .single-submit-wrap {
+  display: flex;
 }
 
 .workspace-shell.dt-workspace .single-toolbar-options {
@@ -966,7 +968,7 @@
 .workspace-shell.dt-workspace .single-toolbar-control {
   height: 2rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
   box-shadow: none;
   color: var(--studio-muted);
@@ -987,7 +989,7 @@
 }
 
 .workspace-shell.dt-workspace .single-reference-group {
-  gap: 2px;
+  gap: 0.25rem;
   background: transparent;
   box-shadow: none;
 }
@@ -998,12 +1000,25 @@
 
 .workspace-shell.dt-workspace .single-reference-trigger {
   height: 100%;
-  padding: 0 0.48rem;
+  justify-content: center;
+  min-width: 2rem;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: inherit;
   font: inherit;
+}
+
+.workspace-shell.dt-workspace .single-reference-group .single-reference-trigger > .single-dropdown-trigger-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+/* The words stay in the accessible name; a count shows once something is added. */
+.workspace-shell.dt-workspace .single-reference-group .single-reference-trigger > span,
+.workspace-shell.dt-workspace .single-reference-group .single-reference-trigger:not(.has-items) > strong {
+  display: none;
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger + .single-reference-trigger {
@@ -1015,12 +1030,12 @@
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.has-items {
-  background: var(--studio-brand-soft);
-  color: var(--studio-brand-ink);
+  padding: 0 0.4375rem;
+  background: var(--dt-selected);
 }
 
-.workspace-shell.dt-workspace .single-reference-trigger.has-items .single-dropdown-trigger-icon {
-  color: var(--studio-brand);
+.workspace-shell.dt-workspace .single-reference-group .single-reference-trigger :is(.single-dropdown-trigger-icon, span, strong) {
+  color: var(--studio-text);
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.has-error {
@@ -1029,14 +1044,14 @@
 }
 
 .workspace-shell.dt-workspace .single-reference-trigger.is-open {
-  box-shadow: inset 0 0 0 1px var(--studio-brand-line);
+  box-shadow: inset 0 0 0 1px var(--studio-line-hover);
 }
 
 .workspace-shell.dt-workspace .dt-ref-popover {
   width: min(23.5rem, calc(100vw - 24px));
   grid-template-rows: auto minmax(0, 1fr);
   padding: 0;
-  border-radius: 14px;
+  border-radius: 12px;
 }
 
 .dt-ref-popover-head {
@@ -1066,14 +1081,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dt-ref-popover-add {
+.dt-workspace .dt-ref-popover-add {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
   height: 1.7rem;
   padding: 0 0.6rem;
   border: 1px solid var(--studio-line);
-  border-radius: 999px;
+  border-radius: 7px;
   background: var(--studio-surface);
   color: var(--studio-ink);
   font-size: var(--studio-text-xs);
@@ -1082,16 +1097,16 @@
   transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
-.dt-ref-popover-add:hover:not(:disabled) {
+.dt-workspace .dt-ref-popover-add:hover:not(:disabled) {
   border-color: var(--studio-line-hover);
   background: var(--dt-chrome-hover);
 }
 
-.dt-ref-popover-add:active:not(:disabled) {
+.dt-workspace .dt-ref-popover-add:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.dt-ref-popover-add:disabled {
+.dt-workspace .dt-ref-popover-add:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1111,9 +1126,13 @@
   gap: 0.55rem;
   min-width: 0;
   padding: 0.35rem 0.42rem;
-  border: 1px solid var(--studio-line-soft);
-  border-radius: 10px;
-  background: var(--studio-surface-soft);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.dt-ref-item:hover {
+  background: var(--dt-chrome-hover);
 }
 
 .dt-ref-item-thumb {
@@ -1195,7 +1214,7 @@
   color: var(--studio-danger-ink);
 }
 
-.dt-ref-item-state button {
+.dt-workspace .dt-ref-item-state button {
   padding: 0 4px;
   border: 0;
   border-radius: 4px;
@@ -1232,7 +1251,7 @@
 
 .workspace-shell.dt-workspace .single-dropdown-trigger {
   padding: 0 0.5rem;
-  font-size: var(--studio-text-xs);
+  font-size: var(--studio-text-md);
 }
 
 .workspace-shell.dt-workspace .single-composer:is([data-toolbar-density='compact-params'], [data-toolbar-density='compact-icons']) :is(.single-params-control, .single-dropdown-control.is-model, .single-reference-group) {
@@ -1247,40 +1266,75 @@
   background: var(--dt-chrome-hover);
 }
 
+/* The cost reads as quiet text; the action itself is one small square button. */
 .workspace-shell.dt-workspace .single-submit-button {
+  gap: 0.6rem;
   min-height: 2rem;
-  gap: 0.4rem;
-  padding: 0 0.3rem 0 0.65rem;
-  border-radius: 10px;
+  padding: 0;
+  border-radius: 9px;
+  background: transparent;
   box-shadow: none;
 }
 
+/* The website fills the whole button in these states, and on hover. */
+.workspace-shell.dt-workspace .single-composer .single-submit-button:is(:hover, :disabled, .is-blocked, .is-warning, .is-submitted) {
+  background: transparent;
+  box-shadow: none;
+}
+
+.workspace-shell.dt-workspace .single-composer[data-toolbar-density] .single-submit-button {
+  gap: 0.6rem;
+  padding: 0;
+}
+
 .workspace-shell.dt-workspace .single-submit-button strong {
-  font-size: var(--studio-text-sm);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.workspace-shell.dt-workspace .single-submit-cost {
+  color: var(--studio-faint);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .single-submit-button.is-warning .single-submit-cost {
+  color: var(--studio-warm);
 }
 
 .workspace-shell.dt-workspace .single-submit-icon {
-  flex: 0 0 1.5rem;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 7px;
+  flex: 0 0 2rem;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 9px;
+  background: var(--studio-ink);
+  color: var(--studio-on-ink);
+}
+
+.workspace-shell.dt-workspace .single-submit-button:hover:not(:disabled, .is-blocked) .single-submit-icon {
+  background: var(--studio-accent-strong);
+}
+
+.workspace-shell.dt-workspace .single-submit-button:is(:disabled, .is-blocked):not(.is-submitted) .single-submit-icon {
+  background: var(--dt-selected);
+  color: var(--studio-faint);
 }
 
 .workspace-shell.dt-workspace .single-submit-icon > svg {
-  flex: 0 0 0.95rem;
-  width: 0.95rem;
-  height: 0.95rem;
+  flex: none;
+  width: 1rem;
+  height: 1rem;
 }
 
+/* One row of quiet controls under the box: what to make and where on the left, with what on the right. */
 .dt-composer-foot {
   container: desktop-foot / inline-size;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem;
-  padding: 0.42rem 0.2rem 0;
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
+  gap: 2px;
+  padding: 0.5rem 7px 0 5px;
 }
 
 .dt-composer-foot .folder-picker {
@@ -1288,108 +1342,85 @@
   min-width: 0;
 }
 
-.dt-composer-foot .folder-picker-trigger {
-  height: 1.75rem;
-  padding: 0 0.45rem;
-  border-radius: 7px;
-  color: var(--studio-muted);
-  font-size: var(--studio-text-xs);
-}
-
-.dt-composer-foot .folder-picker-trigger:hover:not(:disabled),
-.dt-composer-foot .folder-picker.is-open .folder-picker-trigger {
-  background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
-}
-
 .dt-composer-foot-right {
   display: flex;
-  align-items: center;
-  gap: 0.2rem;
-  margin-left: auto;
-  min-width: 0;
   flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
 }
 
-.dt-composer-foot .single-toolbar-control {
+.dt-workspace .dt-composer-foot :is(.single-toolbar-control, .folder-picker-trigger, .single-composer-clear) {
   height: 1.75rem;
   border: 0;
   border-radius: 7px;
   background: transparent;
   box-shadow: none;
-  color: var(--studio-muted);
+  color: var(--studio-text);
+  font-size: var(--studio-text-md);
 }
 
-.dt-composer-foot .single-toolbar-control:hover,
-.dt-composer-foot .single-toolbar-control.is-open {
+.dt-workspace .dt-composer-foot :is(.single-toolbar-control:is(:hover, .is-open), .folder-picker-trigger:hover:not(:disabled), .folder-picker.is-open .folder-picker-trigger, .single-composer-clear:hover:not(:disabled)) {
+  box-shadow: none;
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
-.dt-composer-foot .single-dropdown-trigger {
-  padding: 0 0.45rem;
-  gap: 0.35rem;
-  font-size: var(--studio-text-xs);
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger, .folder-picker-trigger) {
+  gap: 0.375rem;
+  padding: 0 0.5rem;
 }
 
-.dt-composer-foot .single-dropdown-control.is-model {
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger, .folder-picker-trigger) > strong {
+  color: inherit;
+  font-size: var(--studio-text-md);
+  font-weight: 400;
+}
+
+.dt-workspace .dt-composer-foot :is(.single-dropdown-trigger-icon, .folder-picker-trigger > svg:first-child) {
+  color: inherit;
+}
+
+.dt-workspace .dt-composer-foot :is(.single-dropdown-chevron, .folder-picker-chevron) {
+  width: 1rem;
+  height: 1rem;
+  color: var(--studio-faint);
+}
+
+/* The words 输出到 and the model's mark stay in the accessible name and the menu. */
+.dt-workspace .dt-composer-foot .folder-picker-trigger > span,
+.dt-workspace .dt-composer-foot .is-model .single-dropdown-trigger > span,
+.dt-workspace .dt-composer-foot .single-params-control .composer-studio-icon {
+  display: none;
+}
+
+.dt-composer-foot .dt-task-type {
+  position: relative;
+  flex: none;
+}
+
+.dt-workspace .dt-composer-foot .single-dropdown-control.is-model {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 15.5rem;
 }
 
-.dt-composer-foot .single-dropdown-control.is-model .single-dropdown-trigger > span:not(.single-dropdown-trigger-logo) {
-  display: none;
-}
-
-.dt-composer-foot .single-dropdown-trigger-logo {
-  width: 1.05rem;
-  height: 1.05rem;
-  padding: 1.5px;
-  border-radius: 5px;
-}
-
-.dt-composer-foot .single-params-control .composer-studio-icon {
-  width: 1rem;
-  height: 1rem;
-}
-
-/* Apply the new width in the resize frame, before React's ResizeObserver. */
-@container desktop-foot (max-width: 34rem) {
-  .dt-composer-foot .single-params-control {
-    flex: none;
-    width: 1.9rem;
-  }
-
-  .dt-composer-foot .single-params-control .single-dropdown-trigger {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .dt-composer-foot .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
-    display: none;
-  }
-}
-
-.dt-composer-foot .single-composer-clear {
-  display: inline-flex;
-  align-items: center;
+.dt-workspace .dt-composer-foot .single-composer-clear {
+  display: grid;
   flex: none;
-  gap: 0.28rem;
-  height: 1.7rem;
-  padding: 0 0.45rem;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--studio-faint);
-  font-size: var(--studio-text-xs);
-  cursor: pointer;
-  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
+  place-items: center;
+  width: 1.75rem;
+  padding: 0;
+  color: var(--studio-muted);
 }
 
-.dt-composer-foot .single-composer-clear:hover:not(:disabled) {
-  background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
+.dt-workspace .dt-composer-foot .single-composer-clear > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .dt-composer-foot .single-composer-clear:disabled {
@@ -1397,11 +1428,44 @@
   cursor: default;
 }
 
+/* In a narrow window the parameters fold into their icon. Applied in the
+   resize frame, before React's ResizeObserver. */
+@container desktop-foot (max-width: 34rem) {
+  .dt-workspace .dt-composer-foot .single-params-control {
+    flex: none;
+    width: 1.75rem;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .single-dropdown-trigger {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .composer-studio-icon {
+    display: block;
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .dt-workspace .dt-composer-foot .single-params-control .single-dropdown-trigger > :is(strong, .single-dropdown-chevron) {
+    display: none;
+  }
+}
+
 .workspace-shell.dt-workspace .prompt-resize-handle {
   top: -0.55rem;
   bottom: auto;
   align-items: center;
   padding-top: 0;
+}
+
+/* The drag bar only shows while the pointer is on the top edge. */
+.workspace-shell.dt-workspace .prompt-resize-handle:not(:hover, :focus-visible, .is-dragging) > span {
+  background: transparent;
+}
+
+.workspace-shell.dt-workspace .single-toolbar-control.is-open .single-dropdown-chevron {
+  color: inherit;
 }
 
 .workspace-shell.dt-workspace .single-composer > .workspace-pet:not(.is-floating) {
@@ -1467,99 +1531,53 @@
   padding-bottom: 2.25rem;
 }
 
-.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop-claude {
+/* A new conversation opens like the creation page: a greeting, the box, then a few suggestions. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop {
+  display: grid;
   flex: 1;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem 0;
-  text-align: left;
+  align-content: end;
+  justify-items: center;
+  padding: 0 0 1.5rem;
+  text-align: center;
 }
 
-.dt-agent-empty-stack {
-  display: grid;
-  gap: 0.75rem;
-  width: min(24rem, 100%);
+.workspace-shell.dt-workspace .studio-agent-panel .agent-chat:has(> .dt-agent-starters) > .agent-message-list {
+  flex: 1 1 0;
+  padding-block: 0;
 }
 
-.dt-agent-empty-card {
-  position: relative;
-  display: grid;
-  border: 1px solid var(--studio-line);
-  border-radius: 14px;
-  background: var(--studio-surface);
-  box-shadow: 0 1px 4px rgb(20 20 18 / 3%);
-  animation: studio-rise-in 280ms var(--studio-ease-out) backwards;
-}
-
-.dt-agent-empty-card:nth-child(2) {
-  animation-delay: 50ms;
-}
-
-.dt-agent-mascot {
-  position: absolute;
-  top: -1.45rem;
-  right: 0.85rem;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  animation: studio-pop-in 320ms var(--studio-ease-spring) backwards;
-}
-
-.dt-agent-empty-row {
+.dt-agent-starters {
   display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  width: 100%;
-  padding: 0.72rem 0.95rem;
-  border: 0;
+  flex: 0.8 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: center;
+  gap: 0.4rem;
+  width: var(--dt-composer-width);
+  margin-inline: auto;
+  padding-top: 0.75rem;
+}
+
+.dt-workspace .dt-agent-starters button {
+  height: 1.875rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
   background: transparent;
-  color: var(--studio-ink);
-  font-size: var(--studio-text-sm);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--studio-fast) ease;
-}
-
-.dt-agent-empty-row + .dt-agent-empty-row {
-  border-top: 1px solid var(--studio-line-soft);
-}
-
-.dt-agent-empty-row:first-of-type {
-  border-top-left-radius: 13px;
-  border-top-right-radius: 13px;
-}
-
-.dt-agent-empty-row:last-of-type {
-  border-bottom-left-radius: 13px;
-  border-bottom-right-radius: 13px;
-}
-
-.dt-agent-empty-row svg:first-child {
-  flex: none;
   color: var(--studio-muted);
+  font-size: var(--studio-text-sm);
+  cursor: pointer;
+  transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.dt-agent-empty-row span {
-  flex: 1;
-  min-width: 0;
-}
-
-.dt-agent-empty-arrow {
-  flex: none;
-  color: var(--studio-faint);
-  opacity: 0;
-  translate: -3px 0;
-  transition: opacity var(--studio-fast) ease, translate var(--studio-fast) var(--studio-ease-out);
-}
-
-.dt-agent-empty-row:hover {
+.dt-workspace .dt-agent-starters button:hover {
   background: var(--dt-chrome-hover);
+  color: var(--studio-ink);
 }
 
-.dt-agent-empty-row:hover .dt-agent-empty-arrow {
-  opacity: 1;
-  translate: 0 0;
+/* The title bar already names the conversation. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-panel-header:not(:has([aria-label='返回对话'])) .agent-panel-title {
+  visibility: hidden;
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel :is(.agent-conversation-retries, .agent-composer, .agent-pinned-plan) {
@@ -1595,6 +1613,10 @@
   );
 }
 
+.workspace-shell.dt-workspace .studio-agent-panel .agent-chat:has(> .dt-agent-starters) .agent-composer.is-desktop-composer::before {
+  display: none;
+}
+
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer.is-desktop-composer:focus-within {
   border-color: transparent;
   box-shadow: none;
@@ -1602,21 +1624,16 @@
 
 .dt-agent-card {
   position: relative;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid var(--studio-line);
-  border-radius: 16px;
-  background: var(--studio-surface);
-  box-shadow: 0 2px 12px rgb(20 20 18 / 4%), 0 1px 2px rgb(20 20 18 / 3%);
-  transition: border-color var(--studio-base) ease, box-shadow var(--studio-base) var(--studio-ease-out);
-}
-
-:root.is-native-desktop[data-theme='dark'] .dt-agent-card {
-  box-shadow: 0 4px 18px rgb(0 0 0 / 24%);
+  padding: 0.6875rem 0.375rem 0.375rem;
+  border: 1px solid var(--dt-composer-line);
+  border-radius: 0.875rem;
+  background: var(--dt-composer);
+  box-shadow: var(--dt-composer-shadow);
+  transition: border-color var(--studio-fast) ease;
 }
 
 .dt-agent-card:focus-within {
-  border-color: var(--studio-line-hover);
-  box-shadow: 0 4px 18px rgb(20 20 18 / 7%), 0 0 0 2px color-mix(in srgb, var(--studio-brand) 12%, transparent);
+  border-color: var(--dt-composer-line-focus);
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer.is-desktop-composer.dragging .dt-agent-card {
@@ -1625,40 +1642,47 @@
 }
 
 .dt-agent-input-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.45rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4375rem 0.25rem;
 }
 
-.dt-agent-input-row .agent-attach-button {
-  flex: none;
+.workspace-shell.dt-workspace .dt-agent-input-row .agent-attach-button {
+  grid-row: 2;
+  grid-column: 1;
   width: 2rem;
   height: 2rem;
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--studio-muted);
+  color: var(--studio-text);
 }
 
-.dt-agent-input-row .agent-attach-button:hover:not(:disabled) {
+.workspace-shell.dt-workspace .dt-agent-input-row .agent-attach-button:hover:not(:disabled) {
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer.is-desktop-composer textarea {
-  flex: 1;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  width: 100%;
   min-width: 0;
-  min-height: 2rem;
+  min-height: var(--dt-input-min-height);
   max-height: 11rem;
-  padding: 0.25rem 0.15rem;
+  padding: 0 0.5625rem;
+  font-size: var(--dt-text-input);
+  line-height: 1.5;
   field-sizing: content;
 }
 
-.dt-agent-input-row .agent-send {
-  flex: none;
+.workspace-shell.dt-workspace .dt-agent-input-row .agent-send {
+  grid-row: 2;
+  grid-column: 3;
   width: 2rem;
   height: 2rem;
-  border-radius: 10px;
+  border-radius: 9px;
 }
 
 .dt-agent-subbar {
@@ -1666,11 +1690,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
-  padding: 0.42rem 0.3rem 0;
+  padding: 0.5rem 7px 0 5px;
 }
 
 .workspace-shell.dt-workspace .dt-agent-subbar .agent-composer-tools {
-  gap: 0.25rem;
+  gap: 2px;
 }
 
 .workspace-shell.dt-workspace .dt-agent-subbar .agent-composer-tools .single-dropdown-control {
@@ -1686,18 +1710,56 @@
 }
 
 .workspace-shell.dt-workspace .dt-agent-subbar .agent-composer-tools .single-dropdown-trigger {
-  padding: 0 0.45rem;
-  font-size: var(--studio-text-xs);
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  font-size: var(--studio-text-sm);
+}
+
+.workspace-shell.dt-workspace .dt-agent-subbar .single-dropdown-trigger > strong {
+  color: var(--studio-text);
+  font-size: var(--studio-text-sm);
+  font-weight: 400;
+}
+
+.workspace-shell.dt-workspace .dt-agent-subbar .single-dropdown-trigger-icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--studio-text);
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-composer-resize::after {
-  opacity: 0.45;
+  opacity: 0;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-composer-resize:is(:hover, :focus-visible)::after {
+  opacity: 1;
 }
 
 .workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan {
   border: 1px solid var(--studio-line);
-  border-radius: var(--studio-radius-control);
+  border-radius: var(--studio-radius-card);
   margin-top: 0.75rem;
+}
+
+/* In a low window the open plan scrolls, so the box stays at the bottom edge. */
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 8rem;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane):not(:has(> .agent-pinned-body:not([hidden]))) {
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) > :not(.agent-pinned-body) {
+  flex: none;
+}
+
+.workspace-shell.dt-workspace .studio-agent-panel .agent-pinned-plan:not(.is-side-pane) > .agent-pinned-body {
+  min-height: 0;
 }
 
 .workspace-shell.dt-workspace .asset-library-panel :is(.asset-library-tabs, .asset-library-search, .asset-library-body, .asset-library-footer) {
@@ -1720,35 +1782,24 @@
   justify-content: flex-end;
   gap: 0.5rem;
   min-height: 0;
-  padding-block: 0 1.75rem;
+  padding-block: 0 1.5rem;
   text-align: center;
 }
 
-.dt-welcome-heading {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.65rem;
-  animation: studio-rise-in 300ms var(--studio-ease-out) backwards;
-}
-
-.dt-welcome-mark {
-  flex: none;
-  color: var(--studio-brand);
-}
-
-.dt-welcome h1 {
+.dt-welcome h1,
+.workspace-shell.dt-workspace .studio-agent-panel .agent-welcome.is-desktop h2 {
   margin: 0;
   color: var(--studio-ink);
-  font-size: clamp(1.6rem, 2.6vw, 2.1rem);
-  font-weight: 500;
-  letter-spacing: -0.025em;
+  font-family: var(--dt-serif);
+  font-size: var(--dt-text-greeting);
+  font-weight: 900;
   line-height: 1.25;
+  animation: studio-rise-in 300ms var(--studio-ease-out) backwards;
 }
 
 .dt-timeline {
   display: grid;
-  gap: 0.65rem;
+  gap: 0.125rem;
   padding-bottom: 1rem;
 }
 
@@ -1758,13 +1809,13 @@
   padding-bottom: 0.25rem;
 }
 
-.dt-timeline-more button {
+.dt-workspace .dt-timeline-more button {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
   padding: 0.34rem 0.85rem;
   border: 1px solid var(--studio-line);
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--studio-surface);
   color: var(--studio-muted);
   font-size: var(--studio-text-xs);
@@ -1773,14 +1824,10 @@
   transition: border-color var(--studio-fast) ease, color var(--studio-fast) ease, background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
-.dt-timeline-more button:hover {
+.dt-workspace .dt-timeline-more button:hover {
   border-color: var(--studio-line-hover);
   background: var(--studio-surface-soft);
   color: var(--studio-ink);
-}
-
-.dt-timeline-more button:active {
-  transform: scale(0.98);
 }
 
 .dt-timeline-item {
@@ -1788,17 +1835,13 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 0.9rem;
-  padding: 0.72rem 0.85rem;
-  border: 1px solid var(--studio-line);
+  padding: 0.6rem;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--dt-canvas) 65%, var(--dt-chrome));
-  transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, box-shadow var(--studio-base) var(--studio-ease-out);
+  transition: background var(--studio-fast) ease;
 }
 
 .dt-timeline-item:hover {
-  border-color: var(--studio-line-hover);
-  background: var(--studio-surface);
-  box-shadow: var(--studio-shadow-soft);
+  background: var(--dt-chrome-hover);
 }
 
 .dt-timeline-thumb {
@@ -1810,8 +1853,8 @@
   height: 4.75rem;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--studio-line-soft);
-  border-radius: 9px;
+  border: 0;
+  border-radius: 8px;
   background: var(--studio-monitor);
   color: rgb(255 255 255 / 72%);
   cursor: pointer;
@@ -1823,7 +1866,6 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 360ms var(--studio-ease-out);
 }
 
 .dt-timeline-thumb .history-video-preview {
@@ -1831,11 +1873,6 @@
   place-items: center;
   width: 100%;
   height: 100%;
-}
-
-.dt-timeline-item:hover .dt-timeline-thumb img,
-.dt-timeline-item:hover .dt-timeline-thumb canvas {
-  transform: scale(1.04);
 }
 
 .dt-timeline-placeholder {
@@ -1881,7 +1918,7 @@
   white-space: nowrap;
 }
 
-.dt-timeline-title {
+.dt-workspace .dt-timeline-title {
   display: -webkit-box;
   overflow: hidden;
   padding: 0;
@@ -1898,8 +1935,11 @@
   transition: color var(--studio-fast) ease;
 }
 
-.dt-timeline-title:hover {
-  color: var(--studio-brand-ink);
+.dt-workspace .dt-timeline-title:hover {
+  color: var(--studio-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--studio-n400);
+  text-underline-offset: 3px;
 }
 
 .dt-timeline-error {
@@ -1918,7 +1958,7 @@
   margin-top: 0.1rem;
 }
 
-.dt-timeline-btn {
+.dt-workspace .dt-timeline-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -1934,16 +1974,16 @@
   transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
-.dt-timeline-btn:hover:not(:disabled) {
+.dt-workspace .dt-timeline-btn:hover:not(:disabled) {
   border-color: var(--studio-line-hover);
   background: var(--studio-surface-soft);
 }
 
-.dt-timeline-btn:active:not(:disabled) {
+.dt-workspace .dt-timeline-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-.dt-timeline-btn:disabled {
+.dt-workspace .dt-timeline-btn:disabled {
   opacity: 0.55;
   cursor: default;
 }
@@ -1969,7 +2009,7 @@
   margin-top: auto;
 }
 
-.dt-jump-bottom {
+.dt-workspace .dt-jump-bottom {
   position: absolute;
   inset-inline: 0;
   bottom: 0.9rem;
@@ -1980,25 +2020,24 @@
   width: fit-content;
   margin-inline: auto;
   padding: 0.42rem 0.9rem;
-  border: 1px solid var(--studio-line-hover);
+  border: 1px solid var(--studio-line);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--studio-surface) 90%, transparent);
+  background: var(--studio-surface);
   color: var(--studio-ink);
   font-size: var(--studio-text-xs);
-  font-weight: 600;
+  font-weight: 500;
   box-shadow: var(--studio-shadow-pop);
-  backdrop-filter: blur(10px);
   cursor: pointer;
   animation: studio-rise-in var(--studio-base) var(--studio-ease-out) backwards;
   transition: border-color var(--studio-fast) ease, background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
 }
 
-.dt-jump-bottom:hover {
-  border-color: var(--studio-brand-line);
+.dt-workspace .dt-jump-bottom:hover {
+  border-color: var(--studio-line-hover);
   background: var(--studio-surface);
 }
 
-.dt-jump-bottom:active {
+.dt-workspace .dt-jump-bottom:active {
   transform: scale(0.97);
 }
 
@@ -2032,7 +2071,7 @@
   margin-left: 8px;
   padding: 2px 8px;
   border: 1px solid var(--studio-line);
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--studio-surface);
   color: var(--studio-brand-ink);
   font-size: var(--studio-text-xs);
@@ -2056,12 +2095,14 @@
   position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 0.55rem;
+  gap: 2px;
   min-height: 0;
   overflow: hidden;
-  padding: 0.7rem 0.625rem 0.5rem;
-  font-size: 0.9075rem;
-  line-height: 1.4;
+  padding: 10px 10px 0 8px;
+  border-right: 1px solid var(--dt-hairline);
+  background: var(--dt-chrome);
+  font-size: var(--studio-text-md);
+  line-height: 1.25rem;
   user-select: none;
 }
 
@@ -2104,7 +2145,7 @@
 .dt-rail-content {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
+  gap: 1.375rem;
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
@@ -2119,9 +2160,12 @@
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.25rem;
+  gap: 0.5rem;
   min-width: 0;
+  height: 2.875rem;
+  margin: 0.4rem -10px 0 -8px;
+  padding: 0 10px 0 16px;
+  border-top: 1px solid var(--dt-hairline-strong);
 }
 
 .dt-rail-head {
@@ -2132,7 +2176,7 @@
   position: relative;
   z-index: 0;
   display: grid;
-  gap: 0.3rem;
+  gap: 2px;
 }
 
 .dt-rail-nav[data-indicator]::before {
@@ -2146,18 +2190,14 @@
   height: var(--indicator-h);
   border: 0;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--studio-n900) 7.5%, transparent);
+  background: var(--dt-selected);
   box-shadow: none;
   translate: var(--indicator-x) var(--indicator-y);
   pointer-events: none;
 }
 
-:root.is-native-desktop[data-theme='dark'] .dt-rail-nav[data-indicator]::before {
-  background: rgb(255 255 255 / 9%);
-}
-
 .dt-rail-nav[data-indicator='ready']::before {
-  transition: translate var(--studio-slow) var(--studio-ease-spring),
+  transition: translate var(--studio-base) var(--studio-ease-out),
     width 180ms var(--studio-ease-out),
     height 180ms var(--studio-ease-out);
 }
@@ -2171,25 +2211,17 @@
   list-style: none;
 }
 
-.dt-rail-tools,
-.dt-rail-section {
-  margin-top: -0.35rem;
-}
-
-.dt-rail-nav > .dt-rail-tools {
-  margin-top: 0;
-}
-
 .dt-rail-section {
   animation: dt-rail-reveal 200ms var(--studio-ease-out) backwards;
 }
 
 .dt-rail-section h2 {
-  margin: 0 0 0.2rem;
+  margin: 0 0 0.25rem;
   padding: 0;
-  color: var(--studio-muted);
-  font-size: 0.831875rem;
-  font-weight: 600;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+  line-height: 1.25rem;
+  font-weight: 400;
 }
 
 .dt-rail-section-head {
@@ -2197,7 +2229,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.25rem;
-  margin: 0 0 0.2rem;
+  margin: 0 0 0.25rem;
 }
 
 .dt-rail-section-head h2 {
@@ -2210,11 +2242,11 @@
   margin-bottom: 0;
 }
 
-.dt-rail-filter-toggle {
+.dt-workspace .dt-rail-filter-toggle {
   flex: none;
   padding: 0.12rem 0.42rem;
   border: 0;
-  border-radius: 999px;
+  border-radius: 6px;
   background: transparent;
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
@@ -2224,14 +2256,14 @@
   transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
 }
 
-.dt-rail-filter-toggle:hover {
+.dt-workspace .dt-rail-filter-toggle:hover {
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
-.dt-rail-filter-toggle.is-active {
-  background: var(--studio-brand-soft);
-  color: var(--studio-brand-ink);
+.dt-workspace .dt-rail-filter-toggle.is-active {
+  background: var(--dt-selected);
+  color: var(--studio-ink);
 }
 
 .dt-rail-section-toggle {
@@ -2240,7 +2272,8 @@
   justify-content: flex-start;
   gap: 0.25rem;
   width: 100%;
-  padding: 0.22rem 0.5rem;
+  height: 1.75rem;
+  padding: 0 0.625rem;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2252,7 +2285,6 @@
 }
 
 .dt-rail-section-toggle:hover {
-  background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
 
@@ -2349,38 +2381,33 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.5625rem;
   width: 100%;
   min-width: 0;
-  min-height: 29px;
-  padding: 0.26rem 0.5rem;
-  border: 1px solid transparent;
+  height: 2rem;
+  padding: 0 0.625rem;
+  border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--studio-muted);
+  color: var(--studio-text);
   font-size: inherit;
-  font-weight: 500;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
-  transition: background var(--studio-fast) ease, color var(--studio-fast) ease, border-color var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+  transition: background var(--studio-fast) ease;
 }
 
-.dt-workspace .dt-rail-item:active {
-  transform: scale(0.985);
+/* Icons are centred 18px in, and their labels start 36px in. */
+.dt-workspace .dt-rail-item:has(> svg:first-child) {
+  padding-left: 0.5625rem;
 }
 
 .dt-rail-item > svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  stroke-width: 1.75;
   flex: none;
-  transition: color var(--studio-fast) ease, transform var(--studio-fast) ease;
-}
-
-.dt-rail-item .studio-icon {
-  flex: none;
-  transition: transform var(--studio-fast) ease, color var(--studio-fast) ease;
-}
-
-.dt-rail-item:hover .studio-icon {
-  transform: scale(1.04);
+  color: inherit;
 }
 
 .dt-rail-item > span,
@@ -2393,21 +2420,19 @@
 
 .dt-rail-item:hover:not(:disabled) {
   background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
 }
 
 .dt-rail .dt-rail-item:focus-visible {
   outline-offset: -2px;
 }
 
-.dt-workspace .dt-rail-add {
-  min-height: 36px;
-  background: var(--dt-chrome-hover);
-  color: var(--studio-ink);
-}
-
-.dt-workspace .dt-rail-add:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--studio-ink) 12%, transparent);
+/* The shortcut shows while pointing at a row, in the space after its label. */
+.dt-rail:not(.is-collapsed) .dt-rail-item[data-shortcut]:hover:not(:disabled)::after {
+  content: attr(data-shortcut);
+  flex: none;
+  margin-left: auto;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
 }
 
 .dt-rail-add:disabled {
@@ -2415,38 +2440,32 @@
   cursor: default;
 }
 
-.dt-rail-item:is([aria-current], [aria-pressed='true']) {
-  border-color: var(--studio-line);
-  background: var(--studio-surface);
-  box-shadow: var(--studio-shadow-soft);
+.dt-workspace .dt-rail-item:is([aria-current], [aria-pressed='true'], .is-current) {
+  background: var(--dt-selected);
   color: var(--studio-ink);
 }
 
 .dt-rail-nav[data-indicator] .dt-rail-item:is([aria-current], [aria-pressed='true']) {
-  border-color: transparent;
   background: transparent;
-  box-shadow: none;
-}
-
-.dt-rail-item:not(.dt-rail-conversation):is([aria-current], [aria-pressed='true']) > svg {
-  color: var(--studio-brand);
 }
 
 .dt-rail-project > span {
-  display: grid;
-  gap: 2px;
-  line-height: 1.25;
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 0.5rem;
 }
 
-.dt-workspace .dt-rail-project,
 .dt-rail-project strong {
+  flex: 1;
   font-weight: 400;
 }
 
 .dt-rail-project small,
 .dt-rail-count {
-  color: var(--studio-muted);
-  font-size: 0.831875rem;
+  flex: none;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
 }
 
 .dt-rail-count,
@@ -2458,8 +2477,7 @@
 }
 
 .dt-rail-pin-mark {
-  color: var(--studio-brand);
-  opacity: 0.72;
+  color: var(--studio-faint);
   transition: opacity var(--studio-fast) ease;
 }
 
@@ -2506,9 +2524,8 @@
 
 .dt-rail-project-more:hover,
 .dt-rail-project-row.is-menu-open .dt-rail-project-more {
-  background: var(--studio-surface);
+  background: var(--dt-chrome-press);
   color: var(--studio-ink);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
 }
 
 .dt-rail-rename-form {
@@ -2516,8 +2533,8 @@
   align-items: center;
   gap: 2px;
   padding: 0.18rem 0.28rem;
-  border: 1px solid var(--studio-brand-line);
-  border-radius: 8px;
+  border: 1px solid var(--dt-composer-line-focus);
+  border-radius: 7px;
   background: var(--studio-surface);
 }
 
@@ -2529,7 +2546,7 @@
   border: 0;
   background: transparent;
   color: var(--studio-ink);
-  font-size: 0.85rem;
+  font-size: var(--studio-text-md);
   outline: none;
 }
 
@@ -2560,18 +2577,18 @@
   font-size: var(--studio-text-xs);
 }
 
-.dt-rail-empty-note button {
+.dt-workspace .dt-rail-empty-note button {
   justify-self: start;
   padding: 0.14rem 0.45rem;
   border: 1px solid var(--studio-line);
-  border-radius: 999px;
+  border-radius: 6px;
   background: transparent;
   color: var(--studio-muted);
   font-size: var(--studio-text-xs);
   cursor: pointer;
 }
 
-.dt-rail-empty-note button:hover {
+.dt-workspace .dt-rail-empty-note button:hover {
   background: var(--dt-chrome-hover);
   color: var(--studio-ink);
 }
@@ -2580,11 +2597,11 @@
   position: fixed;
   z-index: 120;
   display: grid;
-  gap: 2px;
+  gap: 0;
   min-width: 144px;
-  padding: 4px;
+  padding: 5px;
   border: 1px solid var(--studio-line);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow-pop);
   animation: studio-menu-in var(--studio-fast) var(--studio-ease-out) backwards;
@@ -2595,13 +2612,14 @@
   align-items: center;
   gap: 0.5rem;
   width: 100%;
-  padding: 0.42rem 0.55rem;
+  min-height: 32px;
+  padding: 0.28rem 0.5rem;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--studio-text);
-  font-size: 0.8125rem;
-  font-weight: 500;
+  font-size: var(--studio-text-md);
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
   transition: background var(--studio-fast) ease, color var(--studio-fast) ease;
@@ -2624,37 +2642,32 @@
 .dt-rail-menu-item.is-danger.is-confirm:not(:disabled) {
   background: var(--studio-danger-soft);
   color: var(--studio-danger-ink);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .dt-rail-badge {
   border-radius: 999px;
   padding: 1px 6px;
-  background: var(--studio-brand-soft);
-  color: var(--studio-brand-ink);
+  background: var(--dt-chrome-press);
+  color: var(--studio-muted);
   font-size: var(--studio-text-xs);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   animation: studio-badge-pop var(--studio-slow) var(--studio-ease-spring) backwards;
-}
-
-.dt-rail-foot {
-  gap: 0.425rem;
-  padding: 0.55rem 0.125rem 0.125rem;
-  border-top: 1px solid var(--studio-line);
 }
 
 .dt-rail-avatar {
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 20px;
+  height: 20px;
   overflow: hidden;
   border: 1px solid var(--studio-line);
   border-radius: 50%;
   background: var(--studio-surface);
   color: var(--studio-ink);
+  font-size: 0.6875rem;
   font-weight: 600;
 }
 
@@ -2665,28 +2678,31 @@
 }
 
 .dt-workspace .dt-rail-credits {
-  display: grid;
+  display: flex;
   flex: 1;
+  align-items: baseline;
+  gap: 0.25rem;
   min-width: 0;
-  gap: 0.1rem;
-  padding: 0.18rem 0.22rem;
+  margin-left: -0.375rem;
+  padding: 0.25rem 0.375rem;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--studio-ink);
+  color: var(--studio-text);
   font-size: inherit;
-  line-height: 1.25;
+  line-height: 1.25rem;
   text-align: left;
   cursor: pointer;
-  transition: background var(--studio-fast) ease, transform var(--studio-instant) var(--studio-ease-out);
+  transition: background var(--studio-fast) ease;
 }
 
 .dt-rail-credits:hover {
   background: var(--dt-chrome-hover);
 }
 
-.dt-rail-credits:active {
-  transform: scale(0.985);
+.dt-rail:not(.is-collapsed) .dt-rail-balance::before {
+  content: '·';
+  margin-right: 0.25rem;
 }
 
 .dt-rail-name,
@@ -2697,12 +2713,15 @@
 }
 
 .dt-rail-name {
-  font-weight: 600;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 400;
 }
 
 .dt-rail-balance {
-  color: var(--studio-muted);
-  font-size: 0.831875rem;
+  flex: none;
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2716,8 +2735,8 @@
 }
 
 .dt-rail-live {
-  background: var(--studio-brand);
-  color: var(--studio-brand);
+  background: var(--dt-working);
+  color: var(--dt-working);
   animation: studio-live-pulse 2.2s ease-in-out infinite;
 }
 
@@ -2732,10 +2751,11 @@
 }
 
 .dt-rail.is-collapsed {
-  gap: 0.75rem;
+  gap: 1px;
   padding-inline: 0.4rem;
 }
 
+.dt-workspace .dt-rail.is-collapsed .dt-rail-item:has(> svg:first-child),
 .dt-rail.is-collapsed .dt-rail-item {
   justify-content: center;
   padding-inline: 0;
@@ -2744,10 +2764,14 @@
 .dt-rail.is-collapsed .dt-rail-foot {
   flex-direction: column;
   gap: 0.3rem;
+  height: auto;
+  margin-inline: -0.4rem;
+  padding: 0.4rem;
 }
 
 .dt-rail.is-collapsed .dt-rail-credits {
   max-width: 100%;
+  margin-left: 0;
   padding-inline: 0;
 }
 
@@ -2770,147 +2794,50 @@
 }
 
 .dt-auth-stage {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
-  border-top: 1px solid var(--studio-line);
-  background: var(--studio-surface);
-}
-
-.dt-auth-art {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-height: 0;
-  padding: 36px 40px 32px;
-  overflow: hidden;
-  background: #191527 url('../assets/auth-wallpaper-poster.webp') center 38% / cover no-repeat;
-  color: #ffffff;
-}
-
-.dt-auth-art video {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 38%;
-  animation: studio-fade-in 520ms ease-out both;
-}
-
-.dt-auth-art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background:
-    linear-gradient(180deg, rgb(16 13 28 / 18%) 0%, rgb(16 13 28 / 0%) 34%, rgb(16 13 28 / 72%) 100%),
-    linear-gradient(100deg, rgb(20 16 36 / 46%), rgb(20 16 36 / 8%));
-}
-
-.dt-auth-art-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: var(--studio-text-md);
-  font-weight: 600;
-  text-shadow: 0 1px 12px rgb(0 0 0 / 30%);
-  animation: studio-fade-in 320ms var(--studio-ease-out) backwards;
-}
-
-.dt-auth-art-brand img {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 28%);
-}
-
-.dt-auth-art-copy {
-  display: grid;
-  gap: 14px;
-  max-width: 26rem;
-  animation: studio-rise-in 360ms var(--studio-ease-out) 60ms backwards;
-}
-
-.dt-auth-art-copy h2 {
-  margin: 0;
-  font-size: clamp(1.6rem, 2.6vw, 2.2rem);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-  text-shadow: 0 2px 24px rgb(0 0 0 / 35%);
-}
-
-.dt-auth-art-copy p {
-  margin: 0;
-  color: rgb(255 255 255 / 82%);
-  font-size: var(--studio-text-md);
-  line-height: 1.6;
-}
-
-.dt-auth-art-points {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.dt-auth-art-points li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border: 1px solid rgb(255 255 255 / 22%);
-  border-radius: 999px;
-  background: rgb(255 255 255 / 12%);
-  color: rgb(255 255 255 / 92%);
-  font-size: var(--studio-text-xs);
-  backdrop-filter: blur(10px);
-  animation: studio-rise-in 300ms var(--studio-ease-out) backwards;
-  animation-delay: calc(140ms + var(--i, 0) * 50ms);
+  background: var(--dt-canvas);
 }
 
 .dt-auth-panel {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  min-height: 0;
+  height: 100%;
   overflow-y: auto;
-  background: var(--studio-surface);
 }
 
 .dt-auth-card {
   align-self: center;
   justify-self: center;
-  width: min(23rem, calc(100% - 4rem));
+  width: min(21rem, calc(100% - 4rem));
   padding: 32px 0 20px;
   animation: studio-rise-in 320ms var(--studio-ease-out) backwards;
 }
 
 .dt-auth-head {
   display: grid;
+  justify-items: center;
   gap: 6px;
-  margin-bottom: 24px;
+  margin-bottom: 28px;
+  text-align: center;
 }
 
 .dt-auth-head h1 {
   margin: 0;
   color: var(--studio-ink);
-  font-size: 1.5rem;
+  font-size: 1.375rem;
   font-weight: 600;
-  letter-spacing: -0.015em;
 }
 
 .dt-auth-head p {
   margin: 0;
   color: var(--studio-muted);
   font-size: var(--studio-text-md);
+}
+
+.dt-auth-head img {
+  margin-bottom: 10px;
+  border-radius: 10px;
 }
 
 .dt-auth-form {
@@ -2934,13 +2861,13 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  height: 38px;
   padding: 0 4px 0 12px;
-  border: 1px solid var(--studio-line);
+  border: 1px solid var(--dt-composer-line);
   border-radius: var(--studio-radius-control);
   background: var(--studio-surface);
   color: var(--studio-faint);
-  transition: border-color var(--studio-fast) ease, box-shadow var(--studio-fast) ease;
+  transition: border-color var(--studio-fast) ease;
 }
 
 .dt-auth-input-box:hover {
@@ -2948,9 +2875,8 @@
 }
 
 .dt-auth-input-box:focus-within {
-  border-color: var(--studio-brand);
-  box-shadow: var(--studio-ring);
-  color: var(--studio-brand);
+  border-color: var(--dt-composer-line-focus);
+  color: var(--studio-muted);
 }
 
 .dt-auth-input-box input {
@@ -2966,7 +2892,7 @@
 }
 
 .dt-auth-input-box input::placeholder {
-  color: var(--studio-n400);
+  color: var(--studio-faint);
 }
 
 .dt-shell .dt-auth-input-box input:focus-visible {
@@ -3005,11 +2931,11 @@
 
 .dt-auth-code-btn {
   min-width: 6.5rem;
-  height: 40px;
+  height: 38px;
   padding: 0 14px;
   border: 1px solid var(--studio-line);
   border-radius: var(--studio-radius-control);
-  background: var(--studio-surface-soft);
+  background: var(--studio-surface);
   color: var(--studio-ink);
   font-size: var(--studio-text-sm);
   font-weight: 500;
@@ -3019,10 +2945,6 @@
 
 .dt-auth-code-btn:hover:not(:disabled) {
   border-color: var(--studio-line-hover);
-}
-
-.dt-auth-code-btn:active:not(:disabled) {
-  transform: scale(0.98);
 }
 
 .dt-auth-code-btn:disabled {
@@ -3056,32 +2978,20 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 42px;
+  height: 38px;
   margin-top: 6px;
   border: 0;
   border-radius: var(--studio-radius-control);
   background: var(--studio-accent);
   color: var(--studio-on-ink);
   font-size: var(--studio-text-md);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition: background var(--studio-fast) ease, transform var(--studio-fast) ease;
-}
-
-.dt-auth-submit svg {
-  transition: transform 200ms var(--studio-ease-out);
+  transition: background var(--studio-fast) ease;
 }
 
 .dt-auth-submit:hover:not(:disabled) {
   background: var(--studio-accent-strong);
-}
-
-.dt-auth-submit:hover:not(:disabled) svg:last-child {
-  transform: translateX(3px);
-}
-
-.dt-auth-submit:active:not(:disabled) {
-  transform: scale(0.99);
 }
 
 .dt-auth-submit:disabled {
@@ -3101,7 +3011,7 @@
   border: 0;
   background: transparent;
   color: var(--studio-brand-ink);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: color var(--studio-fast) ease, opacity var(--studio-fast) ease;
 }
@@ -3115,8 +3025,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--studio-line-soft);
+  padding: 10px 16px;
   color: var(--studio-faint);
   font-size: var(--studio-text-xs);
 }
@@ -3127,9 +3036,9 @@
   gap: 7px;
   max-width: 70%;
   height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--studio-line);
-  border-radius: 999px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--studio-muted);
   font-size: var(--studio-text-xs);
@@ -3165,12 +3074,6 @@
   animation: workspace-spin 900ms linear infinite;
 }
 
-@media (max-width: 980px) {
-  .dt-auth-art {
-    padding: 28px 28px 24px;
-  }
-}
-
 /* The asset library's header, tabs and tiles share one left edge in the desktop column. */
 :root.is-native-desktop .asset-library-panel .asset-library-body {
   padding-inline: 0;
@@ -3187,7 +3090,6 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  border-top: 1px solid var(--studio-line);
   background: var(--studio-bg);
   scrollbar-gutter: stable;
 }
@@ -3207,7 +3109,7 @@
 }
 
 .dt-subpage .admin-shell .admin-sidebar {
-  top: calc(var(--dt-titlebar-h) + 1px);
+  top: var(--dt-titlebar-h);
   height: auto;
 }
 
@@ -3216,7 +3118,7 @@
   .dt-subpage .admin-shell .admin-main-users {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    block-size: calc(100dvh - var(--dt-titlebar-h) - 1px);
+    block-size: calc(100dvh - var(--dt-titlebar-h));
     min-height: 0;
   }
 

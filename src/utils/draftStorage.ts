@@ -1,19 +1,27 @@
 import type { CreationDraft, DraftReference } from '../types/studio';
 import { createUploadKey } from './uploads.js';
+import { backendKey } from './desktopSession';
 
 export const DRAFT_VERSION = 1;
 const DATABASE = 'dreamina-creation-drafts';
 const STORE = 'drafts';
 const FILES = 'files';
 const fileKey = (userId: string, referenceId: string) => userId + ':' + referenceId;
-const textKey = (userId: string) => 'dreamina-draft-v1:' + userId;
+const textKey = (userId: string) => backendKey('dreamina-draft-v1:' + userId);
 
 // Logout invalidates both delayed saves and the workspace's unmount flush.
 // New workspaces capture the new generation when they mount.
 let generation = 0;
 export const draftGeneration = () => generation;
 export function cancelDraftWrites() { generation += 1; }
-export interface SavedDraft { version: number; updatedAt: number; draft: CreationDraft; incompleteFiles?: boolean }
+interface DraftTimes { updatedAt: number; editedAt?: number }
+export interface SavedDraft extends DraftTimes { version: number; draft: CreationDraft; incompleteFiles?: boolean }
+
+// A background upload or page exit can be newer than another tab's edit.
+// Only use the write time to order metadata belonging to the same edit.
+function compareTimes(a: DraftTimes, b: DraftTimes) {
+  return (a.editedAt ?? a.updatedAt) - (b.editedAt ?? b.updatedAt) || a.updatedAt - b.updatedAt;
+}
 
 export function defaultDraft(): CreationDraft {
   return { taskType: 'text2video', idea: '', draftDuration: 5, ratio: '16:9', selectedModel: null,
@@ -50,7 +58,7 @@ export function normalizeDraft(value: unknown): CreationDraft | null {
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let rejected = false;
-    const request = indexedDB.open(DATABASE, 2);
+    const request = indexedDB.open(backendKey(DATABASE), 2);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
       if (!request.result.objectStoreNames.contains(FILES)) request.result.createObjectStore(FILES);
@@ -77,20 +85,20 @@ async function transaction<T>(mode: IDBTransactionMode, operation: (store: IDBOb
   } finally { db.close(); }
 }
 
-export function persistTextFallback(userId: string, draft: CreationDraft, updatedAt = Date.now()): void {
+export function persistTextFallback(userId: string, draft: CreationDraft, updatedAt = Date.now(), editedAt = updatedAt): void {
   try {
     const previous = JSON.parse(localStorage.getItem(textKey(userId)) || 'null');
-    if (previous?.updatedAt > updatedAt) return;
+    if (previous && compareTimes(previous, { updatedAt, editedAt }) > 0) return;
   } catch { /* Replace corrupt fallback metadata. */ }
   const references = draft.references.map((item) => ({ ...item, file: null, url: '' }));
-  localStorage.setItem(textKey(userId), JSON.stringify({ version: DRAFT_VERSION, updatedAt,
+  localStorage.setItem(textKey(userId), JSON.stringify({ version: DRAFT_VERSION, updatedAt, editedAt,
     draft: { ...draft, references }, incompleteFiles: draft.references.some((item) => item.file && !item.uploadId) }));
 }
 
-export async function saveDraft(userId: string, draft: CreationDraft, updatedAt = Date.now()): Promise<void> {
+export async function saveDraft(userId: string, draft: CreationDraft, updatedAt = Date.now(), editedAt = updatedAt): Promise<void> {
   const started = generation;
   // Text gets a synchronous fallback before the asynchronous binary transaction.
-  try { persistTextFallback(userId, draft, updatedAt); } catch { /* IndexedDB may still work. */ }
+  try { persistTextFallback(userId, draft, updatedAt, editedAt); } catch { /* IndexedDB may still work. */ }
   const references: DraftReference[] = draft.references.map((item) => ({ ...item, url: '', uploadError: '', uploadStatus: item.uploadId ? 'ready' : 'queued' }));
   const db = await openDatabase();
   try {
@@ -101,7 +109,7 @@ export async function saveDraft(userId: string, draft: CreationDraft, updatedAt 
       const files = tx.objectStore(FILES);
       const previous = store.get(userId);
       previous.onsuccess = () => {
-        if (previous.result && previous.result.updatedAt > updatedAt) return;
+        if (previous.result && compareTimes(previous.result, { updatedAt, editedAt }) > 0) return;
         const retained = new Set(references.map((item) => item.id));
         for (const item of previous.result?.draft?.references || []) {
           if (!retained.has(item.id)) files.delete(fileKey(userId, item.id));
@@ -113,7 +121,7 @@ export async function saveDraft(userId: string, draft: CreationDraft, updatedAt 
           exists.onsuccess = () => { if (!exists.result) files.put(item.file, key); };
         }
         // Files have stable reference IDs; text/parameter edits only rewrite metadata.
-        store.put({ version: DRAFT_VERSION, updatedAt, draft: { ...draft, references: references.map((item) => ({ ...item, file: null })) } }, userId);
+        store.put({ version: DRAFT_VERSION, updatedAt, editedAt, draft: { ...draft, references: references.map((item) => ({ ...item, file: null })) } }, userId);
       };
       tx.oncomplete = () => resolve();
       tx.onerror = tx.onabort = () => reject(tx.error || new Error('草稿保存失败'));
@@ -127,7 +135,7 @@ export async function readDraft(userId: string): Promise<SavedDraft | null> {
   let stored: SavedDraft | null = null;
   try { stored = await transaction('readonly', (store) => store.get(userId)); } catch { /* Use text fallback. */ }
   const candidates = [stored, fallback].filter((item): item is SavedDraft => !!item && item.version === DRAFT_VERSION && Number.isFinite(item.updatedAt));
-  candidates.sort((a, b) => b.updatedAt - a.updatedAt);
+  candidates.sort((a, b) => compareTimes(b, a));
   for (const candidate of candidates) {
     const draft = normalizeDraft(candidate.draft);
     if (!draft) continue;

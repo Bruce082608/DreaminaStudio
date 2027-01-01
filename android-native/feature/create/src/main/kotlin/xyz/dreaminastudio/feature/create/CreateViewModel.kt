@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import xyz.dreaminastudio.core.model.AgentCreatePayload
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.CreationContractState
@@ -46,6 +47,7 @@ data class CreateUiState(
     val frameFirstKey: String? = null,
     val frameLastKey: String? = null,
     val estimatedCredits: Int? = null,
+    val revisedQuote: AgentCreatePayload? = null,
     val creditYuanText: String? = null,
     val validationError: String = "",
     val isSubmitting: Boolean = false,
@@ -97,8 +99,6 @@ class CreateViewModel(
     val serverConfig: StateFlow<ServerConfig> = serverConfigStore.config
 
     private val uploadJobs = mutableMapOf<String, Job>()
-    private var lastPayloadSignature: String? = null
-    private var pendingIdempotencyKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -474,11 +474,13 @@ class CreateViewModel(
             if (state.draft.taskType != AgentTaskType.FRAMES2VIDEO.raw) {
                 return@mutateAndReconcile state
             }
-            state.copy(
+            val swapped = state.copy(
+                imageRefs = state.imageRefs.reversed(),
                 frameFirstKey = state.frameLastKey,
                 frameLastKey = state.frameFirstKey,
                 submitError = null,
             )
+            CreateDraftReducer.editReferences(state, swapped)
         }
     }
 
@@ -491,17 +493,13 @@ class CreateViewModel(
             val mutable = list.toMutableList()
             val moved = mutable.removeAt(fromIndex)
             mutable.add(toIndex, moved)
-            state.copy(
-                imageRefs = mutable,
-                submitError = null,
-            )
+            CreateDraftReducer.editReferences(state, state.copy(imageRefs = mutable, submitError = null))
         }
     }
 
     fun removeReference(kind: String, localKey: String) {
-        cancelUploadJob(localKey)
         mutateAndReconcile { state ->
-            when (kind) {
+            val next = when (kind) {
                 "video" -> state.copy(
                     videoRefs = state.videoRefs.filterNot { it.localKey == localKey },
                     submitError = null,
@@ -517,11 +515,14 @@ class CreateViewModel(
                     submitError = null,
                 )
             }
+            CreateDraftReducer.editReferences(state, next)
         }
+        val state = _uiState.value
+        if ((state.imageRefs + state.videoRefs + state.audioRefs).none { it.localKey == localKey }) cancelUploadJob(localKey)
     }
 
     fun applyRemixFromRun(run: AgentRun) {
-        cancelAllUploads()
+        if (!run.summaryOnly) cancelAllUploads()
         _uiState.update { current ->
             CreateDraftReducer.applyRemix(current, run)
         }
@@ -637,12 +638,6 @@ class CreateViewModel(
         }
 
         val payload = CreateDraftReducer.buildPayload(reconciled)
-        val signature = payload.toString()
-        if (lastPayloadSignature != signature || pendingIdempotencyKey == null) {
-            lastPayloadSignature = signature
-            pendingIdempotencyKey = UUID.randomUUID().toString()
-        }
-        val idempotencyKey = pendingIdempotencyKey
 
         _uiState.value = reconciled.copy(
             isSubmitting = true,
@@ -651,16 +646,15 @@ class CreateViewModel(
         )
 
         viewModelScope.launch {
-            runsRepository.createRun(payload, idempotencyKey = idempotencyKey).fold(
+            runsRepository.createRun(payload).fold(
                 onSuccess = { createdRun ->
-                    lastPayloadSignature = null
-                    pendingIdempotencyKey = null
                     _uiState.update { state ->
-                        state.copy(
+                        CreateDraftReducer.reconcile(state.copy(
                             isSubmitting = false,
                             submitError = null,
                             successRunId = createdRun.id,
-                        )
+                            revisedQuote = null,
+                        ))
                     }
                     // Refresh user balance silently in background.
                     launch { authRepository.refreshSession() }
@@ -670,9 +664,10 @@ class CreateViewModel(
                         ?: error.message
                         ?: "提交生成失败，请稍后重试"
                     _uiState.update { state ->
-                        state.copy(
-                            isSubmitting = false,
-                            submitError = message,
+                        val failed = state.copy(isSubmitting = false, submitError = message)
+                        val credits = (error as? ApiException)?.error?.requiredCredits
+                        if (credits == null) failed else CreateDraftReducer.reconcile(
+                            failed.copy(revisedQuote = payload.copy(maxCreditCost = credits)),
                         )
                     }
                 },

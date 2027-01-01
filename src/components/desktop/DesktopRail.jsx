@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Loader2, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X } from 'lucide-react';
+import {
+  Check, ChevronDown, Folder, History, Images, Inbox, Lightbulb, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
+} from 'lucide-react';
 import { getTaskTypeOption } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
 import { activeRunStatuses, runStatusLabels } from '../../utils/appConstants';
@@ -8,15 +10,6 @@ import { MAX_DESKTOP_TASK_TITLE, resolveDesktopRunTitle } from '../../utils/desk
 import { formatNumber } from '../../utils/formatters';
 import { formatUserError } from '../../utils/userErrors';
 import CountUpNumber from '../CountUpNumber';
-import {
-  ComposerImageIcon,
-  ComposerVideoIcon,
-  StudioAssetsIcon,
-  StudioFolderIcon,
-  StudioInboxIcon,
-  StudioInspirationIcon,
-  StudioTasksIcon,
-} from '../StudioIcons';
 
 const RAIL_SECTIONS_KEY = 'dreamina_desktop_rail_sections';
 
@@ -45,7 +38,7 @@ export default function DesktopRail({
   collapsed,
   railWidth = null,
   railMinWidth = 176,
-  railMaxWidth = 340,
+  railMaxWidth = 420,
   onResize,
   onResizeEnd,
   onResetWidth,
@@ -97,7 +90,7 @@ export default function DesktopRail({
     if (collapsed || event.button !== 0) return;
     event.preventDefault();
     const startX = event.clientX;
-    const startWidth = railRef.current?.getBoundingClientRect().width || railWidth || 208;
+    const startWidth = railRef.current?.getBoundingClientRect().width || railWidth || 224;
     let latestWidth = startWidth;
     const prevCursor = document.body.style.cursor;
     const prevUserSelect = document.body.style.userSelect;
@@ -135,7 +128,7 @@ export default function DesktopRail({
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     const step = event.shiftKey ? 24 : 12;
-    const current = railRef.current?.getBoundingClientRect().width || railWidth || 208;
+    const current = railRef.current?.getBoundingClientRect().width || railWidth || 224;
     const nextWidth = current + (event.key === 'ArrowRight' ? step : -step);
     onResize?.(nextWidth);
     onResizeEnd?.(nextWidth);
@@ -156,6 +149,7 @@ export default function DesktopRail({
   const directorMode = primaryMode === 'agent';
   const { conversations = [], loading: historyLoading = true, error: historyError, activeId: activeConversationId, pendingIds } = agentHistory || {};
   const newSessionLabel = directorMode ? '新建会话' : '新建创作';
+  const onNewPage = view === 'create' ? !activeRunId : view === 'agent' && !conversations.some(({ id }) => id === activeConversationId);
   const foldersCollapsed = Boolean(sectionCollapsed.folders);
   const recentCollapsed = Boolean(sectionCollapsed.recent);
   const conversationsCollapsed = Boolean(sectionCollapsed.conversations);
@@ -255,7 +249,7 @@ export default function DesktopRail({
     setEditingValue('');
   }
 
-  function renderManagedRow({ item, current, icon, detail, placeholder, onOpen }) {
+  function renderManagedRow({ item, current, detail, status, placeholder, onOpen }) {
     const isMenuOpen = openMenu?.key === item.key;
     return (
       <li
@@ -306,11 +300,16 @@ export default function DesktopRail({
               type="button"
               className={`dt-rail-item ${item.conversation ? 'dt-rail-conversation' : 'dt-rail-project'}`}
               aria-current={current ? 'true' : undefined}
-              title={item.title}
+              title={detail ? `${item.title}\n${detail}` : item.title}
               onClick={onOpen}
             >
-              {icon}
-              {detail ? <span><strong>{item.title}</strong><small>{detail}</small></span> : <span>{item.title}</span>}
+              {/* One line per task: finished ones need no status, so it stays for screen readers only. */}
+              {detail ? (
+                <span>
+                  <strong>{item.title}</strong>
+                  <small className={status === 'completed' || item.active ? 'sr-only' : undefined}>{runStatusLabels[status] || status}</small>
+                </span>
+              ) : <span>{item.title}</span>}
               {item.pinned ? <Pin size={12} className="dt-rail-pin-mark" aria-hidden="true" /> : null}
               {item.active ? <i className="dt-rail-live" aria-hidden="true" /> : null}
             </button>
@@ -401,13 +400,14 @@ export default function DesktopRail({
       <div className="dt-rail-head">
         <button
           type="button"
-          className="dt-rail-item dt-rail-add"
+          className={`dt-rail-item dt-rail-add${onNewPage ? ' is-current' : ''}`}
           title={`${newSessionLabel} (Ctrl+N)`}
           aria-label={newSessionLabel}
+          data-shortcut="Ctrl N"
           disabled={newSessionDisabled}
           onClick={onNewSession}
         >
-          <Plus size={18} aria-hidden="true" />
+          <Plus size={16} aria-hidden="true" />
           <span>{newSessionLabel}</span>
         </button>
       </div>
@@ -424,7 +424,7 @@ export default function DesktopRail({
               data-indicator-active={view === 'history' ? 'true' : undefined}
               onClick={onShowTasks}
             >
-              <StudioTasksIcon size={18} />
+              <History size={16} aria-hidden="true" />
               <span>任务记录</span>
               {taskCount ? <small className="dt-rail-badge" aria-hidden="true">{taskCount > 99 ? '99+' : taskCount}</small> : null}
             </button>
@@ -435,9 +435,10 @@ export default function DesktopRail({
               data-indicator-active={assetsOpen ? 'true' : undefined}
               className="dt-rail-item asset-header-button"
               title="资产库 (Ctrl+B)"
+              data-shortcut="Ctrl B"
               onClick={onToggleAssets}
             >
-              <StudioAssetsIcon size={18} />
+              <Images size={16} aria-hidden="true" />
               <span>资产库</span>
             </button>
             <button
@@ -447,11 +448,12 @@ export default function DesktopRail({
               data-indicator-active={inspirationOpen ? 'true' : undefined}
               className="dt-rail-item inspiration-header-button"
               title="找灵感 (Ctrl+I)"
+              data-shortcut="Ctrl I"
               onClick={onToggleInspiration}
               onFocus={onPreloadInspiration}
               onPointerEnter={onPreloadInspiration}
             >
-              <StudioInspirationIcon size={18} />
+              <Lightbulb size={16} aria-hidden="true" />
               <span>找灵感</span>
             </button>
           </div>
@@ -474,11 +476,11 @@ export default function DesktopRail({
             {folderList.rendered ? (
               <ul id="dt-folder-list" ref={folderListRef} data-state={folderList.state} inert={folderList.closing || undefined}>
                 {folders.map((folder) => {
-                  const FolderIcon = folder.system ? StudioInboxIcon : StudioFolderIcon;
+                  const FolderIcon = folder.system ? Inbox : Folder;
                   return (
                     <li key={folder.key}>
                       <button type="button" className="dt-rail-item" title={folder.name} onClick={() => onOpenFolder(folder.key)}>
-                        <FolderIcon size={17} />
+                        <FolderIcon size={16} aria-hidden="true" />
                         <span>{folder.name}</span>
                         <small className="dt-rail-count">{folder.runCount ?? 0}</small>
                       </button>
@@ -513,7 +515,6 @@ export default function DesktopRail({
                 {conversations.map((conversation) => renderManagedRow({
                   item: conversationItem(conversation),
                   current: conversation.id === activeConversationId,
-                  icon: <MessageSquare size={16} aria-hidden="true" />,
                   onOpen: () => onOpenConversation(conversation.id),
                 }))}
               </ul>
@@ -560,12 +561,11 @@ export default function DesktopRail({
                   </li>
                 ) : projects.map((project) => {
                   const type = railProjectType(project);
-                  const Icon = project.mediaType === 'image' ? ComposerImageIcon : ComposerVideoIcon;
                   return renderManagedRow({
                     item: projectItem(project, type),
                     current: view === 'create' && activeRunId === project.id,
-                    icon: <Icon size={17} />,
                     detail: `${type.label} · ${runStatusLabels[project.status] || project.status}`,
+                    status: project.status,
                     placeholder: project.idea?.trim() || type.label,
                     onOpen: () => onOpenProject(project),
                   });

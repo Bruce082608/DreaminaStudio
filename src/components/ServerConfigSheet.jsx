@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Globe, Loader2, Monitor, RefreshCw, Server, Smartphone, Wifi, X } from 'lucide-react';
 import usePresence from '../hooks/usePresence';
+import { beginServerChange, resumeIfUnchanged } from '../utils/desktopSession';
+import { clearStoredAuth } from '../utils/session';
 import {
   getDefaultServerPresets,
   getServerConfig,
@@ -39,12 +41,13 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
   const [saving, setSaving] = useState(false);
   const [probeStatus, setProbeStatus] = useState(null);
   const [error, setError] = useState('');
+  const selection = useRef(0);
 
   useEffect(() => {
     let active = true;
     getServerConfig()
       .then((cfg) => {
-        if (!active || !cfg) return;
+        if (!active || !cfg || selection.current) return;
         if (cfg.serverUrl) {
           setServerUrl(cfg.serverUrl);
           setSavedUrl(cfg.serverUrl);
@@ -75,6 +78,8 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
   }, [open, onClose]);
 
   function applyPreset(preset) {
+    selection.current++;
+    setProbing(false);
     setServerUrl(preset.serverUrl);
     setApiPrefix(preset.apiPrefix);
     setProbeStatus(null);
@@ -84,11 +89,13 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
   async function handleProbe() {
     const candidate = serverUrl.trim();
     if (!candidate || probing) return;
+    const revision = ++selection.current;
     setProbing(true);
     setError('');
     setProbeStatus(null);
     try {
       const result = await probeServer(candidate);
+      if (selection.current !== revision) return;
       setServerUrl(result.serverUrl || candidate);
       if (typeof result.apiPrefix === 'string') setApiPrefix(result.apiPrefix);
       setProbeStatus({
@@ -96,16 +103,16 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
         text: result.message || (result.ok ? '连接正常' : '连接失败'),
       });
     } catch (cause) {
-      setError(cause?.message || '无法检测服务器连接');
+      if (selection.current === revision) setError(cause?.message || '无法检测服务器连接');
     } finally {
-      setProbing(false);
+      if (selection.current === revision) setProbing(false);
     }
   }
 
   async function handleSave(event) {
     event.preventDefault();
     const candidate = serverUrl.trim();
-    if (!candidate || saving) return;
+    if (!candidate || saving || probing) return;
     setSaving(true);
     setError('');
     try {
@@ -126,7 +133,21 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
           // Allow saving even when offline; normalize on native side.
         }
       }
-      const next = await setServerConfig({ serverUrl: resolvedUrl, apiPrefix: resolvedPrefix });
+      const requested = { serverUrl: resolvedUrl, apiPrefix: resolvedPrefix };
+      beginServerChange(requested);
+      let next;
+      try {
+        next = await setServerConfig(requested);
+      } catch (cause) {
+        // A lost RPC reply can follow a successful host-side switch.
+        const actual = await getServerConfig().catch(() => null);
+        if (resumeIfUnchanged(actual)) throw cause;
+      }
+      if (!resumeIfUnchanged(next)) {
+        clearStoredAuth();
+        window.location.reload();
+        return;
+      }
       setSavedUrl(next.serverUrl);
       await showNativeToast(`已切换服务器：${next.serverUrl}`);
       onSaved?.(next);
@@ -160,6 +181,7 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
         </header>
 
         <form className="server-sheet-body" onSubmit={handleSave}>
+          <p>切换服务器后需要重新登录，草稿保留在原服务器对应的本地空间。</p>
           <div className="server-sheet-presets" role="group" aria-label="预设服务器">
             {presets.map((preset) => {
               const selected = serverUrl.trim().replace(/\/+$/, '') === preset.serverUrl;
@@ -169,6 +191,7 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
                   key={preset.id}
                   type="button"
                   className={`server-preset-card ${selected ? 'is-selected' : ''}`}
+                  disabled={saving}
                   onClick={() => applyPreset(preset)}
                 >
                   <span className="server-preset-icon"><Icon size={17} /></span>
@@ -192,7 +215,10 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
               spellCheck={false}
               placeholder="https://dreamer3.com 或 http://192.168.1.100:8000"
               value={serverUrl}
+              disabled={saving}
               onChange={(event) => {
+                selection.current++;
+                setProbing(false);
                 setServerUrl(event.target.value);
                 setProbeStatus(null);
                 setError('');
@@ -219,11 +245,11 @@ function ServerConfigSheetDialog({ open, closing, state, sheetRef, onClose, onSa
           ) : null}
 
           <div className="server-sheet-actions">
-            <button type="button" className="server-sheet-secondary" disabled={probing || !serverUrl.trim()} onClick={handleProbe}>
+            <button type="button" className="server-sheet-secondary" disabled={saving || probing || !serverUrl.trim()} onClick={handleProbe}>
               {probing ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
               {probing ? '检测中...' : '测试连接'}
             </button>
-            <button type="submit" className="server-sheet-primary" disabled={saving || !serverUrl.trim()}>
+            <button type="submit" className="server-sheet-primary" disabled={saving || probing || !serverUrl.trim()}>
               {saving ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
               {saving ? '保存中...' : savedUrl === serverUrl.trim() ? '确认使用' : '保存并切换'}
             </button>

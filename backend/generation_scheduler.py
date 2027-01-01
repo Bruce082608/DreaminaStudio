@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Iterable, Optional
@@ -66,6 +67,7 @@ LaneKey = tuple
 class _ScheduledTask:
     task: GenerationTask
     settled: bool = False
+    cancelling: bool = False
     state: str = "queued"
     queue_order: int = 0
     started_at: Optional[float] = None
@@ -245,6 +247,7 @@ class GenerationScheduler:
         # The loop the dispatcher runs on; set by start(). Registering an
         # account from a sync route (a thread-pool thread) wakes it there.
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._claim_lock = threading.Lock()
         self._pending = 0
         self._active = 0
         self._completed = 0
@@ -326,6 +329,20 @@ class GenerationScheduler:
         except Exception:
             logger.exception("Generation capacity-group lookup failed for scene %s.", task.scene_id)
             return ""
+
+    def configure_startup_accounts(self, accounts: Iterable[GenerationAccount]) -> None:
+        """Replace configuration placeholders with resolved profiles before dispatch."""
+        if self._started or self._pending or self._workers:
+            raise RuntimeError("Cannot change startup accounts on a live scheduler")
+        resolved = list(accounts)
+        if not resolved or len({a.id for a in resolved}) != len(resolved):
+            raise ValueError("Startup requires unique account IDs across all generation providers")
+        self._account_state = {a.id: self._new_account_state() for a in resolved}
+        self.accounts = resolved
+        self._parallel_limits.clear()
+        self._limit_hit_at.clear()
+        self._limit_raised_at.clear()
+        self._last_dispatch.clear()
 
     def register_account(self, account: GenerationAccount) -> bool:
         if any(existing.id == account.id for existing in self.accounts):
@@ -424,13 +441,24 @@ class GenerationScheduler:
         self,
         tasks: Iterable[GenerationTask],
         before_enqueue: Optional[Callable[[], Any]] = None,
+        *,
+        restoring: bool = False,
     ) -> int:
+        if restoring and before_enqueue is not None:
+            raise ValueError("Recovered tasks have already passed admission")
         pending_tasks = list(tasks)
         if not pending_tasks:
             return self._pending
         await self.start()
         async with self._submit_lock:
-            if self._pending + len(pending_tasks) > self.max_pending:
+            if restoring:
+                # A lowered queue limit must not prevent startup. Count all
+                # previously admitted orders against capacity for new work.
+                known = self.scheduled_run_ids()
+                pending_tasks = [task for task in pending_tasks if task.run_id not in known]
+                if not pending_tasks:
+                    return self._pending
+            elif self._pending + len(pending_tasks) > self.max_pending:
                 raise QueueCapacityError(
                     f"Generation queue has {self._pending} pending item(s); "
                     f"cannot accept {len(pending_tasks)} more"
@@ -453,29 +481,54 @@ class GenerationScheduler:
             return
         await asyncio.wait_for(self._idle.wait(), timeout=timeout)
 
-    def cancel_run(self, run_id: str) -> bool:
-        """Cancel queued work for one run without disturbing other queue items.
+    def cancel_run(self, run_id: str, *, before_cancel: Optional[Callable[[], None]] = None) -> bool:
+        """Reserve waiting work against dispatch while the caller commits a refund."""
+        with self._claim_lock:
+            reserved = [
+                item for item in list(self._scheduled_tasks.values())
+                if item.task.run_id == run_id and not item.settled and not item.cancelling
+                and item.state in {"queued", "retrying"}
+            ]
+            if not reserved:
+                return False
+            for item in reserved:
+                item.cancelling = True
+        try:
+            if before_cancel:
+                before_cancel()
+        except Exception:
+            with self._claim_lock:
+                for item in reserved:
+                    item.cancelling = False
+            self._wake_dispatcher()
+            raise
 
-        Settled entries stay in their lane until the dispatcher prunes them,
-        so the remaining tasks keep their order.
-        """
-        cancelled = False
-        for scheduled_task in list(self._scheduled_tasks.values()):
-            if scheduled_task.settled or scheduled_task.task.run_id != run_id:
-                continue
-            if scheduled_task.state not in {"queued", "retrying"}:
+        # FastAPI cancellation handlers can run on a worker thread. Tasks,
+        # timers, counters and the idle event belong to the dispatch loop.
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if self._loop and running is not self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._finish_cancel, reserved)
+        else:
+            self._finish_cancel(reserved)
+        return True
+
+    def _finish_cancel(self, reserved: list[_ScheduledTask]) -> None:
+        for scheduled_task in reserved:
+            if scheduled_task.settled:
                 continue
             scheduled_task.settled = True
             scheduled_task.state = "cancelled"
             self._scheduled_tasks.pop(id(scheduled_task), None)
             self._pending = max(self._pending - 1, 0)
-            cancelled = True
             for retry_task in list(self._retry_tasks):
                 if getattr(retry_task, "scheduled_task_id", None) == id(scheduled_task):
                     retry_task.cancel()
         if self._pending == 0:
             self._idle.set()
-        return cancelled
+        self._wake_dispatcher()
 
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
@@ -560,6 +613,10 @@ class GenerationScheduler:
                 for account in self.accounts
             ],
         }
+
+    def scheduled_run_ids(self) -> set[str]:
+        """Queued, retrying and active runs, including reserved cancellations."""
+        return {item.task.run_id for item in list(self._scheduled_tasks.values()) if not item.settled}
 
     def active_run_ids(self, *, serial_only: bool = False) -> list[str]:
         """Return active run ids in scheduler order without exposing owners."""
@@ -851,10 +908,16 @@ class GenerationScheduler:
                 continue
             accounts_by_id = {account.id: account for account in accounts}
             cooldown_key = "parallelCooldownUntil" if (parallel or provider != "jimeng") else "cooldownUntil"
-            holders = {id(item): self._slot_holder(item.task) for item in pending}
-            waiting_holders = collections.Counter(
-                (holders[id(item)], item.group) for item in pending if holders[id(item)]
-            )
+            holders: dict[int, str] = {}
+            waiting_holders = collections.Counter()
+            first_group = pending[0].group
+            single_group = True
+            for entry in pending:
+                if entry.group != first_group:
+                    single_group = False
+                if account_holder := self._slot_holder(entry.task):
+                    holders[id(entry)] = account_holder
+                    waiting_holders[(account_holder, entry.group)] += 1
             free: dict[tuple[str, str], float] = {}
 
             def remaining(account: GenerationAccount, group: str) -> float:
@@ -868,8 +931,8 @@ class GenerationScheduler:
                 return free[key]
 
             dispatched: set[int] = set()
-            for item in pending:
-                holder = holders[id(item)]
+            for index, item in enumerate(pending):
+                holder = holders.get(id(item))
                 holder_account = accounts_by_id.get(holder) if holder else None
                 target = None
                 if holder_account is not None and available(holder_account):
@@ -888,6 +951,11 @@ class GenerationScheduler:
                         and self._account_state[account.id][cooldown_key] <= now
                         and remaining(account, item.group) > 0
                     ]
+                    # Availability and the clock are fixed for this pass.
+                    # With one quota group and no resumes, free slots can
+                    # only decrease. Incompatibility alone must not stop FIFO.
+                    if not candidates and single_group and not holders:
+                        break
                     candidates.sort(key=lambda account: (
                         -remaining(account, item.group),
                         self._account_state[account.id]["active"],
@@ -899,19 +967,26 @@ class GenerationScheduler:
                             break
                 if target is None:
                     continue
+                with self._claim_lock:
+                    if item.settled or item.cancelling:
+                        continue
+                    item.state = "active"
                 if target is not holder_account:
                     free[(target.id, item.group)] = remaining(target, item.group) - 1
-                dispatched.add(id(item))
+                dispatched.add(index)
                 self._launch(item, target, lane)
             if dispatched:
-                pending[:] = [item for item in pending if id(item) not in dispatched]
+                # The usual FIFO case only consumes a prefix of the lane.
+                if len(dispatched) == max(dispatched) + 1:
+                    del pending[:len(dispatched)]
+                else:
+                    pending[:] = [item for i, item in enumerate(pending) if i not in dispatched]
 
     def _launch(self, scheduled_task: _ScheduledTask, account: GenerationAccount, lane: LaneKey) -> None:
         self._launch_counter += 1
         launch = (id(scheduled_task), self._launch_counter)
         self._running_launches.add(launch)
         state = self._account_state[account.id]
-        scheduled_task.state = "active"
         scheduled_task.started_at = time.monotonic()
         self._active += 1
         state["active"] += 1
@@ -994,7 +1069,9 @@ class GenerationScheduler:
                 will_retry = retryable and (
                     retry_without_attempt_limit or task.attempt < self.max_attempts
                 )
-                if will_retry and retry_delay_seconds and cooldown_account:
+                # A new attempt may be created by the director after this
+                # failure is refunded. It must still observe provider backoff.
+                if (will_retry or getattr(exc, "requires_director_retry", False)) and retry_delay_seconds and cooldown_account:
                     state[cooldown_key] = max(
                         state[cooldown_key],
                         time.time() + retry_delay_seconds,

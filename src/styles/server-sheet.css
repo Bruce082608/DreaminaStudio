@@ -286,7 +286,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--studio-surface) 86%, transparent);
   color: var(--studio-ink);
-  font-size: 0.75rem;
+  font-size: var(--dt-note, 0.75rem);
   font-weight: 600;
   white-space: nowrap;
   backdrop-filter: blur(10px);

@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import sqlite3
+import threading
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -243,7 +245,7 @@ class LastStepTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.stop_actions()
 
     async def test_a_long_reply_ends_with_text_instead_of_a_limit_error(self):
-        limit = studio_agent.MAX_STEPS_PER_REPLY
+        limit = 26
         scripted = ScriptedFunctionModel(
             [("get_my_balance", {})] * (limit - 1) + ["目前查到余额 50 积分，回复「继续」我接着做。"]
         )
@@ -256,9 +258,7 @@ class LastStepTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertIn("继续", result.output)
         self.assertEqual(len(scripted.seen), limit)
         self.assertIn("get_my_balance", scripted.tool_names[0])
-        self.assertEqual(scripted.tool_names[-1], [], "the last step offers no tools")
-        last_request = scripted.seen[-1][-1]
-        self.assertEqual(last_request.parts[0].content, studio_agent.LAST_STEP_NOTE)
+        self.assertIn("get_my_balance", scripted.tool_names[-1])
 
 
 class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
@@ -269,17 +269,17 @@ class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
     async def asyncTearDown(self):
         self.stop_actions()
 
-    async def test_thinking_requests_keep_reasoning_fields_and_the_last_step_sends_no_tools(self):
+    async def test_thinking_requests_keep_reasoning_fields_and_keep_tools_after_many_steps(self):
         import httpx2
         from openai import AsyncOpenAI
 
         captured = []
-        limit = studio_agent.MAX_STEPS_PER_REPLY
+        limit = 26
 
         def handler(request):
             body = json.loads(request.content)
             captured.append(body)
-            if "tools" in body:
+            if "tools" in body and len(captured) < limit:
                 message = {
                     "role": "assistant",
                     "content": "",
@@ -320,7 +320,7 @@ class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
             )
             self.assertIn("继续", first.output)
             self.assertEqual(len(captured), limit)
-            self.assertNotIn("tools", captured[-1])
+            self.assertIn("tools", captured[-1])
             self.assertIn("tools", captured[-2])
 
             await studio_agent.studio_agent.run(
@@ -393,11 +393,116 @@ class FollowUpTestBase(StudioActionTestBase):
 
 
 class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
+    def fail_run(self, run_id, error="post-tns check did not pass"):
+        # These legacy dispatch tests start at the settled failure event.
+        # The worker publishes it only once the original debit has been refunded.
+        super().fail_run(run_id, error)
+        agent_service.maybe_refund_failed_run(main.agent_runs[run_id])
+
     async def asyncSetUp(self):
         self.start_followup()
 
     async def asyncTearDown(self):
         self.stop_followup()
+
+    async def test_conversation_stop_batches_dormant_revisions_without_touching_other_work(self):
+        store = main.get_state_store()
+        history = []
+        for number in range(12):
+            # Each plan has left the proposal stage before the next is created.
+            action_id = self.plan(count=1, autopilot=number % 3 == 0)["actionId"]
+            store.update_studio_action(action_id, status="partial")
+            history.append(self.action(action_id))
+        unrelated = studio_actions.propose_plan(self.alice, "conv-other-1", "别的", "", [shot()])
+        store.update_studio_action(unrelated["actionId"], status="partial")
+        other = self.action(unrelated["actionId"])
+        loop_thread = threading.get_ident()
+        threads, writes = [], []
+        connect = store._connect
+
+        def observe():
+            threads.append(threading.get_ident())
+            connection = connect()
+            connection.set_trace_callback(lambda sql: writes.append(threading.get_ident())
+                                          if sql.startswith("UPDATE") else None)
+            return connection
+
+        with patch.object(store, "_connect", side_effect=observe):
+            count = await studio_actions.stop_conversation_retries(self.conversation_id, self.alice)
+        self.assertEqual(count, 4)
+        self.assertEqual(self.action(other["id"]), other)
+        for before in history:
+            after = self.action(before["id"])
+            self.assertGreater(after["updatedAt"], before["updatedAt"])
+            self.assertFalse(studio_actions.autopilot_enabled(after["payload"]))
+            self.assertEqual(after["payload"]["shots"], before["payload"]["shots"])
+        self.assertLessEqual(len(threads), 3)
+        self.assertTrue(writes)
+        self.assertNotIn(loop_thread, writes)
+        self.assertEqual(self.scheduler.tasks, [])
+
+    async def test_corrupt_old_payload_cannot_prevent_stopping_a_live_plan(self):
+        store = main.get_state_store()
+        broken = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(broken, status="partial")
+        incomplete = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(incomplete, status="partial", payload={"autopilot": {"enabled": True}})
+        healthy = self.plan(count=1)["actionId"]
+        await studio_actions.approve(healthy, self.alice)
+        with store.transaction() as connection:
+            connection.execute("UPDATE studio_agent_actions SET payload='{' WHERE id=?", (broken,))
+        with self.assertLogs("dreamina_backend", level="WARNING") as logs:
+            with self.assertRaises(HTTPException) as failed:
+                await studio_actions.stop_conversation_retries(self.conversation_id, self.alice)
+        self.assertEqual(failed.exception.status_code, 409)
+        self.assertIn("读取", failed.exception.detail)
+        self.assertIn("2 个方案", failed.exception.detail)
+        self.assertTrue(any(broken in log for log in logs.output))
+        self.assertTrue(any(incomplete in log for log in logs.output))
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(healthy)["payload"]))
+        self.assertNotIn(broken, studio_actions._stopping_plans)
+        self.assertNotIn(healthy, studio_actions._stopping_plans)
+
+    async def test_disconnect_during_stop_keeps_the_guard_until_the_last_live_plan_is_disabled(self):
+        store = main.get_state_store()
+        history = self.plan(count=1, autopilot=False)["actionId"]
+        store.update_studio_action(history, status="partial")
+        healthy = self.plan(count=1)["actionId"]
+        await studio_actions.approve(healthy, self.alice)
+        before = self.action(healthy)
+        entered, resume = threading.Event(), threading.Event()
+        batch = studio_actions._stop_idle_batch
+
+        def hold(*args):
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError("test failed to release stop")
+            return batch(*args)
+
+        with patch.object(studio_actions, "_stop_idle_batch", side_effect=hold):
+            stopping = asyncio.create_task(studio_actions.stop_conversation_retries(self.conversation_id, self.alice))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                for _ in range(2):
+                    stopping.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(stopping.done())
+                self.assertIn(healthy, studio_actions._stopping_plans)
+                self.assertTrue(studio_actions.plan_is_busy(history))
+                self.assertTrue(studio_actions.plan_is_busy(healthy))
+            finally:
+                resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await stopping
+        self.assertNotIn(healthy, studio_actions._stopping_plans)
+        self.assertFalse(studio_actions.plan_is_busy(healthy))
+        self.assertFalse(studio_actions.autopilot_enabled(self.action(healthy)["payload"]))
+        with self.assertRaises(HTTPException) as late:
+            await studio_actions.set_autopilot(healthy, self.alice, True, expected_updated_at=before["updatedAt"])
+        self.assertEqual(late.exception.status_code, 409)
+        self.fail_run(before["payload"]["shots"][0]["runId"])
+        await studio_actions.dispatch_plan(healthy, per_shot=True)
+        self.assertEqual((len(self.scheduler.tasks), self.balance(self.alice)), (1, 500))
 
     async def test_moderation_failure_retries_the_exact_approved_request_and_delivers(self):
         main.get_state_store().set_studio_conversation_options(
@@ -497,7 +602,6 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def test_retry_rules(self):
-        # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
         plan = self.plan(count=2)
         approved = await studio_actions.approve(plan["actionId"], self.alice)
@@ -735,6 +839,93 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
         studio_agent.active_conversations.discard(self.conversation_id)
         self.assertTrue(self.action(plan["actionId"])["payload"]["events"])
+
+    async def test_other_conversations_delivery_does_not_wait_for_a_busy_plan(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        busy = self.action(action_id)
+        busy.update(id="busy", conversationId="busy-conversation")
+        studio_agent.active_conversations.add("busy-conversation")
+        with patch.object(studio_actions, "plans_waiting_for_director", return_value=[busy, self.action(action_id)]):
+            async with studio_actions.plan_lock("busy"):
+                started = await asyncio.wait_for(
+                    self.run_director(ScriptedFunctionModel(["影片已交付。"])), 2,
+                )
+        self.assertEqual(started, 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_director_scan_keeps_newly_enabled_events_and_never_holds_up_chat(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        old = self.action(action_id)
+        old["payload"]["autopilot"]["enabled"] = False
+        threads = []
+
+        def stale_index():
+            threads.append(threading.get_ident())
+            return [old]
+
+        with patch.object(studio_actions, "plans_waiting_for_director", side_effect=stale_index):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+        self.assertEqual(self.action(action_id)["payload"]["events"], old["payload"]["events"])
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+
+    async def test_bad_retry_timestamp_cannot_block_other_deliveries(self):
+        action_id = self.plan(count=1)["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        broken = self.action(action_id)
+        broken.update(id="other-plan", conversationId="other-conversation")
+        broken["payload"]["directorRetryAt"] = "invalid"
+        with patch.object(studio_actions, "plans_waiting_for_director", return_value=[broken, self.action(action_id)]):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_one_broken_plan_cannot_block_another_conversations_delivery(self):
+        broken = studio_actions.propose_plan(self.alice, "unrelated", "草稿", "", [shot()])["actionId"]
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        store = main.get_state_store()
+        for invalid in ("{", '{"events":[{}],"perShotRetries":true}'):
+            with self.subTest(payload=invalid):
+                with store.transaction() as connection:
+                    connection.execute("UPDATE studio_agent_actions SET status='partial',payload=? WHERE id=?",
+                                       (invalid, broken))
+                pending = studio_actions.plans_waiting_for_director()
+                self.assertEqual([action["id"] for action in pending], [action_id])
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+
+    async def test_transient_owner_lookup_keeps_exactly_one_delivery_queued(self):
+        plan = self.plan(count=1)
+        action_id = plan["actionId"]
+        approved = await studio_actions.approve(action_id, self.alice)
+        self.finish_run(approved["shots"][0]["run"]["id"])
+        await studio_actions.dispatch_running_plans()
+        events = self.action(action_id)["payload"]["events"]
+        self.assertEqual([event["type"] for event in events], [studio_actions.EVENT_ALL_SUCCEEDED])
+        store = main.get_state_store()
+        with patch.object(store, "get_user", side_effect=sqlite3.OperationalError("temporary read fault")):
+            self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 1)
+        deferred = self.action(action_id)["payload"]
+        self.assertTrue(deferred["autopilot"]["enabled"])
+        self.assertEqual(deferred["events"], events)
+        self.assertFalse(self.stored_messages())
+        self.assertEqual(await self.run_director(ScriptedFunctionModel(["影片已交付。"])), 1)
+        self.assertEqual(await self.run_director(ScriptedFunctionModel([])), 0)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.action(action_id)["status"], "completed")
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
 
     async def test_model_error_retries_the_shot_and_defers_the_report(self):
         plan = self.plan(count=1)
@@ -1093,7 +1284,6 @@ class FollowUpFlowTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_cap_stops_without_an_extra_generation_when_the_director_is_offline(self):
         cap = studio_actions.MAX_AUTO_RETRIES
-        # fail_run does not refund, so every retry stays charged in this test.
         self.set_balance(self.alice, 10_000)
         plan = self.plan(count=1)
         action_id = plan["actionId"]
@@ -1128,6 +1318,73 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
 
     def auth(self):
         return {"Authorization": f"Bearer {main.create_auth_token(self.alice.email)}"}
+
+    def test_late_enable_cannot_undo_a_newer_stop_and_charge_after_a_refund(self):
+        action_id = self.plan(count=1, autopilot=False)["actionId"]
+        path = f"/studio-agent/actions/{action_id}"
+        first = self.client.post(path + "/approve", headers=self.auth())
+        self.assertEqual(first.status_code, 200, first.text)
+        initial = first.json()
+        run_id = initial["shots"][0]["run"]["id"]
+        enable = {"enabled": True, "expectedUpdatedAt": initial["updatedAt"]}
+        accepted = self.client.post(path + "/autopilot", headers=self.auth(), json=enable)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["autoFollow"])
+        second = TestClient(main.app)
+        self.addCleanup(second.close)
+        # A stop must still work from an older tab. A retransmit of the
+        # earlier enable must never regain permission to spend credits.
+        stopped = second.post(path + "/autopilot", headers=self.auth(), json={**enable, "enabled": False})
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertFalse(stopped.json()["autoFollow"])
+        late = self.client.post(path + "/autopilot", headers=self.auth(), json=enable)
+        self.fail_run(run_id)
+        agent_service.maybe_refund_failed_run(main.agent_runs[run_id])
+        asyncio.run(studio_actions.dispatch_plan(action_id, per_shot=True))
+        agent_service.restore_persistent_state()
+        asyncio.run(studio_actions.dispatch_running_plans())
+        current = second.get(path, headers=self.auth()).json()
+        entries = main.get_state_store().list_credit_transactions(user_id=self.alice.id)
+        self.assertEqual(
+            (late.status_code, current["autoFollow"], current["status"], len(self.scheduler.tasks),
+             self.balance(self.alice), len(entries)),
+            (409, False, "partial", 1, 500, 2),
+        )
+
+    def test_unversioned_enable_cannot_remove_a_limit_but_a_current_switch_still_works(self):
+        plan = studio_actions.propose_plan(
+            self.alice, self.conversation_id, "限定一次", "", [shot()], autopilot=False, delivery_only=True,
+        )
+        path = f"/studio-agent/actions/{plan['actionId']}"
+        view = self.client.get(path, headers=self.auth()).json()
+        self.assertIn("手动确认", view["retryNotice"])
+        denied = self.client.post(path + "/autopilot", headers=self.auth(), json={"enabled": True})
+        self.assertEqual(denied.status_code, 409, denied.text)
+        current = self.client.get(path, headers=self.auth()).json()
+        self.assertEqual(current, view)
+        accepted = self.client.post(path + "/autopilot", headers=self.auth(), json={
+            "enabled": True, "expectedUpdatedAt": view["updatedAt"],
+        })
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertTrue(accepted.json()["autoFollow"])
+        self.assertNotIn("retryNotice", accepted.json())
+        self.assertEqual(self.scheduler.tasks, [])
+
+    def test_a_stop_while_an_enable_is_still_in_transit_invalidates_its_old_revision(self):
+        action_id = self.plan(count=1, autopilot=False)["actionId"]
+        path = f"/studio-agent/actions/{action_id}"
+        start = self.client.post(path + "/approve", headers=self.auth()).json()
+        stopped = self.client.post(path + "/autopilot", json={"enabled": False}, headers=self.auth())
+        self.assertEqual(stopped.status_code, 200, stopped.text)
+        self.assertGreater(stopped.json()["updatedAt"], start["updatedAt"])
+        stop_all = f"/studio-agent/conversations/{self.conversation_id}/stop-retries"
+        self.assertEqual(self.client.post(stop_all, headers=self.auth()).json()["stoppedPlans"], 0)
+        for card in (start, stopped.json()):
+            late = self.client.post(path + "/autopilot", headers=self.auth(), json={
+                "enabled": True, "expectedUpdatedAt": card["updatedAt"],
+            })
+            self.assertEqual(late.status_code, 409, late.text)
+        self.assertFalse(self.client.get(path, headers=self.auth()).json()["autoFollow"])
 
     def test_individual_stop_is_persisted_in_run_details_and_history(self):
         plan = self.plan()
@@ -1172,9 +1429,10 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
                 "id": self.conversation_id,
                 "messages": [{"id": "m1", "role": "user", "parts": [{"type": "text", "text": "进度如何"}]}],
             }
-            busy = self.client.post("/studio-agent/chat", json=body, headers=self.auth())
-            self.assertEqual(busy.status_code, 409)
-            self.assertIn("根据生成结果处理", busy.json()["detail"])
+            from backend.test_studio_agent import ScriptedModel
+            with patch.object(studio_agent, "build_model", return_value=ScriptedModel(["处理中"]).model()):
+                busy = self.client.post("/studio-agent/chat", json=body, headers=self.auth())
+            self.assertEqual(busy.status_code, 200)
         finally:
             studio_director.director_tasks.pop(self.conversation_id, None)
             studio_agent.active_conversations.discard(self.conversation_id)

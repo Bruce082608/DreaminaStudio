@@ -1,15 +1,17 @@
 import io
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException, UploadFile
-from backend import billing_service, deps
+from backend import app_config, billing_service, deps
 from backend.routes import auth_routes
 from backend.schemas import AuthPayload, ProfileUpdatePayload, UserRecord
 from backend.state_store import StateStore, UserUpdateConflictError
@@ -66,12 +68,64 @@ class AtomicUserMetadataTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_avatar_and_session_changes_preserve_refund(self):
         self.change_balance('a', 10)
-        with patch.object(auth_routes, 'AVATARS_DIR', Path(self.temp.name) / 'avatars'):
+        with patch.object(app_config, 'AVATARS_DIR', Path(self.temp.name) / 'avatars'):
             result = await auth_routes.upload_my_avatar(
                 UploadFile(filename='avatar.png', file=io.BytesIO(bytes([137,80,78,71,13,10,26,10]) + b'image')), self.users['a'])
         self.assertEqual(result.user.creditBalance, 110)
         self.assertTrue(result.user.avatarUrl)
         self.assertEqual(billing_service.revoke_user_sessions('a').creditBalance, 110)
+
+    async def test_failed_avatar_commit_keeps_original_images_and_metadata(self):
+        folder = Path(self.temp.name) / 'avatars'
+        folder.mkdir()
+        transaction = self.store.transaction
+
+        @contextmanager
+        def failed_commit(*args, **kwargs):
+            with transaction(*args, **kwargs) as connection:
+                yield connection
+                raise sqlite3.OperationalError('simulated commit failure')
+
+        with patch.object(app_config, 'AVATARS_DIR', folder), patch.object(self.store, 'transaction', failed_commit):
+            for user_id, extension in [('a', '.png'), ('b', '.jpg')]:
+                with self.subTest(extension=extension):
+                    original = folder / f'{user_id}{extension}'
+                    original.write_bytes(b'old-avatar')
+                    before = self.store.get_user(user_id=user_id)
+                    files = {file.name: file.read_bytes() for file in folder.iterdir()}
+                    upload = UploadFile(filename='new.png', file=io.BytesIO(b'\x89PNG\r\n\x1a\nnew'))
+                    with self.assertRaisesRegex(sqlite3.OperationalError, 'simulated commit failure'):
+                        await auth_routes.upload_my_avatar(upload, self.users[user_id])
+                    self.assertEqual(self.store.get_user(user_id=user_id), before)
+                    self.assertEqual({file.name: file.read_bytes() for file in folder.iterdir()}, files)
+
+    async def test_readers_only_see_committed_avatar_while_replacing_a_legacy_image(self):
+        folder = Path(self.temp.name) / 'avatars'
+        folder.mkdir()
+        legacy = folder / 'a.png'
+        legacy.write_bytes(b'legacy')
+        self.store.update_user_metadata('a', changes={'avatarUrl': '/api/auth/avatars/a?v=1234567890'})
+        transaction = self.store.transaction
+        observed = []
+
+        @contextmanager
+        def inspect_before_commit(*args, **kwargs):
+            with transaction(*args, **kwargs) as connection:
+                yield connection
+                observed.append(auth_routes.avatar_path_for_user('a').read_bytes())
+
+        with patch.object(app_config, 'AVATARS_DIR', folder), patch.object(self.store, 'transaction', inspect_before_commit):
+            versions = []
+            for suffix in (b'first', b'second'):
+                data = b'\x89PNG\r\n\x1a\n' + suffix
+                upload = UploadFile(filename='new.png', file=io.BytesIO(data))
+                await auth_routes.upload_my_avatar(upload, self.users['a'])
+                current = auth_routes.avatar_path_for_user('a')
+                self.assertEqual(current.read_bytes(), data)
+                self.assertEqual(list(folder.iterdir()), [current])
+                versions.append(self.store.get_user(user_id='a')['avatarUrl'])
+            self.assertNotEqual(*versions)
+            self.assertEqual(observed, [b'legacy', b'\x89PNG\r\n\x1a\nfirst'])
 
     def test_parallel_counters_and_credits_are_not_lost(self):
         barrier = threading.Barrier(8)

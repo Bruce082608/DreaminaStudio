@@ -5,8 +5,12 @@ audio (and oversized images) are exposed through short-lived signed URLs under
 ``/api/provider-media/...`` so providers can fetch private uploads.
 """
 import base64
+import logging
 import re
+import tempfile
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterable, List, Optional
 from urllib.parse import quote
@@ -16,13 +20,17 @@ import httpx
 try:
     from . import app_config
     from .auth import provider_media_signing_key
+    from .media_probe import is_mp4
+    from .performance import run_blocking
     from .provider_errors import ExternalProviderError
-    from .security_utils import sign_download_path
+    from .security_utils import detect_image_type, sign_download_path
 except ImportError:  # pragma: no cover - flat layout fallback
     import app_config
     from auth import provider_media_signing_key
+    from media_probe import is_mp4
+    from performance import run_blocking
     from provider_errors import ExternalProviderError
-    from security_utils import sign_download_path
+    from security_utils import detect_image_type, sign_download_path
 
 PROVIDER_MEDIA_TTL_SECONDS = 1800
 INLINE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
@@ -66,25 +74,71 @@ def image_url_for(path: Path, inline_budget: List[int]) -> str:
     return signed_provider_media_url(Path(path))
 
 
+_private_media_request = ContextVar("private_media_request", default=False)
+
+
+def _public_httpx_event(_record: logging.LogRecord) -> bool:
+    # HTTPX logs the entire URL at INFO. Tokens may also live in a redirect
+    # target's path. Keep diagnostics for other requests running concurrently.
+    return not _private_media_request.get()
+
+
+logging.getLogger("httpx").addFilter(_public_httpx_event)
+
+
+@asynccontextmanager
+async def private_media_stream(client: httpx.AsyncClient, url, **options):
+    token = _private_media_request.set(True)
+    try:
+        async with client.stream("GET", url, **options) as response:
+            logging.getLogger(__name__).info("Provider media response HTTP %s", response.status_code)
+            yield response
+    finally:
+        _private_media_request.reset(token)
+
+
 async def download_to(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".part")
     async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-        async with client.stream("GET", url) as response:
-            response.raise_for_status()
-            with temporary.open("wb") as handle:
-                async for chunk in response.aiter_bytes(1024 * 1024):
-                    handle.write(chunk)
-    temporary.replace(destination)
+        async with private_media_stream(client, url) as response:
+            await publish_download(response, destination)
 
 
-def is_mp4(path: Path) -> bool:
+async def publish_download(response: httpx.Response, destination: Path) -> None:
+    """Publish only a complete response. Concurrent attempts own distinct files."""
+    # These clients request the whole object, never a byte range.
+    if response.status_code != 200 or "content-range" in response.headers:
+        raise httpx.ReadError(f"Expected a complete media response (HTTP {response.status_code})")
+    temporary = None
     try:
-        with path.open("rb") as handle:
-            header = handle.read(12)
-    except OSError:
-        return False
-    return len(header) >= 8 and header[4:8] == b"ftyp"
+        with tempfile.NamedTemporaryFile(dir=destination.parent, suffix=".part", delete=False) as handle:
+            temporary = Path(handle.name)
+            async for chunk in response.aiter_bytes(1024 * 1024):
+                handle.write(chunk)
+            size = handle.tell()
+        # Content-Length counts encoded bytes, while aiter_bytes transparently
+        # decompresses the response. Compare only like-for-like byte counts.
+        length = response.headers.get("content-length")
+        if length is not None and response.headers.get("content-encoding", "identity").lower() == "identity":
+            if not length.isdecimal() or length.lstrip("0") != str(size):
+                raise httpx.ReadError("Incomplete media download")
+        if not size or (
+            destination.suffix.lower() == ".mp4"
+            and not await run_blocking("provider_video_check", is_mp4, temporary)
+        ):
+            raise httpx.ReadError("Invalid or empty media download")
+        if destination.suffix.lower() == ".png":
+            with temporary.open("rb") as frame:
+                if not detect_image_type(frame.read(12)):
+                    raise httpx.ReadError("Invalid last frame")
+        temporary.replace(destination)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning("Unable to remove a partial media download")
 
 
 def reference_prompt(prompt: str, task_type: str, image_labels: Iterable[str] = ()) -> str:

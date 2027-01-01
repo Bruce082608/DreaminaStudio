@@ -2,9 +2,13 @@
 
 import asyncio
 import base64
+import gc
 import hashlib
 import json
 import inspect
+import sqlite3
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 import time
 import unittest
@@ -44,7 +48,7 @@ class AcceptingScheduler:
     def __init__(self):
         self.tasks = []
 
-    async def submit_many(self, tasks, before_enqueue=None):
+    async def submit_many(self, tasks, before_enqueue=None, *, restoring=False):
         if before_enqueue:
             result = before_enqueue()
             if inspect.isawaitable(result):
@@ -58,6 +62,9 @@ class AcceptingScheduler:
     def active_run_ids(self):
         return []
 
+    def scheduled_run_ids(self):
+        return {task.run_id for task in self.tasks}
+
 
 class StudioActionTestBase(IsolatedDataMixin):
     def start_actions(self):
@@ -65,7 +72,10 @@ class StudioActionTestBase(IsolatedDataMixin):
         main.agent_run_idempotency.clear()
         main.shots_db.clear()
         self.scheduler = AcceptingScheduler()
+        # TestClient creates a fresh event loop per fixture. A contended
+        # asyncio lock must belong to that loop, just as it does in production.
         self.action_patches = [
+            patch.object(studio_actions.video_service, "agent_submission_lock", asyncio.Lock()),
             patch.object(agent_service, "generation_scheduler", self.scheduler),
             patch.object(agent_service, "assert_account_pool_supports_task_type", lambda task_type: None),
         ]
@@ -102,6 +112,9 @@ class StudioActionTestBase(IsolatedDataMixin):
         run = main.agent_runs[run_id]
         run.status = status
         run.stage = status
+        if (status == "completed" and run.mediaType == "video" and not run.finalVideoUrl
+                and not any(scene.videoUrl or scene.mediaUrls for scene in run.scenes)):
+            run.finalVideoUrl = f"https://media.test.invalid/{run_id}/result.mp4"
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
 
     def make_run(self, run_id, owner, status):
@@ -124,6 +137,30 @@ class StudioActionTestBase(IsolatedDataMixin):
         main.agent_runs[run_id] = run
         main.get_state_store().upsert_agent_run(agent_service.agent_run_storage_payload(run))
         return run
+
+
+class PlanLockTest(unittest.IsolatedAsyncioTestCase):
+    async def test_waiters_share_the_lock_but_idle_plans_are_not_kept_forever(self):
+        async def waiter():
+            async with studio_actions.plan_lock("active-plan"):
+                return "entered"
+
+        async with studio_actions.plan_lock("active-plan"):
+            other = asyncio.create_task(waiter())
+            cancelled = asyncio.create_task(waiter())
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await cancelled
+            for index in range(500):
+                async with studio_actions.plan_lock(f"transient-plan-{index}"):
+                    pass
+            gc.collect()
+            self.assertFalse(other.done())
+            self.assertTrue(studio_actions.plan_lock("active-plan").locked())
+        self.assertEqual(await asyncio.wait_for(other, 2), "entered")
+        gc.collect()
+        self.assertFalse(any(key.startswith("transient-plan-") for key in studio_actions._plan_locks))
 
 
 class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
@@ -194,7 +231,7 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["shots"][0]["references"][0]["role"], "图1")
         self.assertEqual(result["shots"][0]["references"][0]["name"], "hero.png")
 
-    async def test_malformed_image_slots_and_refs_missing_in_only_one_shot_are_rejected(self):
+    async def test_malformed_image_slots_are_rejected_without_guessing_roles_from_prose(self):
         hero = self.add_reference("ref-actor", self.alice)
         room = self.add_reference("ref-room", self.alice)
         def scene(ids, roles, prompt):
@@ -208,8 +245,7 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
             scene([hero.id], ["主角"], "@主角助理在门边等候"),
             scene([room.id], ["主角助理"], "@主角助理开门"),
         ])
-        self.assertEqual([item["shot"] for item in plan["shotErrors"]], [2, 3, 4, 5, 6])
-        self.assertIn("@主角", plan["shotErrors"][0]["error"])
+        self.assertEqual([item["shot"] for item in plan["shotErrors"]], [3, 4])
         self.assertEqual(main.get_state_store().list_studio_actions(user_id=self.alice.id), [])
 
     async def test_missing_file_blocks_approval_and_post_queue_loss_cannot_shift_labels(self):
@@ -238,6 +274,10 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         data = path.read_bytes()
         image.contentSha256 = hashlib.sha256(data).hexdigest()
         image.sizeBytes = len(data)
+        # Match an uploaded image's persisted binding as well as its cache.
+        self.assertTrue(main.get_state_store().pin_upload_digest(
+            image.id, self.alice.id, image.path, image.contentSha256,
+        ))
         plan = self.propose([shot(task_type="image2video", image_ids=[image.id])])
         path.write_bytes(data[::-1])
         result = await studio_actions.approve(plan["actionId"], self.alice)
@@ -301,6 +341,247 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((blocked["payload"]["phase"], blocked["status"]), ("references", "partial"))
         self.assertEqual(len(self.scheduler.tasks), 1)
         self.assertEqual(main.get_state_store().list_uploaded_references(user_id=self.alice.id), [])
+
+    async def test_periodic_scan_does_not_block_later_plans_behind_an_open_editor(self):
+        first = self.propose([shot()], conversation="busy")["actionId"]
+        second = self.propose([shot()], conversation="ready")["actionId"]
+        store = main.get_state_store()
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(first, self.alice)
+            await studio_actions.approve(second, self.alice)
+        async with studio_actions.plan_lock(first):
+            await asyncio.wait_for(studio_actions.dispatch_running_plans(), 2)
+            self.assertIsNone(store.get_studio_action(first)["payload"]["shots"][0].get("runId"))
+            self.assertTrue(store.get_studio_action(second)["payload"]["shots"][0].get("runId"))
+        await studio_actions.dispatch_running_plans()
+        self.assertTrue(store.get_studio_action(first)["payload"]["shots"][0].get("runId"))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_paused_plan_scan_avoids_repeated_lookups_on_the_event_loop(self):
+        store = main.get_state_store()
+        for number in range(6):
+            plan = self.propose([shot()], conversation=f"paused-{number}")
+            store.update_studio_action(plan["actionId"], status="partial")
+        connect = store._connect
+        threads, queries = [], []
+
+        def observe():
+            threads.append(threading.get_ident())
+            connection = connect()
+            connection.set_trace_callback(lambda sql: queries.append(sql.split()[0].upper()))
+            return connection
+
+        with patch.object(store, "_connect", side_effect=observe):
+            await studio_actions.dispatch_running_plans()
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertLessEqual(len(threads), 2)
+        self.assertLessEqual(queries.count("SELECT"), 19)
+        self.assertFalse({"UPDATE", "DELETE", "INSERT"}.intersection(queries))
+        self.assertEqual(len(self.scheduler.tasks), 0)
+
+    async def test_approved_plan_precedes_partial_history_and_late_edits_are_visible(self):
+        store = main.get_state_store()
+        earlier = self.propose([shot()], conversation="paused")["actionId"]
+        store.update_studio_action(earlier, status="partial")
+        ready = self.propose([shot()], conversation="ready")
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(ready["actionId"], self.alice)
+        original_read, submit = store.get_studio_action, self.scheduler.submit_many
+        payload, reads = original_read(earlier)["payload"], []
+        payload["pauseReason"] = "new information"
+
+        async def edit_while_submitting(*args, **kwargs):
+            store.update_studio_action(earlier, payload=payload)
+            return await submit(*args, **kwargs)
+
+        def observe(action_id, *, connection=None):
+            action = original_read(action_id, connection=connection)
+            if connection is not None and not connection.in_transaction:
+                reads.append((action_id, action["payload"].get("pauseReason")))
+            return action
+
+        with (
+            patch.object(store, "get_studio_action", side_effect=observe),
+            patch.object(self.scheduler, "submit_many", side_effect=edit_while_submitting),
+        ):
+            await studio_actions.dispatch_running_plans()
+        self.assertEqual(reads[0][0], ready["actionId"])
+        self.assertIn((earlier, "new information"), reads)
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - ready["totalCredits"])
+
+    async def test_one_failed_read_reopens_the_scan_without_losing_an_approval(self):
+        store = main.get_state_store()
+        first = self.propose([shot()], conversation="fault")["actionId"]
+        second = self.propose([shot()], conversation="other")["actionId"]
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(first, self.alice)
+            await studio_actions.approve(second, self.alice)
+        original, connections = store.get_studio_action, []
+
+        def fail_first_read(action_id, *, connection=None):
+            if connection is not None and not connection.in_transaction:
+                connections.append(connection)
+                if action_id == first:
+                    raise sqlite3.OperationalError("temporary failure")
+            return original(action_id, connection=connection)
+
+        with patch.object(store, "get_studio_action", side_effect=fail_first_read):
+            await studio_actions.dispatch_running_plans()
+        self.assertIsNot(connections[0], connections[1])
+        self.assertFalse(original(first)["payload"]["shots"][0].get("runId"))
+        self.assertTrue(original(second)["payload"]["shots"][0].get("runId"))
+        await studio_actions.dispatch_running_plans()
+        self.assertTrue(original(first)["payload"]["shots"][0].get("runId"))
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_cancel_waits_for_the_reader_then_closes_it_on_its_own_thread(self):
+        store = main.get_state_store()
+        plans = [self.propose([shot()], conversation=f"holding-{i}")["actionId"] for i in range(2)]
+        with patch.object(studio_actions, "dispatch_plan"):
+            for action_id in plans:
+                await studio_actions.approve(action_id, self.alice)
+        connect, original = store.connection, store.get_studio_action
+        entered, resume = threading.Event(), threading.Event()
+        opened, closed, options = [], [], []
+
+        @contextmanager
+        def tracked():
+            with connect() as connection:
+                yield connection
+            closed.append((threading.get_ident(), connection))
+
+        def hold(action_id, *, connection=None):
+            opened.append((threading.get_ident(), connection))
+            options.append((connection.execute("PRAGMA query_only").fetchone()[0], connection.in_transaction))
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError("test did not release the reader")
+            return original(action_id, connection=connection)
+
+        with (
+            patch.object(store, "connection", tracked),
+            patch.object(store, "get_studio_action", side_effect=hold),
+        ):
+            operation = asyncio.create_task(studio_actions.dispatch_running_plans())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                for _ in range(2):
+                    operation.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(operation.done())
+                    self.assertTrue(studio_actions.plan_is_busy(plans[0]))
+                self.assertTrue(store.update_studio_action(plans[1], status="partial"))
+            finally:
+                resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await operation
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(options, [(1, False)])
+        self.assertIn(opened[0], closed)
+        self.assertFalse(studio_actions.plan_is_busy(plans[0]))
+        self.assertEqual(self.scheduler.tasks, [])
+        self.assertEqual(self.balance(self.alice), 500)
+
+    async def test_broken_plan_payload_does_not_hide_a_different_approved_plan(self):
+        store = main.get_state_store()
+        broken = self.propose([shot()], conversation="broken")["actionId"]
+        healthy = self.propose([shot()], conversation="healthy")["actionId"]
+        with patch.object(studio_actions, "dispatch_plan"):
+            await studio_actions.approve(healthy, self.alice)
+        with store.transaction() as connection:
+            connection.execute("UPDATE studio_agent_actions SET status='partial',payload='{' WHERE id=?", (broken,))
+        with self.assertLogs("dreamina_backend", level="ERROR") as messages:
+            await studio_actions.dispatch_running_plans()
+        self.assertTrue(any(broken in line for line in messages.output))
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertTrue(store.get_studio_action(healthy)["payload"]["shots"][0].get("runId"))
+
+    async def test_temporary_owner_read_failure_cannot_close_an_approved_plan(self):
+        plan = self.propose([shot(), shot(title="结尾")])
+        store = main.get_state_store()
+        with patch.object(app_config, "MAX_ACTIVE_RUNS_PER_USER", 1):
+            approved = await studio_actions.approve(plan["actionId"], self.alice)
+            first_run = approved["shots"][0]["run"]["id"]
+            self.finish_run(first_run)
+            before = store.get_studio_action(plan["actionId"])
+            with patch.object(store, "get_user", side_effect=sqlite3.OperationalError("temporary read fault")):
+                await studio_actions.dispatch_running_plans()
+            self.assertEqual(store.get_studio_action(plan["actionId"]), before)
+            self.assertEqual(len(self.scheduler.tasks), 1)
+            await studio_actions.dispatch_running_plans()
+            await studio_actions.dispatch_running_plans()
+        after = store.get_studio_action(plan["actionId"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
+        self.assertEqual(after["payload"]["shots"][0]["runId"], first_run)
+        self.assertEqual(self.balance(self.alice), 500 - plan["totalCredits"])
+
+    async def test_locked_settlement_cannot_block_other_events_or_lose_per_shot_dispatch(self):
+        topic = "studio-plan-terminal"
+        bus = studio_actions.event_bus
+        delivered = asyncio.Queue()
+
+        async def dispatch(action_id, *, per_shot):
+            async with studio_actions.plan_lock(action_id):
+                delivered.put_nowait((action_id, per_shot))
+
+        with (
+            patch.object(studio_actions, "DISPATCH_INTERVAL_SECONDS", 0.1),
+            patch.object(studio_actions, "dispatch_plan", side_effect=dispatch),
+        ):
+            worker = asyncio.create_task(studio_actions.plan_dispatch_worker())
+            try:
+                await asyncio.sleep(0)
+                async with studio_actions.plan_lock("busy"):
+                    for key in ("busy", "busy", "ready"):
+                        self.assertTrue(bus.publish(topic, {"actionId": key}))
+                    self.assertEqual(await asyncio.wait_for(delivered.get(), 2), ("ready", True))
+                self.assertEqual(await asyncio.wait_for(delivered.get(), 2), ("busy", True))
+                self.assertTrue(delivered.empty())
+            finally:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+
+    async def test_dispatch_worker_still_receives_events_after_a_sweep_read_failure(self):
+        topic = "studio-plan-terminal"
+        bus = studio_actions.event_bus
+        listeners = bus.subscriber_count(topic)
+        loop = asyncio.get_running_loop()
+        ready, delivered = loop.create_future(), loop.create_future()
+        sweeps = 0
+
+        async def sweep():
+            nonlocal sweeps
+            sweeps += 1
+            if sweeps == 1:
+                raise sqlite3.OperationalError("synthetic store outage")
+            if not ready.done():
+                ready.set_result(None)
+
+        async def record(action_id, *, per_shot):
+            delivered.set_result((action_id, per_shot))
+
+        with (
+            patch.object(studio_actions, "DISPATCH_INTERVAL_SECONDS", 0.02),
+            patch.object(studio_actions, "dispatch_running_plans", side_effect=sweep),
+            patch.object(studio_actions, "dispatch_plan", side_effect=record),
+        ):
+            worker = asyncio.create_task(studio_actions.plan_dispatch_worker())
+            try:
+                await asyncio.wait([worker, ready], timeout=3, return_when=asyncio.FIRST_COMPLETED)
+                if worker.done():
+                    await worker
+                self.assertTrue(ready.done())
+                bus.publish(topic, {"actionId": "follow-next"})
+                self.assertEqual(await asyncio.wait_for(delivered, 3), ("follow-next", True))
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await worker
+        self.assertEqual(bus.subscriber_count(topic), listeners)
 
     async def test_approve_submits_within_the_active_limit_and_continues_as_runs_finish(self):
         plan = self.propose([shot(title=f"镜头{index}") for index in range(4)])
@@ -416,7 +697,9 @@ class PlanServiceTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
 
         cancelled = []
 
-        def fake_cancel(run):
+        def fake_cancel(run, *, authorize):
+            with main.get_state_store().transaction() as connection:
+                authorize(connection)
             cancelled.append(run.id)
             run.status = "cancelled"
             return True
@@ -469,16 +752,6 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.api_patches = [
             patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
             patch.object(app_config, "DEEPSEEK_API_KEY", "sk-test"),
-            patch.object(
-                studio_agent_routes,
-                "message_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
-            patch.object(
-                studio_agent_routes,
-                "action_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
         ]
         for active_patch in self.api_patches:
             active_patch.start()
@@ -517,6 +790,56 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual(dismissed.json()["status"], "dismissed")
         self.assertEqual(self.client.post(path + "/approve", headers=self.auth(self.alice)).status_code, 409)
         self.assertEqual(self.scheduler.tasks, [])
+
+    def test_trial_quote_cannot_charge_a_different_same_price_revision(self):
+        plan = studio_actions.propose_plan(self.alice, "conv-trial-edit", "试拍", "", [shot()])
+        path = f"/studio-agent/actions/{plan['actionId']}/shots/0"
+        auth = self.auth(self.alice)
+        quote = self.client.get(path + "/takes/quote?kind=video", headers=auth).json()
+        body = {"kind": "video", "expectedCredits": quote["credits"],
+                "nonce": "trial-before-edit", "expectedUpdatedAt": plan["updatedAt"]}
+        revised = self.client.post(path + "/edit", headers=auth, json={
+            "expectedUpdatedAt": plan["updatedAt"], "prompt": "傍晚的咖啡馆，俯拍桌上的纸船",
+        }).json()
+        self.assertEqual(quote["credits"], revised["remainingCredits"])
+        stale = self.client.post(path + "/takes", headers=auth, json=body)
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(self.balance(self.alice), 500)
+        self.assertEqual(self.scheduler.tasks, [])
+
+        quote = self.client.get(path + "/takes/quote?kind=video", headers=auth).json()
+        self.assertEqual(quote["updatedAt"], revised["updatedAt"])
+        body.update(expectedUpdatedAt=quote["updatedAt"], nonce="trial-after-edit")
+        taken = self.client.post(path + "/takes", headers=auth, json=body).json()
+        run_id = taken["shots"][0]["takes"][0]["id"]
+        replay = self.client.post(path + "/takes", headers=auth, json=body)
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["shots"][0]["takes"][0]["id"], run_id)
+        self.assertEqual(main.agent_runs[run_id].idea, revised["shots"][0]["prompt"])
+        self.assertEqual(len(self.scheduler.tasks), 1)
+        self.assertEqual(self.balance(self.alice), 500 - quote["credits"])
+
+    def test_trial_selection_cannot_override_an_edit_in_another_tab(self):
+        plan = studio_actions.propose_plan(self.alice, "conv-trial-select", "试拍", "", [shot()])
+        path = f"/studio-agent/actions/{plan['actionId']}/shots/0"
+        auth = self.auth(self.alice)
+        taken = self.client.post(path + "/takes", headers=auth, json={
+            "kind": "video", "expectedCredits": plan["remainingCredits"], "nonce": "trial-legacy",
+        }).json()
+        run_id = taken["shots"][0]["takes"][0]["id"]
+        self.finish_run(run_id)
+        revised = self.client.post(path + "/edit", headers=auth, json={
+            "duration": 4, "expectedUpdatedAt": taken["updatedAt"],
+        }).json()
+        stale = self.client.post(path + "/takes/select", headers=auth, json={
+            "runId": run_id, "expectedUpdatedAt": taken["updatedAt"],
+        })
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(studio_actions.get_owned_action(plan["actionId"], self.alice)["status"], "pending")
+        selected = self.client.post(path + "/takes/select", headers=auth, json={
+            "runId": run_id, "expectedUpdatedAt": revised["updatedAt"],
+        })
+        self.assertEqual(selected.json()["shots"][0]["preferredRunId"], run_id)
 
     def test_conversation_exposes_only_its_newest_plan_outside_the_message_page(self):
         conversation_id = "conv-api-pin"
@@ -571,15 +894,6 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         base_shot = {"task_type": "text2video", "prompt": "咖啡杯特写"}
         scripted = ScriptedModel([
             ("propose_production_plan", {
-                "title": "咖啡广告", "summary": "误用了较短镜头",
-                "shots": [{**base_shot, "duration": 10, "ratio": "16:9"}] * 6,
-                "preset_overrides": [{"field": "duration", "user_quote": "每个镜头 10 秒"}],
-            }),
-            ("propose_production_plan", {
-                "title": "咖啡广告", "summary": "少一个镜头",
-                "shots": [base_shot] * 3,
-            }),
-            ("propose_production_plan", {
                 "title": "咖啡广告", "summary": "四个镜头",
                 "shots": [base_shot] * 4,
             }),
@@ -589,17 +903,14 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
             self.alice, chat_body("conv-preset-enforced", [user_message("做个咖啡广告，全片六十秒。")]), scripted,
         )
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, incomplete, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                                       if event["type"] == "tool-output-available"]
-        self.assertIn("单镜头时长应为 15 秒", rejected["shotErrors"][0]["error"])
-        self.assertIn("画幅应为 9:16", rejected["shotErrors"][0]["error"])
-        self.assertIn("用户要求整片 60 秒，当前为 45 秒", incomplete["error"])
         self.assertEqual(plan["videoDuration"], 60)
         for item in plan["shots"]:
             self.assertEqual((item["duration"], item["ratio"], item["model"], item["resolution"]),
                              (15, "9:16", "seedance2.0fast", "720p"))
         plans = main.get_state_store().list_studio_actions(user_id=self.alice.id, kind=studio_actions.KIND_PLAN)
-        self.assertEqual([item["id"] for item in plans], [plan["actionId"]])
+        self.assertEqual([item["id"] for item in plans if item["status"] == "pending"], [plan["actionId"]])
         self.assertEqual(self.scheduler.tasks, [])
         self.assertEqual(self.balance(self.alice), 500)
 
@@ -618,11 +929,7 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
             image_ids=[first_frame.id, "asset:closing"], duration=None, prompt="画风：{{画风预设}}\n镜头推向窗边的咖啡杯",
         ).model_dump()
         scripted = ScriptedModel([
-            ("propose_production_plan", {**args, "shots": [shot().model_dump()]}),
             ("propose_production_plan", {**args, "shots": [{**frame_shot, "image_ids": [first_frame.id]}]}),
-            ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
-                {"key": "closing", "title": "咖啡杯尾帧", "prompt": "次世代 3D 游戏 CG 写实虚拟角色渲染风格，窗边桌上的咖啡"},
-            ]}),
             ("propose_production_plan", {**args, "shots": [frame_shot], "reference_images": [
                 {"key": "closing", "title": "咖啡杯尾帧", "prompt": "画风：{{画风预设}}\n窗边桌上的一杯咖啡",
                  "model": "4.6", "image_ids": [first_frame.id]},
@@ -633,11 +940,9 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         message = {**user_message("拍一支咖啡广告，附图作为首帧。"), "metadata": {"referenceIds": [first_frame.id]}}
         response = self.post_chat(self.alice, {**chat_body(conversation_id, [message]), "videoMode": "frames2video"}, scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        wrong_type, missing_frame, wrong_style, plan = [event["output"] for event in stream_events(response.text)
+        missing_frame, plan = [event["output"] for event in stream_events(response.text)
                                           if event["type"] == "tool-output-available"]
-        self.assertIn("当前对话已选择首尾帧", wrong_type["shotErrors"][0]["error"])
         self.assertIn("首帧与尾帧两张图片", missing_frame["shotErrors"][0]["error"])
-        self.assertIn("画风必须与个人中心预设逐字一致", wrong_style["shotErrors"][0]["error"])
         self.assertEqual(plan["phase"], "references")
         self.assertEqual(plan["shots"][0]["ratio"], "9:16")
         video_shot = plan["videoShots"][0]
@@ -683,7 +988,7 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         self.assertEqual((run.duration, run.scenes[0].prompt), (12, f"画风：{style}\n镜头推向窗边的咖啡杯"))
         self.assertEqual(len(self.scheduler.tasks), 2)
 
-    def test_only_explicit_shot_duration_can_override_the_preset(self):
+    def test_model_shot_durations_override_the_preset_without_quote_matching(self):
         response = self.client.patch("/auth/me/settings", headers=self.auth(self.alice),
                                      json={"directorDefaults": {"duration": 15}})
         self.assertEqual(response.status_code, 200, response.text)
@@ -708,13 +1013,8 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 plan = next(event["output"] for event in stream_events(response.text)
                             if event["type"] == "tool-output-available")
-                if total is None:
-                    self.assertIn("单镜头时长应为 15 秒", plan["shotErrors"][0]["error"])
-                    self.assertNotIn("actionId", plan)
-                else:
-                    self.assertNotIn("error", plan, plan)
-                    self.assertEqual(plan["videoDuration"], total)
-                    self.assertEqual([item["duration"] for item in plan["shots"]], durations)
+                self.assertEqual(plan["videoDuration"], sum(durations))
+                self.assertEqual([item["duration"] for item in plan["shots"]], durations)
 
     def test_duration_override_applies_only_to_the_requested_shot(self):
         headers = self.auth(self.alice)
@@ -725,15 +1025,13 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
         base_shot = {"task_type": "text2video", "model": "seedance2.0fast", "prompt": "窗边的咖啡杯"}
         args = {"title": "咖啡广告", "summary": "", "preset_overrides": [{"field": "duration", "user_quote": quote}]}
         scripted = ScriptedModel([
-            ("propose_production_plan", {**args, "shots": [{**base_shot, "duration": 8}] * 2}),
             ("propose_production_plan", {**args, "shots": [base_shot, {**base_shot, "duration": 8}]}),
             "方案已提交。",
         ])
         response = self.post_chat(self.alice, chat_body("conv-override-one", [user_message(user_text)]), scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                           if event["type"] == "tool-output-available"]
-        self.assertEqual([item["shot"] for item in rejected["shotErrors"]], [1])
         self.assertEqual([item["duration"] for item in plan["shots"]], [15, 8])
 
     def test_multiframe_plan_uses_transition_durations_for_the_preset_and_card(self):
@@ -746,18 +1044,14 @@ class ActionApiTest(StudioActionTestBase, unittest.TestCase):
                 "transition_prompts": ["画风：{{画风预设}}\n雾气逐渐散开", "画风：{{画风预设}}\n镜头推向树下的小径"]}
         scripted = ScriptedModel([
             ("propose_production_plan", {
-                "title": "庭院", "summary": "", "shots": [{**base, "duration": 12, "transition_durations": [4, 4]}],
-            }),
-            ("propose_production_plan", {
                 "title": "庭院", "summary": "", "shots": [{**base, "transition_durations": [5, 7]}],
             }),
             "方案已提交。",
         ])
         response = self.post_chat(self.alice, chat_body("conv-multiframe-time", [user_message("拍一段庭院晨景")]), scripted)
         self.assertEqual(response.status_code, 200, response.text)
-        rejected, plan = [event["output"] for event in stream_events(response.text)
+        plan, = [event["output"] for event in stream_events(response.text)
                           if event["type"] == "tool-output-available"]
-        self.assertIn("单镜头时长应为 12 秒", rejected["shotErrors"][0]["error"])
         self.assertNotIn("error", plan, plan)
         self.assertEqual(plan["shots"][0]["duration"], 12)
         self.assertEqual(plan["videoDuration"], 12)
@@ -902,14 +1196,11 @@ class ReasoningLevelTest(IsolatedDataMixin, unittest.IsolatedAsyncioTestCase):
                 settings = studio_agent.model_settings_for(level)
                 self.assertEqual(settings["extra_body"], {"thinking": {"type": "enabled"}, "reasoning_effort": level})
                 self.assertNotIn("temperature", settings)
-        # No cap on the total: every request re-sends the conversation, so it
-        # grows with the square of the reply length. Output is capped instead.
         for level in ("off", "high"):
-            self.assertIsNone(studio_agent.usage_limits_for(level).total_tokens_limit)
-        self.assertGreater(
-            studio_agent.usage_limits_for("high").output_tokens_limit,
-            studio_agent.usage_limits_for("off").output_tokens_limit,
-        )
+            limits = studio_agent.usage_limits_for(level)
+            self.assertIsNone(limits.request_limit)
+            self.assertIsNone(limits.tool_calls_limit)
+            self.assertIsNone(limits.output_tokens_limit)
 
     async def test_thinking_request_sends_effort_and_returns_reasoning_with_tool_calls(self):
         import httpx2

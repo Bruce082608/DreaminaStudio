@@ -1,4 +1,5 @@
 import { activeRunStatuses } from './appConstants.js';
+import { backendKey } from './desktopSession';
 
 export const DESKTOP_TASK_PREFS_PREFIX = 'dreamina_desktop_task_prefs';
 export const MAX_DESKTOP_TASK_TITLE = 80;
@@ -36,7 +37,7 @@ export function normalizeDesktopTaskPrefs(raw) {
 }
 
 function prefsStorageKey(userId) {
-  return `${DESKTOP_TASK_PREFS_PREFIX}:${userId || 'guest'}`;
+  return backendKey(`${DESKTOP_TASK_PREFS_PREFIX}:${userId || 'guest'}`);
 }
 
 /** Reads per-user desktop task preferences from localStorage safely. */
