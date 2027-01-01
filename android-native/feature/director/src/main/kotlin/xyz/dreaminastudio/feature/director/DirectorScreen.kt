@@ -100,6 +100,7 @@ import xyz.dreaminastudio.core.designsystem.studioArrive
 import xyz.dreaminastudio.core.designsystem.studioFadeOut
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioItem
+import xyz.dreaminastudio.core.media.FullscreenImagePreviewDialog
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorMessageTextParser

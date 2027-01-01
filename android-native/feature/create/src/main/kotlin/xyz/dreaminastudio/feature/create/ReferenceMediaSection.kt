@@ -25,6 +25,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,10 +48,14 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import xyz.dreaminastudio.core.designsystem.DreaminaCard
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioFill
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
+import xyz.dreaminastudio.core.media.FullscreenImagePreviewDialog
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.ReferenceLimits
 import xyz.dreaminastudio.core.model.UploadedReferenceItem
@@ -176,8 +184,8 @@ private fun SingleImageReferenceCard(
             modifier = size,
         )
     } else {
-        MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size, onClick = onPick) {
-            TileLabel("更换", Modifier.align(Alignment.BottomStart))
+        MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size) {
+            TileLabel("更换", Modifier.align(Alignment.BottomStart), description = "更换图片", onClick = onPick)
         }
     }
 }
@@ -202,8 +210,8 @@ private fun FramesPairSection(
                 if (item == null) {
                     AddTile(label, pick, size)
                 } else {
-                    MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size, onClick = pick) {
-                        TileLabel(label, Modifier.align(Alignment.BottomStart))
+                    MediaTile(item, { onRemove(item.localKey) }, { onRetry(item.localKey) }, size) {
+                        TileLabel("$label · 更换", Modifier.align(Alignment.BottomStart), description = "更换$label", onClick = pick)
                     }
                 }
             }
@@ -423,18 +431,26 @@ private fun AddTile(label: String, onClick: () -> Unit, modifier: Modifier = Mod
     }
 }
 
+/** One reference. Tapping a picture opens it over the whole screen. */
 @Composable
 private fun MediaTile(
     item: UploadedReferenceItem,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
+    val picture = item.localUriString?.takeIf { item.mediaType == "image" && it.isNotBlank() }
+    val heroes = LocalStudioHeroes.current
+    val spot = rememberHeroSpot(item.localKey)
+    var previewing by remember(item.localKey) { mutableStateOf(false) }
+    if (previewing && picture != null) FullscreenImagePreviewDialog(picture, onDismiss = { previewing = false })
     Box(
-        modifier.clip(MaterialTheme.shapes.medium).background(studioFill())
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = "更换", onClick = onClick) else Modifier),
+        modifier.studioHeroSpot(spot).clip(MaterialTheme.shapes.medium).background(studioFill())
+            .clickable(enabled = picture != null, onClickLabel = "预览") {
+                heroes.leave(spot, picture)
+                previewing = true
+            },
     ) {
         ReferencePreviewVisual(item = item, modifier = Modifier.fillMaxSize())
         UploadOverlayScrim(item = item, onRetry = onRetry)

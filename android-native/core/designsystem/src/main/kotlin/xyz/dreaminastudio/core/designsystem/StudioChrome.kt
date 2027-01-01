@@ -62,6 +62,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -84,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 
 /** Distances shared by every page. All of them were measured on a phone, in dp. */
 object StudioMetrics {
@@ -105,9 +108,10 @@ object StudioMetrics {
     val GroupGap = 24.dp
     /** Space between the wide floating button and the tab bar. */
     val FabAbove = 31.dp
-    val TabPillWidth = 74.6.dp
     val TabPillHeight = 48.dp
-    val TabPitch = 78.7.dp
+    /** The two main tabs in the middle, and the quieter ones beside them. */
+    val MainTabWidth = 92.dp
+    val SideTabWidth = 65.dp
 }
 
 val StudioPanelShape: Shape = RoundedCornerShape(topStart = StudioMetrics.PanelCorner, topEnd = StudioMetrics.PanelCorner)
@@ -638,10 +642,12 @@ class StudioTab(
     val selectedIcon: ImageVector,
     val dot: Boolean = false,
     val badge: Int = 0,
+    /** One of the main places: larger, on a shared tray, and black when open. */
+    val main: Boolean = false,
 )
 
 /**
- * Four quiet tabs. Tap to switch, or press and slide: a black label follows the finger and
+ * The main tabs sit together in the middle, the others stay quiet at the sides. Tap to switch, or press and slide: a black label follows the finger and
  * lifting it opens that tab. [onPreview] reports the tab under the finger, null when let go.
  */
 @Composable
@@ -662,15 +668,31 @@ fun StudioTabBar(
     val shown = sliding ?: selected
     val pill by animateFloatAsState(shown.toFloat(), motion.slide(0.001f), label = "tabPill")
 
-    fun tabAt(x: Float): Int = (x / (width.coerceAtLeast(1) / tabs.size.toFloat())).toInt().coerceIn(0, tabs.lastIndex)
+    val widths = tabs.map { if (it.main) StudioMetrics.MainTabWidth else StudioMetrics.SideTabWidth }
+    val starts = widths.runningFold(0.dp) { sum, next -> sum + next }
+    val fullWidth = starts.last()
+    val onMain by animateFloatAsState(if (tabs[shown].main) 1f else 0f, motion.slide(0.001f), label = "tabPillTone")
+
+    /** Where the pill is between two tabs, as a value that runs along the bar. */
+    fun along(values: List<Dp>): Dp {
+        val at = pill.coerceIn(0f, tabs.lastIndex.toFloat())
+        val left = at.toInt()
+        val right = (left + 1).coerceAtMost(tabs.lastIndex)
+        return lerp(values[left].value, values[right].value, at - left).dp
+    }
+
+    fun tabAt(x: Float): Int {
+        val at = fullWidth * (x / width.coerceAtLeast(1))
+        return (starts.indexOfLast { it <= at }).coerceIn(0, tabs.lastIndex)
+    }
 
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         Box(
             modifier = Modifier
-                .width(StudioMetrics.TabPitch * tabs.size)
+                .width(fullWidth)
                 .height(StudioMetrics.TabPillHeight)
                 .onSizeChanged { width = it.width }
-                .pointerInput(tabs.size) {
+                .pointerInput(widths) {
                     detectDragGesturesAfterLongPress(
                         onDragStart = { at ->
                             sliding = tabAt(at.x).also(currentPreview)
@@ -696,25 +718,39 @@ fun StudioTabBar(
                         },
                     )
                 }
-                .selectableGroup(),
+                .selectableGroup()
+                .drawBehind {
+                    val round = CornerRadius(size.height / 2)
+                    val first = tabs.indexOfFirst { it.main }
+                    if (first >= 0) {
+                        val last = tabs.indexOfLast { it.main }
+                        drawRoundRect(
+                            colors.dockIndicator, Offset(starts[first].toPx(), 0f),
+                            Size((starts[last + 1] - starts[first]).toPx(), size.height), round,
+                        )
+                    }
+                    drawRoundRect(
+                        colors.ink.copy(alpha = onMain.coerceIn(0f, 1f)),
+                        Offset(along(starts).toPx(), 0f), Size(along(widths).toPx(), size.height), round,
+                    )
+                },
         ) {
-            val side = (StudioMetrics.TabPitch - StudioMetrics.TabPillWidth) / 2
-            Box(
-                Modifier
-                    .graphicsLayer { translationX = pill * StudioMetrics.TabPitch.toPx() }
-                    .padding(start = side)
-                    .size(StudioMetrics.TabPillWidth, StudioMetrics.TabPillHeight)
-                    .background(colors.dockIndicator, CircleShape),
-            )
             Row {
                 tabs.forEachIndexed { index, tab ->
                     val isSelected = index == shown
-                    val tint by animateColorAsState(if (isSelected) colors.ink else colors.faint, motion.tint(), label = "tabTint")
+                    val tint by animateColorAsState(
+                        when {
+                            tab.main -> if (isSelected) colors.onInk else colors.ink
+                            else -> if (isSelected) colors.ink else colors.faint
+                        },
+                        motion.tint(), label = "tabTint",
+                    )
+                    val iconSize = if (tab.main) 24.dp else 20.dp
                     val filled by animateFloatAsState(if (isSelected) 1f else 0f, motion.slide(0.001f), label = "tabIcon")
                     val interactions = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier
-                            .size(StudioMetrics.TabPitch, StudioMetrics.TabPillHeight)
+                            .size(widths[index], StudioMetrics.TabPillHeight)
                             .selectable(
                                 selected = index == selected,
                                 interactionSource = interactions,
@@ -728,15 +764,15 @@ fun StudioTabBar(
                             .studioGive(interactions, 0.9f, motion.on),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Spacer(Modifier.height(5.4.dp))
+                        Spacer(Modifier.height(if (tab.main) 4.dp else 6.5.dp))
                         Box {
                             Icon(
                                 tab.icon, contentDescription = null, tint = tint,
-                                modifier = Modifier.size(22.dp).graphicsLayer { alpha = (1f - filled).coerceIn(0f, 1f) },
+                                modifier = Modifier.size(iconSize).graphicsLayer { alpha = (1f - filled).coerceIn(0f, 1f) },
                             )
                             Icon(
                                 tab.selectedIcon, contentDescription = null, tint = tint,
-                                modifier = Modifier.size(22.dp).graphicsLayer {
+                                modifier = Modifier.size(iconSize).graphicsLayer {
                                     alpha = filled.coerceIn(0f, 1f)
                                     scaleX = 0.7f + 0.3f * filled
                                     scaleY = scaleX
@@ -767,7 +803,8 @@ fun StudioTabBar(
                         Text(
                             text = tab.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp, lineHeight = 13.sp, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = if (tab.main) 11.sp else 10.sp, lineHeight = 13.sp,
+                                fontWeight = if (isSelected || tab.main) FontWeight.SemiBold else FontWeight.Medium,
                             ),
                             color = tint,
                             maxLines = 1,
@@ -777,11 +814,11 @@ fun StudioTabBar(
             }
             AnimatedVisibility(
                 visible = sliding != null,
-                modifier = Modifier.graphicsLayer { translationX = pill * StudioMetrics.TabPitch.toPx() }.offset(y = (-46).dp),
+                modifier = Modifier.graphicsLayer { translationX = along(starts).toPx() }.offset(y = (-46).dp),
                 enter = motion.pop,
                 exit = motion.unpop,
             ) {
-                Box(Modifier.width(StudioMetrics.TabPitch), contentAlignment = Alignment.Center) {
+                Box(Modifier.width(widths[shown]), contentAlignment = Alignment.Center) {
                     Text(
                         text = tabs[shown].label,
                         modifier = Modifier.background(colors.ink, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),

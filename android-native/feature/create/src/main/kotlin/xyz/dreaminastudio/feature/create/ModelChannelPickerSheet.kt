@@ -93,15 +93,9 @@ fun ModelChannelPickerSheet(
                 providerModels.forEach { modelId ->
                     val available = CreationEngine.isModelAvailable(taskType, modelId, availability)
                     val lockMessage = CreationEngine.modelLockMessage(taskType, modelId, availability)
-                    val resolutions = CreationEngine.getTaskResolutions(contract, taskType, modelId)
-                    val duration = CreationEngine.getTaskDurationRange(contract, taskType, modelId)
-                    val specs = listOfNotNull(
-                        resolutions.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.uppercase() },
-                        duration?.let { if (it.first == it.last) "${it.first} 秒" else "${it.first}–${it.last} 秒" },
-                    ).joinToString(" · ")
                     row(
                         title = CreationEngine.modelDisplayName(contract, taskType, modelId),
-                        subtitle = lockMessage ?: listOf(modelQualityHint(modelId), specs).filter { it.isNotBlank() }.joinToString("\n"),
+                        subtitle = lockMessage,
                         subtitleLines = 3,
                         selected = modelId == selectedModel,
                         enabled = available,
@@ -125,19 +119,4 @@ fun ModelChannelPickerSheet(
             }
         }
     }
-}
-
-private fun modelQualityHint(modelId: String): String = when {
-    modelId.contains("draft") -> "低成本样片 · 支持一键转正片"
-    modelId.contains("fast") || modelId.contains("flash") || modelId.contains("highspeed") ->
-        "极速出片 · 适合快速试错迭代"
-    modelId.contains("mini") || modelId.contains("lite") ->
-        "轻量经济 · 积分消耗更低"
-    modelId.contains("vip") || modelId.contains("pro") || modelId.contains("max") ->
-        "旗舰高质 · 细腻动态与画质细节"
-    modelId.contains("2.5") || modelId == "5.5" ->
-        "新一代引擎 · 更大时长与参考容量"
-    modelId.contains("local") ->
-        "本地 ComfyUI 工作流 · 管理员专属"
-    else -> "标准均衡 · 画面稳定与动态兼顾"
 }

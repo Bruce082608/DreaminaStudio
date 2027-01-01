@@ -36,6 +36,8 @@ import java.util.UUID
 data class CreateUiState(
     val mediaKind: MediaKind = MediaKind.VIDEO,
     val draft: CreationDraft = CreationDraft(),
+    /** The model filled in by default, or empty when the user picked the current one. */
+    val autoModel: String = "",
     val contractState: CreationContractState,
     val isAdmin: Boolean = false,
     val creditBalance: Int = 0,
@@ -196,6 +198,7 @@ class CreateViewModel(
         mutateAndReconcile { state ->
             state.copy(
                 draft = state.draft.copy(model = model),
+                autoModel = "",
                 submitError = null,
             )
         }
