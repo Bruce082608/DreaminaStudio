@@ -34,11 +34,8 @@ internal class FollowEnd(private val list: LazyListState) {
     /** Back to the newest message, and along with it again. */
     suspend fun resume() {
         val last = list.layoutInfo.totalItemsCount - 1
-        if (last >= 0) {
-            // From far away, start close enough for the way down to stay short.
-            if (last - (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: last) > 3) list.scrollToItem(last - 1)
-            list.animateScrollToItem(last, PastTheEnd)
-        }
+        // From far away, start close enough for the way down to stay short.
+        if (last - (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: last) > 2) list.scrollToItem(last - 1)
         atEnd = true
     }
 
@@ -58,7 +55,7 @@ internal class FollowEnd(private val list: LazyListState) {
 }
 
 @Composable
-internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMessage>): FollowEnd {
+internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMessage>, loading: Boolean): FollowEnd {
     val follow = remember(list) { FollowEnd(list) }
     val motion = DreaminaTheme.motion
     val dragged by list.interactionSource.collectIsDraggedAsState()
@@ -79,9 +76,14 @@ internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMes
         if (sent == seen[0] + 1) follow.atEnd = true
         seen[0] = sent
     }
+    // A conversation opens at its end; only what comes after that is followed in view.
+    val placed = remember { booleanArrayOf(false) }
+    if (loading) {
+        placed[0] = false
+        follow.atEnd = true
+    }
     LaunchedEffect(follow, follow.atEnd, motion) {
         if (!follow.atEnd) return@LaunchedEffect
-        var placed = false
         var before = 0L
         while (true) {
             val info = list.layoutInfo
@@ -89,7 +91,7 @@ internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMes
             // The last message isn't laid out yet: head for it, and measure again on the way.
             val gap = follow.below() ?: info.viewportSize.height.toFloat()
             when {
-                away > 0 && (!placed || away > 3) -> {
+                away > 0 && (!placed[0] || away > 3) -> {
                     list.scrollToItem(info.totalItemsCount - 1, FollowEnd.PastTheEnd)
                     before = 0L
                 }
@@ -98,11 +100,11 @@ internal fun rememberFollowEnd(list: LazyListState, messages: List<DirectorUiMes
                     val seconds = if (before == 0L) 1f / 60f else ((now - before) / 1e9f).coerceIn(0f, 0.05f)
                     before = now
                     // Close the gap by the same share in the same time, whatever the frame rate.
-                    val share = if (motion.on && placed) 1f - exp(-11f * seconds) else 1f
+                    val share = if (motion.on && placed[0]) 1f - exp(-11f * seconds) else 1f
                     list.dispatchRawDelta(max(gap * share, minOf(gap, 1f)))
                 }
                 else -> {
-                    if (list.layoutInfo.totalItemsCount > 0) placed = true
+                    if (list.layoutInfo.totalItemsCount > 0) placed[0] = true
                     before = 0L
                     snapshotFlow { follow.below() }.first { it == null || it > 0.5f }
                 }

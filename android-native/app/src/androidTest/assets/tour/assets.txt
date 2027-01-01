@@ -1,6 +1,11 @@
 text 资产库
 wait 1500
 shot 30-assets
+xy 100,330
+wait 1500
+shot 33-asset-preview
+back
+wait 800
 desc 更多操作
 shot 31-asset-menu
 text 重命名

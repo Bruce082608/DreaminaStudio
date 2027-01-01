@@ -52,6 +52,11 @@ class SampleServer(private val replyPace: Long = 90, private val picture: (Strin
         .setHeader("Content-Type", "application/json; charset=utf-8")
         .setBody(body)
 
+    private fun sample(name: String) = MockResponse()
+        .setHeader("Content-Type", "image/webp")
+        .setHeader("Cache-Control", "max-age=3600")
+        .setBody(Buffer().write(picture(name)))
+
     private fun stream() = MockResponse()
         .setHeader("Content-Type", "text/event-stream")
         .setBody(": open\n\n" + " ".repeat(512))
@@ -88,10 +93,9 @@ class SampleServer(private val replyPace: Long = 90, private val picture: (Strin
 
     private fun route(method: String, path: String, body: Buffer): MockResponse = when {
         path == "studio-agent/chat" && method == "POST" -> reply(json.decodeFromString(DirectorChatRequest.serializer(), body.readUtf8()))
-        path.startsWith("sample/") -> MockResponse()
-            .setHeader("Content-Type", "image/webp")
-            .setHeader("Cache-Control", "max-age=3600")
-            .setBody(Buffer().write(picture(path.removePrefix("sample/"))))
+        path.startsWith("sample/") -> sample(path.removePrefix("sample/"))
+        path.startsWith("agent/uploads/") && method == "GET" ->
+            sample(assets.firstOrNull { it.id == path.split('/')[2] }?.thumbUrl?.removePrefix("/sample/") ?: "hero.webp")
         path.endsWith("/events") || path.endsWith("/stream") -> stream()
         path == "auth/me" -> ok(PublicUser.serializer(), user)
         path == "auth/login" || path == "auth/refresh" ->

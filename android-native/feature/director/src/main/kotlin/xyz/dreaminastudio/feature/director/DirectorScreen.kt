@@ -52,11 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -146,7 +145,7 @@ fun DirectorScreen(
 
     val motion = DreaminaTheme.motion
     val listState = rememberLazyListState()
-    val following = rememberFollowEnd(listState, uiState.messages)
+    val following = rememberFollowEnd(listState, uiState.messages, uiState.isLoadingConversation)
 
     val pinnedPlanView = uiState.pinnedPlanActionId?.let { uiState.actionViews[it] }
         ?.takeIf { !uiState.isLoadingConversation && it.kind == "generation_plan" }
@@ -630,7 +629,7 @@ private fun DirectorMessageItem(
 @Composable
 private fun CopyReplyButton(text: String) {
     val colors = DreaminaTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -641,7 +640,7 @@ private fun CopyReplyButton(text: String) {
     Box(
         Modifier.offset(x = (-9).dp).size(36.dp).clip(CircleShape)
             .clickable {
-                clipboard.setText(AnnotatedString(text))
+                copyToClipboard(context, "回复", text)
                 copied = true
             }
             .semantics { contentDescription = if (copied) "已复制" else "复制回复" },
