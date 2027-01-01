@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -26,11 +27,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -56,18 +59,28 @@ import kotlinx.coroutines.launch
 class StudioHeroSpot internal constructor() {
     internal var place: LayoutCoordinates? = null
     internal var away by mutableStateOf(false)
-    internal var image: String? = null
+    internal var poster: StudioPoster? = null
 
     internal fun bounds(): Rect? = place?.takeIf { it.isAttached }?.boundsInWindow()?.takeIf { it.width > 1f && it.height > 1f }
 }
+
+/** The tapped picture as it was on the page, to show until the full one is there. */
+class StudioPoster internal constructor(
+    val url: String,
+    /** The picture itself, if it had loaded, so that the full view can show it from its first frame. */
+    val painter: Painter?,
+)
 
 /** Remembers which picture was tapped last, for the view that opens next. */
 class StudioHeroes {
     private var spot: StudioHeroSpot? = null
 
+    /** The pictures on screen right now, by what they were loaded from. */
+    internal val onScreen = HashMap<Any, Painter>()
+
     /** Call when [from] is tapped, just before opening the full view. [image] is what it shows. */
     fun leave(from: StudioHeroSpot, image: String?) {
-        from.image = image
+        from.poster = image?.let { StudioPoster(it, onScreen[it]) }
         spot = from
     }
 
@@ -87,8 +100,7 @@ fun Modifier.studioHeroSpot(spot: StudioHeroSpot): Modifier =
 class StudioStageScope internal constructor(
     /** Plays the way out, then closes. */
     val close: () -> Unit,
-    /** The picture that was tapped, to show until the full one is there. */
-    val poster: String?,
+    val poster: StudioPoster?,
 ) {
     /** False while the picture is still on its way in: hold back anything heavy, such as a player. */
     var arrived by mutableStateOf(false)
@@ -137,16 +149,11 @@ fun StudioStage(
                     }
                 }
             },
-            poster = spot?.image,
+            poster = spot?.poster,
         )
     }
     DisposableEffect(spot) {
-        spot?.away = true
         onDispose { spot?.away = false }
-    }
-    LaunchedEffect(Unit) {
-        at.animateTo(1f, motion.page(0.0005f))
-        stage.arrived = true
     }
 
     Dialog(
@@ -157,6 +164,16 @@ fun StudioStage(
         val gone by remember { derivedStateOf { leaving && at.value < 0.12f } }
         StudioStageMotion()
         StudioStageWindow(onBlack, gone)
+        LaunchedEffect(Unit) {
+            // A new window takes a moment to show. Until it does, the picture on the page stays
+            // and nothing moves, so there is neither a gap nor a start that nobody sees.
+            if (motion.on) repeat(2) { withFrameNanos {} }
+            if (!leaving) {
+                spot?.away = true
+                at.animateTo(1f, motion.page(0.0005f))
+                stage.arrived = true
+            }
+        }
         PredictiveBackHandler { events ->
             try {
                 events.collect { if (motion.on) pull.snapTo(it.progress) }
@@ -210,7 +227,9 @@ fun StudioStage(
                         translationX = drag.value.x
                         translationY = drag.value.y
                     } else {
-                        val full = fit(rect.width / rect.height, area)
+                        // The whole picture, where its size is known, and otherwise the cut of it on the page.
+                        val whole = stage.poster?.painter?.intrinsicSize?.takeIf { it.isSpecified && it.minDimension > 0f }
+                        val full = fit(whole?.let { it.width / it.height } ?: (rect.width / rect.height), area)
                         val small = max(rect.width / full.width, rect.height / full.height)
                         val s = lerp(small, 1f, t) * smaller
                         scaleX = s

@@ -1,14 +1,19 @@
 package xyz.dreaminastudio.app.tour
 
+import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Point
+import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertTrue
@@ -97,6 +102,8 @@ class ScreensTour {
             "type" -> find(By.clazz("android.widget.EditText"), line)?.text = argument
             "back" -> device.pressBack()
             "wait" -> SystemClock.sleep(argument.toLong())
+            "listen" -> listen()
+            "heard" -> say("$argument: ${heard()}")
             else -> Unit
         }
         if (line.substringBefore(' ') !in Unsettled) SystemClock.sleep(900)
@@ -107,10 +114,32 @@ class ScreensTour {
         return argument.split(',').map { (it.trim().toFloat() * density).toInt() }
     }
 
-    private fun find(selector: BySelector, line: String) = device.wait(Until.findObject(selector), 5000)
-        ?: null.also {
-            problems += "not found: $line\non offer: ${onOffer()}"
+    private fun find(selector: BySelector, line: String): UiObject2? {
+        device.wait(Until.findObject(selector), 5000)?.let { return it }
+        // The test framework reads from its own copy of the screen, which the app's events keep fresh.
+        if (Build.VERSION.SDK_INT >= 34) instrumentation.uiAutomation.clearCache()
+        device.findObject(selector)?.let {
+            say("found only after reading the screen anew: $line; events since the last step: ${heard()}")
+            return it
         }
+        problems += "not found: $line\non offer: ${onOffer()}"
+        return null
+    }
+
+    private val events = mutableMapOf<String, Int>()
+
+    /** What the app told screen readers since this was last asked. */
+    private fun heard(): String = synchronized(events) { events.toString().also { events.clear() } }
+
+    private fun listen() = instrumentation.uiAutomation.setOnAccessibilityEventListener { event ->
+        if (event.packageName != instrumentation.targetContext.packageName) return@setOnAccessibilityEventListener
+        val kind = AccessibilityEvent.eventTypeToString(event.eventType) + "/" + event.contentChangeTypes
+        synchronized(events) { events[kind] = (events[kind] ?: 0) + 1 }
+    }
+
+    private fun say(text: String) = instrumentation.sendStatus(
+        0, Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$text\n") },
+    )
 
     /** What the screen offers to a screen reader at this moment, in short. */
     private fun onOffer(): String {
