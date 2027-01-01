@@ -71,6 +71,17 @@ test('a desktop endpoint binds storage and stops traffic until the host confirms
   assert.equal((await attempt()).key, first.key);
 });
 
+test('backend requests never use a cached answer such as an old permanent redirect', async (t) => {
+  const [oldFetch, oldWindow] = [globalThis.fetch, globalThis.window];
+  t.after(() => { globalThis.fetch = oldFetch; globalThis.window = oldWindow; });
+  globalThis.window = { location: { origin: 'http://127.0.0.1:41938' } };
+  const modes = [];
+  globalThis.fetch = async (_, init) => modes.push(init.cache);
+  await backendFetch('/api/billing/me');
+  await backendFetch('/api/agent/runs', { method: 'POST' });
+  assert.deepEqual(modes, ['no-store', 'no-store']);
+});
+
 test('late desktop ZIP downloads must not send signed paths to the next server', async (t) => {
   const oldWindow = globalThis.window;
   const oldFetch = globalThis.fetch;

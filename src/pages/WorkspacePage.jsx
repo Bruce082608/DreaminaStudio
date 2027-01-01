@@ -3038,6 +3038,7 @@ function Workspace({
         deletingProjectId,
         activeRunId,
         folders: outputFolders.folders,
+        onCreateFolder: outputFolders.create,
         newSessionDisabled: desktopPrimaryMode === 'agent' ? !desktopAgentHistory || desktopAgentHistory.unavailable : runLocked,
         taskCount: inFlightCount,
         serviceState,
@@ -3601,6 +3602,7 @@ function Workspace({
             onFillPrompt={handleFillPromptFromAgent}
             onOpenRun={handleOpenRunFromAgent}
             requestedConversation={agentConversationRequest}
+            folders={outputFolders.folders}
             onHistoryChange={desktop ? setDesktopAgentHistory : undefined}
             pendingAssets={agentAssetQueue}
             localLibrary={localLibrary}

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import app_config, main, studio_actions, studio_agent, studio_conversations
+from backend import app_config, history_service, main, studio_actions, studio_agent, studio_conversations
 from backend.routes import studio_agent_routes
 from backend.test_studio_agent import IsolatedDataMixin, ScriptedModel, chat_body, user_message
 
@@ -157,6 +157,34 @@ class ConversationRetentionTest(IsolatedDataMixin, unittest.TestCase):
         self.assertIsNone(response.json()["pinnedAt"])
         self.assertEqual(self.client.delete(path, headers=self.auth(self.alice)).status_code, 200)
         self.assertEqual(self.conversation_ids(self.alice), ["conv-newest"])
+
+    def test_conversations_are_filed_in_the_users_own_folders(self):
+        self.add_conversation("conv-film", self.alice, minutes_ago=5)
+        path = "/studio-agent/conversations/conv-film"
+        key = history_service.create_folder(self.alice, "短剧")["key"]
+        foreign = history_service.create_folder(self.bob, "别人的")["key"]
+
+        def listed():
+            row = self.client.get("/studio-agent/conversations", headers=self.auth(self.alice)).json()[0]
+            return row["folderKey"], row["folderName"]
+
+        self.assertEqual(listed(), ("folder:unfiled", None))
+        for missing in (foreign, "folder:none", "conversation:conv-film"):
+            self.assertEqual(self.client.patch(path, json={"folderKey": missing}, headers=self.auth(self.alice)).status_code, 404)
+        self.assertEqual(self.client.patch(path, json={"folderKey": key}, headers=self.auth(self.bob)).status_code, 404)
+        response = self.client.patch(path, json={"folderKey": key}, headers=self.auth(self.alice))
+        self.assertEqual((response.status_code, response.json()["folderName"]), (200, "短剧"))
+        # Other changes and new messages leave it where it is.
+        self.assertNotIn("folderKey", self.client.patch(path, json={"pinned": True}, headers=self.auth(self.alice)).json())
+        self.chat(self.alice, "conv-film")
+        self.assertEqual(listed(), (key, "短剧"))
+
+        history_service.delete_folder(self.alice, key)
+        self.assertEqual(listed(), ("folder:unfiled", None))
+        again = history_service.create_folder(self.alice, "广告")["key"]
+        self.client.patch(path, json={"folderKey": again}, headers=self.auth(self.alice))
+        self.client.patch(path, json={"folderKey": "folder:unfiled"}, headers=self.auth(self.alice))
+        self.assertEqual(listed(), ("folder:unfiled", None))
 
 
 if __name__ == "__main__":

@@ -112,6 +112,10 @@ export function formatGenerationReason(error) {
 export function formatUserError(error, fallback = '操作失败，请稍后重试。') {
   const raw = error?.responseBody || error;
   const message = extractReason(raw);
+  // This site could not be reached (api.js, desktop proxy). Jimeng was never involved.
+  if (/当前网络连接不稳定，请检查网络后重试|^无法连接至后端服务/.test(message)) {
+    return /超时/.test(message) ? '服务器响应超时，请检查网络后重试。' : '无法连接到服务器，请检查网络后重试。';
+  }
   const refund = String(typeof raw === 'object' ? JSON.stringify(raw) : raw).match(/已(?:自动)?退回\s*[\d,]+\s*积分。/)?.[0] || '';
   const finish = text => refund && !text.includes(refund)
     ? `${text}${/[。！？.!?]$/.test(text) ? '' : '。'}${refund}` : text;

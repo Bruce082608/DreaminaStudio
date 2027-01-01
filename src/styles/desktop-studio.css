@@ -2577,6 +2577,50 @@
   font-size: var(--studio-text-xs);
 }
 
+/* Conversations sit under their folder, aligned with its name. */
+.dt-rail-chat-folder + .dt-rail-chat-folder {
+  margin-top: 0.125rem;
+}
+
+.dt-rail-section .dt-rail-chat-folder ul {
+  overflow: visible;
+  animation: none;
+}
+
+.dt-rail-chat-folder ul .dt-rail-item {
+  padding-left: 2.25rem;
+}
+
+.dt-rail-chat-folder ul .dt-rail-rename-form {
+  margin-left: 1.75rem;
+}
+
+.dt-workspace .dt-rail-more {
+  color: var(--studio-faint);
+  font-size: var(--studio-text-xs);
+}
+
+.dt-workspace .dt-rail-new-folder {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 0.28rem;
+  padding: 0;
+}
+
+.dt-rail-menu-folders {
+  max-height: 10rem;
+  overflow-y: auto;
+}
+
+.dt-rail-menu-folders span {
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dt-workspace .dt-rail-empty-note button {
   justify-self: start;
   padding: 0.14rem 0.45rem;

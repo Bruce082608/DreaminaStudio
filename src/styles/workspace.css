@@ -3093,6 +3093,7 @@ body.is-resizing-prompt * {
 }
 
 .single-dropdown-lock-hint.is-below { transform: translate(-50%, 0); }
+.single-dropdown-lock-hint.is-side { transform: translate(0, -50%); }
 .single-dropdown-lock-hint svg { flex: none; margin-top: 0.2rem; }
 
 .workspace-shell .single-result-panel {

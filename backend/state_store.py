@@ -616,6 +616,8 @@ class StateStore:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN pinned_at REAL")
             if "execution_mode" not in columns:
                 connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN execution_mode TEXT")
+            if "folder_key" not in columns:
+                connection.execute("ALTER TABLE studio_agent_conversations ADD COLUMN folder_key TEXT")
             self._mark_legacy_users_email_verified(connection)
         self._migrate_upload_metadata()
         self._migrate_history_index()
@@ -2124,10 +2126,15 @@ class StateStore:
         pin_filter = "AND pinned_at IS NULL" if unpinned_only else ""
         with self.connection() as connection:
             return [
-                self._decode_studio_conversation(row, include_messages=False)
+                # A deleted folder leaves its conversations in 未归档.
+                {**self._decode_studio_conversation(row, include_messages=False),
+                 "folderKey": row["folder_key"] if row["folder_name"] else UNFILED_FOLDER_KEY,
+                 "folderName": row["folder_name"]}
                 for row in connection.execute(
                     f"""
-                    SELECT id, user_id, title, pinned_at, message_count, reasoning_effort, video_mode, model_choice, execution_mode, created_at, updated_at
+                    SELECT id, user_id, title, pinned_at, message_count, reasoning_effort, video_mode, model_choice, execution_mode, created_at, updated_at,
+                           folder_key, (SELECT name FROM history_folders f WHERE f.user_id = studio_agent_conversations.user_id
+                                        AND f.group_key = folder_key) AS folder_name
                     FROM studio_agent_conversations
                     WHERE user_id = ? {pin_filter} ORDER BY pinned_at DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?
                     """,
@@ -2147,19 +2154,31 @@ class StateStore:
 
     def update_studio_conversation(
         self, *, conversation_id: str, user_id: str, title: Optional[str], pinned: Optional[bool],
+        folder_key: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         with self.transaction() as connection:
+            folder = None
+            if folder_key and folder_key != UNFILED_FOLDER_KEY:
+                folder = connection.execute(
+                    "SELECT name FROM history_folders WHERE user_id = ? AND group_key = ?", (user_id, folder_key),
+                ).fetchone() if HISTORY_FOLDER_KEY.fullmatch(folder_key) else None
+                if folder is None:
+                    raise RecordNotFoundError("文件夹不存在或已删除")
             row = connection.execute(
                 """
                 UPDATE studio_agent_conversations
                 SET title = COALESCE(?, title), title_customized = title_customized OR ? IS NOT NULL,
-                    pinned_at = CASE WHEN ? IS NULL THEN pinned_at WHEN ? THEN COALESCE(pinned_at, ?) END
+                    pinned_at = CASE WHEN ? IS NULL THEN pinned_at WHEN ? THEN COALESCE(pinned_at, ?) END,
+                    folder_key = CASE WHEN ? IS NULL THEN folder_key ELSE ? END
                 WHERE id = ? AND user_id = ?
                 RETURNING title, pinned_at
                 """,
-                (title, title, pinned, pinned, time.time(), conversation_id, user_id),
+                (title, title, pinned, pinned, time.time(), folder_key, folder_key if folder else None, conversation_id, user_id),
             ).fetchone()
-            return {"id": conversation_id, "title": row["title"], "pinnedAt": row["pinned_at"]} if row else None
+            if row is None:
+                return None
+            moved = {"folderKey": folder_key, "folderName": folder["name"] if folder else None} if folder_key else {}
+            return {"id": conversation_id, "title": row["title"], "pinnedAt": row["pinned_at"], **moved}
 
     def set_studio_conversation_options(
         self, *, conversation_id: str, user_id: str, reasoning_effort: str, video_mode: Optional[str] = None,

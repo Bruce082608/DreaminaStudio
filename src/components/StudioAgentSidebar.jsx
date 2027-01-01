@@ -2,6 +2,7 @@ import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect
 import { createPortal, flushSync } from 'react-dom';
 import { runViewTransition } from '../utils/motion';
 import { useChat } from '@ai-sdk/react';
+import { groupConversations, shortTitle } from '../utils/conversationFolders';
 import { formatUserError } from '../utils/userErrors';
 import { formatGenerationError } from '../utils/generationErrors';
 import { DefaultChatTransport, generateId } from 'ai';
@@ -83,7 +84,7 @@ const VIDEO_MODE_OPTIONS = [
   { value: 'preset', label: '跟随预设', description: '按创作预设生成分镜', icon: DirectorPresetVideoIcon },
   { value: 'frames2video', label: '首尾帧', description: '用首帧和尾帧控制镜头', icon: DirectorFramesVideoIcon },
 ];
-const AUTO_EXECUTION_RISK = '未设限时，质量重拍和失败重试总次数不限。每次可能消耗积分，已出片仍计费。每轮原样重试 30 次仍失败，系统只在原提示词末尾补充一条拍摄说明。按原顺序提交参考图，保留角色和剧本。缺图即暂停，绝不用文字或重绘图替代。';
+const AUTO_EXECUTION_RISK = '未设限时，重拍和重试不限次数，每次可能消耗积分，已出片仍计费。每轮失败 30 次后只在提示词末尾补一条拍摄说明，不改角色和剧本。缺参考图即暂停，绝不用文字或重绘图替代。';
 const EXECUTION_MODE_OPTIONS = [
   { value: 'auto', label: '全托管', description: '自主拍摄、验收、重拍和联审', riskHint: AUTO_EXECUTION_RISK, icon: ModeFullAccessIcon },
   { value: 'confirm', label: '确认', description: '生成方案或删除前先在卡片确认', icon: ModeManualIcon },
@@ -1673,7 +1674,7 @@ function ChatPane({
   );
 }
 
-function ConversationHistory({ conversations, loading, error, activeId, onSelect, onDelete }) {
+function ConversationHistory({ conversations, folders, loading, error, activeId, onSelect, onDelete }) {
   const [query, setQuery] = useState('');
   if (loading) return <p className="agent-history-state"><Loader2 className="spin" size={14} /> 正在读取对话...</p>;
   if (error) return <p className="agent-history-state error">{formatUserError(error)}</p>;
@@ -1688,26 +1689,31 @@ function ConversationHistory({ conversations, loading, error, activeId, onSelect
           onChange={(event) => setQuery(event.target.value)} />
       </label>
       {!filtered.length ? <p className="agent-history-state" role="status">没有匹配的对话</p> : null}
-      <ul className="agent-history-list">
-        {filtered.map((conversation) => (
-          <li key={conversation.id} className={conversation.id === activeId ? 'active' : ''}>
-            <button type="button" className="agent-history-item" onClick={() => onSelect(conversation.id)}>
-              <MessageSquare size={16} aria-hidden="true" />
-              <strong>{conversation.title || '新对话'}</strong>
-              <small>{formatConversationTime(conversation.updatedAt)}</small>
-            </button>
-            <button
-              type="button"
-              className="agent-history-delete"
-              aria-label={`删除对话：${conversation.title}`}
-              title="删除对话"
-              onClick={() => onDelete(conversation.id)}
-            >
-              <Trash2 size={13} />
-            </button>
-          </li>
-        ))}
-      </ul>
+      {groupConversations(filtered, folders).filter((folder) => folder.conversations.length).map((folder) => (
+        <section key={folder.key} aria-label={`${folder.name}的会话`}>
+          <h3 className="agent-history-folder">{folder.name}<small>{folder.conversations.length}</small></h3>
+          <ul className="agent-history-list">
+            {folder.conversations.map((conversation) => (
+              <li key={conversation.id} className={conversation.id === activeId ? 'active' : ''}>
+                <button type="button" className="agent-history-item" onClick={() => onSelect(conversation.id)}>
+                  <MessageSquare size={16} aria-hidden="true" />
+                  <strong title={conversation.title}>{shortTitle(conversation.title || '新对话', 16)}</strong>
+                  <small>{formatConversationTime(conversation.updatedAt)}</small>
+                </button>
+                <button
+                  type="button"
+                  className="agent-history-delete"
+                  aria-label={`删除对话：${conversation.title}`}
+                  title="删除对话"
+                  onClick={() => onDelete(conversation.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </>
   );
 }
@@ -1729,6 +1735,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
   onCreditsChanged,
   onWorkspaceChanged,
   requestedConversation,
+  folders,
   onHistoryChange,
   pendingAssets,
   onPendingAssetsTaken,
@@ -2099,6 +2106,7 @@ const StudioAgentSidebar = memo(function StudioAgentSidebar({
       {!unavailable && view === 'history' && !showingLocal ? (
         <div className="agent-history">
           <ConversationHistory
+            folders={folders}
             conversations={conversations}
             loading={historyLoading}
             error={historyError}

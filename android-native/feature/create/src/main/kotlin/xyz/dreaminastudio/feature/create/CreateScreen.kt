@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -273,13 +274,19 @@ fun CreateScreen(
         StudioPage(
             leading = { StudioMenuButton() },
             center = {
-                DreaminaSegmentedControl(
-                    options = listOf(MediaKind.VIDEO, MediaKind.IMAGE),
-                    selected = uiState.mediaKind,
-                    label = { if (it == MediaKind.VIDEO) "视频" else "图片" },
-                    onSelect = viewModel::selectMediaKind,
-                    modifier = Modifier.align(Alignment.Center).width(148.dp),
-                )
+                // Centred where there is room; on a narrow phone it moves clear of the two buttons on the right.
+                BoxWithConstraints(Modifier.matchParentSize()) {
+                    val end = maxWidth - 100.dp
+                    val width = minOf(148.dp, end - 52.dp)
+                    DreaminaSegmentedControl(
+                        options = listOf(MediaKind.VIDEO, MediaKind.IMAGE),
+                        selected = uiState.mediaKind,
+                        label = { if (it == MediaKind.VIDEO) "视频" else "图片" },
+                        onSelect = viewModel::selectMediaKind,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                            .offset(x = minOf((maxWidth - width) / 2, end - width)).width(width),
+                    )
+                }
             },
             trailing = {
                 StudioSplitActions(
