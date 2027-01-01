@@ -8,6 +8,7 @@ has 巨大的鲸鱼
 wait 1500
 shot 12-viewer
 desc 更多选项
+wait 600
 shot 13-viewer-menu
 text 任务详情
 shot 14-task-details

@@ -2,6 +2,7 @@ package xyz.dreaminastudio.app.tour
 
 import android.content.Intent
 import android.graphics.Point
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -80,12 +81,19 @@ class ScreensTour {
             "swipe" -> at(argument).let { (x, y, toX, toY) ->
                 device.drag(x, y, toX, toY, 24)
             }
+            // Taps, drags and holds that don't wait for the screen to settle, for clips.
+            "quick" -> tapNow(argument, line)
+            "drag" -> argument.split(' ').let { (points, ms) -> at(points).let { (x, y, toX, toY) -> shell("input swipe $x $y $toX $toY $ms") } }
+            "speed" -> listOf("animator_duration_scale", "window_animation_scale", "transition_animation_scale")
+                .forEach { shell("settings put global $it $argument") }
+            "film" -> startFilm(argument)
+            "cut" -> stopFilm()
             "type" -> find(By.clazz("android.widget.EditText"), line)?.text = argument
             "back" -> device.pressBack()
             "wait" -> SystemClock.sleep(argument.toLong())
             else -> Unit
         }
-        if (!line.startsWith("shot")) SystemClock.sleep(900)
+        if (line.substringBefore(' ') !in Unsettled) SystemClock.sleep(900)
     }
 
     private fun at(argument: String): List<Int> {
@@ -106,9 +114,33 @@ class ScreensTour {
         if (target == null) problems += "not found: $line" else target.click()
     }
 
+    private fun tapNow(argument: String, line: String) {
+        val target = device.findObject(By.desc(argument)) ?: device.findObject(By.text(argument))
+        if (target == null) problems += "not found: $line" else target.visibleCenter.let { device.click(it.x, it.y) }
+    }
+
+    private var film: ParcelFileDescriptor? = null
+
+    /** Records until [stopFilm]. Runs next to the tour, so the descriptor is only closed at the end. */
+    private fun startFilm(name: String) {
+        shell("mkdir -p $PICTURES/motion")
+        film = instrumentation.uiAutomation.executeShellCommand(
+            "screenrecord --size 640x1386 --bit-rate 10000000 --time-limit 90 $PICTURES/motion/$name.mp4",
+        )
+        SystemClock.sleep(1500)
+    }
+
+    private fun stopFilm() {
+        shell("pkill -INT screenrecord")
+        SystemClock.sleep(2500)
+        film?.close()
+        film = null
+    }
+
     private fun shell(command: String): String = device.executeShellCommand(command)
 
     private companion object {
         const val PICTURES = "/sdcard/Pictures/tour"
+        val Unsettled = setOf("shot", "quick", "drag", "speed", "film", "cut")
     }
 }

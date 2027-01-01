@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioMorph
 
 sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -357,16 +358,22 @@ fun DirectorMarkdownText(
     markdown: String,
     onFillPrompt: (String) -> Unit,
     modifier: Modifier = Modifier,
+    streaming: Boolean = false,
 ) {
     val colors = DreaminaTheme.colors
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val length = rememberFlowingLength(markdown, streaming)
+    val visible = if (length >= markdown.length) markdown else markdown.take(length)
+    val blocks = remember(visible) { parseMarkdownBlocks(visible) }
+    // While the text runs, its last few characters are still fading in.
+    val soft = if (length < markdown.length) SoftEdge else 0
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.ink)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { index, block ->
+            val edge = if (index == blocks.lastIndex) soft else 0
             when (block) {
                 is MarkdownBlock.Heading -> {
                     val style = when (block.level) {
@@ -376,6 +383,7 @@ fun DirectorMarkdownText(
                     InlineMarkdownText(
                         text = block.text,
                         style = style,
+                        soft = edge,
                     )
                 }
 
@@ -383,6 +391,7 @@ fun DirectorMarkdownText(
                     PromptCodeCard(
                         info = block.info,
                         code = block.code,
+                        soft = edge,
                         onFillPrompt = onFillPrompt,
                     )
                 }
@@ -394,10 +403,11 @@ fun DirectorMarkdownText(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            block.lines.forEach { line ->
+                            block.lines.forEachIndexed { at, line ->
                                 InlineMarkdownText(
                                     text = line,
                                     style = bodyStyle.copy(color = colors.muted),
+                                    soft = if (at == block.lines.lastIndex) edge else 0,
                                 )
                             }
                         }
@@ -406,7 +416,7 @@ fun DirectorMarkdownText(
 
                 is MarkdownBlock.BulletList -> {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        block.items.forEach { item ->
+                        block.items.forEachIndexed { at, item ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -419,6 +429,7 @@ fun DirectorMarkdownText(
                                     text = item,
                                     style = bodyStyle,
                                     modifier = Modifier.weight(1f),
+                                    soft = if (at == block.items.lastIndex) edge else 0,
                                 )
                             }
                         }
@@ -427,7 +438,7 @@ fun DirectorMarkdownText(
 
                 is MarkdownBlock.OrderedList -> {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        block.items.forEach { (num, item) ->
+                        block.items.forEachIndexed { at, (num, item) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -440,6 +451,7 @@ fun DirectorMarkdownText(
                                     text = item,
                                     style = bodyStyle,
                                     modifier = Modifier.weight(1f),
+                                    soft = if (at == block.items.lastIndex) edge else 0,
                                 )
                             }
                         }
@@ -458,6 +470,7 @@ fun DirectorMarkdownText(
                     InlineMarkdownText(
                         text = block.text,
                         style = bodyStyle,
+                        soft = edge,
                     )
                 }
             }
@@ -470,6 +483,7 @@ private fun InlineMarkdownText(
     text: String,
     style: TextStyle,
     modifier: Modifier = Modifier,
+    soft: Int = 0,
 ) {
     val colors = DreaminaTheme.colors
     val annotated = remember(text, colors.surfaceSoft, colors.brandInk, colors.brand) {
@@ -481,10 +495,22 @@ private fun InlineMarkdownText(
         )
     }
     Text(
-        text = annotated,
+        text = if (soft > 0) annotated.withSoftEnd(soft, style.color) else annotated,
         style = style,
         modifier = modifier,
     )
+}
+
+private const val SoftEdge = 10
+
+/** The last [count] characters go from almost clear to solid, so new text seems to surface. */
+private fun AnnotatedString.withSoftEnd(count: Int, ink: Color): AnnotatedString = buildAnnotatedString {
+    append(this@withSoftEnd)
+    val from = (this@withSoftEnd.length - count).coerceAtLeast(0)
+    for (at in from until this@withSoftEnd.length) {
+        val left = this@withSoftEnd.length - at
+        addStyle(SpanStyle(color = ink.copy(alpha = (left - 0.5f) / count)), at, at + 1)
+    }
 }
 
 @Composable
@@ -492,11 +518,12 @@ private fun PromptCodeCard(
     info: String,
     code: String,
     onFillPrompt: (String) -> Unit,
+    soft: Int = 0,
 ) {
     val colors = DreaminaTheme.colors
     val context = LocalContext.current
-    var copied by remember(code) { mutableStateOf(false) }
-    var filled by remember(code) { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    var filled by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -537,7 +564,7 @@ private fun PromptCodeCard(
         }
         SelectionContainer {
             Text(
-                text = code,
+                text = if (soft > 0) AnnotatedString(code).withSoftEnd(soft, colors.ink) else AnnotatedString(code),
                 modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.ink,
@@ -549,12 +576,14 @@ private fun PromptCodeCard(
 @Composable
 private fun CodeAction(label: String, strong: Boolean = false, onClick: () -> Unit) {
     val colors = DreaminaTheme.colors
-    Text(
-        label,
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 9.dp),
-        style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal),
-        color = if (strong) colors.ink else colors.muted,
-    )
+    StudioMorph(
+        label, Modifier.clip(CircleShape).clickable(onClick = onClick).padding(horizontal = 9.dp, vertical = 9.dp),
+    ) {
+        Text(
+            it, style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (strong) FontWeight.Medium else FontWeight.Normal),
+            color = if (strong) colors.ink else colors.muted, maxLines = 1,
+        )
+    }
 }
 
 internal fun copyToClipboard(context: Context, label: String, text: String) {

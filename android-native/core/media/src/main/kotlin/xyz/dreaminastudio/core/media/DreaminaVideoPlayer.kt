@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -45,6 +46,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -66,6 +69,7 @@ import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioSwapIcon
 
 /**
  * Cinema-grade Media3 video player with hardware-accelerated [PlayerView],
@@ -347,18 +351,18 @@ fun DreaminaVideoPlayer(
                         size = 64.dp,
                         modifier = Modifier.align(Alignment.Center),
                     ) {
-                        Icon(
-                            imageVector = when {
+                        StudioSwapIcon(
+                            when {
                                 hasEnded -> StudioIcons.Replay
                                 isPlaying -> StudioIcons.Pause
                                 else -> StudioIcons.PlayFilled
                             },
-                            contentDescription = when {
+                            32.dp, LocalContentColor.current,
+                            Modifier.semantics { contentDescription = when {
                                 hasEnded -> "重播"
                                 isPlaying -> "暂停"
                                 else -> "播放"
-                            },
-                            modifier = Modifier.size(32.dp),
+                            } },
                         )
                     }
                 }
@@ -435,14 +439,10 @@ fun DreaminaVideoPlayer(
                                     size = 36.dp,
                                     contentColor = Color.White,
                                 ) {
-                                    Icon(
-                                        imageVector = if (isMuted) {
-                                            StudioIcons.VolumeOff
-                                        } else {
-                                            StudioIcons.VolumeUp
-                                        },
-                                        contentDescription = if (isMuted) "取消静音" else "静音",
-                                        modifier = Modifier.size(18.dp),
+                                    StudioSwapIcon(
+                                        if (isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeUp,
+                                        18.dp, LocalContentColor.current,
+                                        Modifier.semantics { contentDescription = if (isMuted) "取消静音" else "静音" },
                                     )
                                 }
 
@@ -451,14 +451,10 @@ fun DreaminaVideoPlayer(
                                     size = 36.dp,
                                     contentColor = if (isLooping) Color.White else Color.White.copy(alpha = 0.72f),
                                 ) {
-                                    Icon(
-                                        imageVector = if (isLooping) {
-                                            StudioIcons.RepeatOne
-                                        } else {
-                                            StudioIcons.Repeat
-                                        },
-                                        contentDescription = if (isLooping) "单曲循环已开启" else "单曲循环已关闭",
-                                        modifier = Modifier.size(18.dp),
+                                    StudioSwapIcon(
+                                        if (isLooping) StudioIcons.RepeatOne else StudioIcons.Repeat,
+                                        18.dp, LocalContentColor.current,
+                                        Modifier.semantics { contentDescription = if (isLooping) "单曲循环已开启" else "单曲循环已关闭" },
                                     )
                                 }
 

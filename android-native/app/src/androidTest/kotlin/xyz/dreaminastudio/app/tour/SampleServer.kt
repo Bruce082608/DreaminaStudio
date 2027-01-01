@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.app.tour
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
@@ -21,7 +22,7 @@ import xyz.dreaminastudio.core.network.DreaminaJson
  * An in-process server with made-up content, so that every screen can be opened
  * and photographed without an account, a network or a real person's data.
  */
-class SampleServer(private val picture: (String) -> ByteArray) {
+class SampleServer(private val picture: (String) -> ByteArray, private val replyPace: Long = 90) {
     private val server = MockWebServer()
     private val json = DreaminaJson.instance
     private val now = System.currentTimeMillis() / 1000.0
@@ -33,6 +34,7 @@ class SampleServer(private val picture: (String) -> ByteArray) {
             override fun dispatch(request: RecordedRequest): MockResponse = route(
                 request.method.orEmpty(),
                 request.requestUrl?.encodedPath.orEmpty().trimStart('/'),
+                request.body,
             )
         }
         server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
@@ -55,7 +57,37 @@ class SampleServer(private val picture: (String) -> ByteArray) {
         .setBody(": open\n\n" + " ".repeat(512))
         .throttleBody(9, 1, TimeUnit.HOURS)
 
-    private fun route(method: String, path: String): MockResponse = when {
+    private val talks = ConcurrentHashMap<String, List<DirectorWireMessage>>()
+
+    /** A reply that arrives the way a real one does: a thought first, then the text in uneven pieces. */
+    private fun reply(request: DirectorChatRequest): MockResponse {
+        val said = request.messages.last()
+        val replyId = "sample-reply-${said.id}"
+        talks[request.id] = talks[request.id].orEmpty() + listOf(
+            DirectorWireMessage(said.id, "user", said.parts.map { textPart(it.text) }), DirectorWireMessage(replyId, "assistant", listOf(textPart(SampleReply))),
+        )
+        val lines = buildList {
+            add(mapOf("type" to "start", "messageId" to replyId))
+            add(mapOf("type" to "text-start", "id" to "t"))
+            var at = 0
+            val sizes = intArrayOf(7, 3, 12, 5, 9, 16, 4, 11)
+            while (at < SampleReply.length) {
+                val to = (at + sizes[size % sizes.size]).coerceAtMost(SampleReply.length)
+                add(mapOf("type" to "text-delta", "id" to "t", "delta" to SampleReply.substring(at, to)))
+                at = to
+            }
+            add(mapOf("type" to "text-end", "id" to "t"))
+            add(mapOf("type" to "finish"))
+        }
+        val body = lines.joinToString("") { line ->
+            "data: " + buildJsonObject { line.forEach { (key, value) -> put(key, value) } } + "\n\n"
+        } + "data: [DONE]\n\n"
+        return MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)
+            .setHeadersDelay(700, TimeUnit.MILLISECONDS).throttleBody(170, replyPace, TimeUnit.MILLISECONDS)
+    }
+
+    private fun route(method: String, path: String, body: Buffer): MockResponse = when {
+        path == "studio-agent/chat" && method == "POST" -> reply(json.decodeFromString(DirectorChatRequest.serializer(), body.readUtf8()))
         path.startsWith("sample/") -> MockResponse()
             .setHeader("Content-Type", "image/webp")
             .setHeader("Cache-Control", "max-age=3600")
@@ -110,7 +142,17 @@ class SampleServer(private val picture: (String) -> ByteArray) {
         path.startsWith("studio-agent/conversations/") -> {
             val id = path.substringAfter("studio-agent/conversations/").substringBefore('/')
             val title = conversations.firstOrNull { it.id == id }?.title ?: conversation.title
-            ok(DirectorConversationDetail.serializer(), conversation.copy(id = id, title = title))
+            val said = talks[id]
+            ok(
+                DirectorConversationDetail.serializer(),
+                when {
+                    said == null -> conversation.copy(id = id, title = title)
+                    conversations.any { it.id == id } -> conversation.copy(
+                        id = id, title = title, messages = conversation.messages + said, totalMessages = 4 + said.size,
+                    )
+                    else -> conversation.copy(id = id, title = "海边短片的节奏", messages = said, totalMessages = said.size)
+                },
+            )
         }
         path.startsWith("studio-agent/actions/") -> ok(StudioActionView.serializer(), plan)
         path == "agent/assets" && method == "GET" -> ok(ListSerializer(LibraryAsset.serializer()), assets)
@@ -374,3 +416,13 @@ class SampleServer(private val picture: (String) -> ByteArray) {
         ),
     )
 }
+
+private val SampleReply = """
+可以，先把节奏定下来：全片 30 秒，分成三个镜头，每个镜头一个动作。
+
+1. **开场**：清晨的海面，镜头从水面缓缓抬起，停在远处的灯塔上。
+2. **中段**：人物沿着沙滩走来，风把衣角吹起，光线从侧面打过来。
+3. **收尾**：茶杯放在礁石上，热气散开，画面慢慢暗下去。
+
+颜色保持偏暖的低饱和，三个镜头之间用同一种光线衔接，这样剪在一起不会跳。确认后我再把每个镜头写成可以直接生成的提示词。
+""".trim()

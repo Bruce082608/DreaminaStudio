@@ -72,7 +72,6 @@ fun AssetPickerBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
     var selectedCategory by rememberSaveable { mutableStateOf(LibraryCategory.CHARACTER) }
 
     val pickerMaxItems = remember(maxSelection) { maxSelection.coerceIn(2, 9) }

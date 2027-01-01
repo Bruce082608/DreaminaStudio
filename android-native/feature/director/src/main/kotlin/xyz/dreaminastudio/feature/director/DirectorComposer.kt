@@ -584,20 +584,16 @@ private fun ComposerAttachmentTile(
         }
 
         // Remove button
-        Surface(
-            onClick = onRemove,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(22.dp),
-            shape = CircleShape,
-            color = colors.ink,
-            contentColor = colors.onInk,
+        Box(
+            Modifier.align(Alignment.TopEnd).size(22.dp).clip(CircleShape).background(colors.ink).clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            run {
                 Icon(
                     imageVector = StudioIcons.Close,
                     contentDescription = "移除 ${item.name}",
                     modifier = Modifier.size(13.dp),
+                    tint = colors.onInk,
                 )
             }
         }

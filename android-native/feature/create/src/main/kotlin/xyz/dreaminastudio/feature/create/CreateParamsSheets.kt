@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,7 +44,9 @@ import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioStepSlider
+import xyz.dreaminastudio.core.designsystem.StudioTap
 import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.switchRow
 import xyz.dreaminastudio.core.model.CustomSizeLimit
 import xyz.dreaminastudio.core.model.MediaKind
 import xyz.dreaminastudio.core.model.OutputFolder
@@ -281,30 +281,19 @@ fun RatioPickerSheet(
             if (customSizeAllowed && customSizeLimit != null) {
                 Spacer(Modifier.height(20.dp))
                 StudioGroup {
-                    row(
-                        "自定义宽高",
-                        subtitle = "${resolution.uppercase()} 支持 ${customSizeLimit.minSide}–${customSizeLimit.maxSide} px",
-                        trailing = {
-                            Switch(
-                                checked = useCustom,
-                                onCheckedChange = { checked ->
-                                    useCustom = checked
-                                    if (!checked) {
-                                        onClearCustomSize()
-                                    } else if (widthText.isEmpty() && heightText.isEmpty()) {
-                                        val fallback = customSizeLimit.minSide.coerceAtLeast(1024)
-                                            .coerceAtMost(customSizeLimit.maxSide)
-                                        widthText = fallback.toString()
-                                        heightText = fallback.toString()
-                                    }
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colors.onBrand,
-                                    checkedTrackColor = colors.brand,
-                                ),
-                            )
-                        },
-                    )
+                    switchRow(
+                        "自定义宽高", useCustom, subtitle = "${resolution.uppercase()} 支持 ${customSizeLimit.minSide}–${customSizeLimit.maxSide} px",
+                    ) { checked ->
+                        useCustom = checked
+                        if (!checked) {
+                            onClearCustomSize()
+                        } else if (widthText.isEmpty() && heightText.isEmpty()) {
+                            val fallback = customSizeLimit.minSide.coerceAtLeast(1024)
+                                .coerceAtMost(customSizeLimit.maxSide)
+                            widthText = fallback.toString()
+                            heightText = fallback.toString()
+                        }
+                    }
                 }
             }
         }
@@ -315,19 +304,20 @@ fun RatioPickerSheet(
 private fun RatioTile(ratio: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = DreaminaTheme.colors
     val ink = if (selected) colors.onInk else colors.ink
-    Surface(
+    StudioTap(
         onClick = onClick,
         modifier = modifier.semantics { contentDescription = if (selected) "$ratio，已选" else ratio },
         shape = MaterialTheme.shapes.medium,
         color = if (selected) colors.ink else colors.card,
+        contentColor = ink,
     ) {
         Column(
             Modifier.padding(vertical = 13.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            DreaminaRatioIcon(ratio = ratio, color = ink, size = 22.dp, strokeWidth = 1.4.dp)
-            Text(ratio, style = MaterialTheme.typography.bodyMedium, color = ink)
+            DreaminaRatioIcon(ratio = ratio, color = LocalContentColor.current, size = 22.dp, strokeWidth = 1.4.dp)
+            Text(ratio, style = MaterialTheme.typography.bodyMedium, color = LocalContentColor.current)
         }
     }
 }

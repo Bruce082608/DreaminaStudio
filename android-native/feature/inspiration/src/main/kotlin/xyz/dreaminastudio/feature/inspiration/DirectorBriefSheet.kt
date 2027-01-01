@@ -42,7 +42,10 @@ import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPicture
+import xyz.dreaminastudio.core.designsystem.StudioReveal
+import xyz.dreaminastudio.core.designsystem.StudioTurnArrow
 import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.studioResize
 import xyz.dreaminastudio.core.model.InspirationBriefDraft
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
@@ -154,16 +157,14 @@ fun DirectorBriefSheet(
                     }
                 }
             }
-            if (!assetError.isNullOrBlank()) StudioNote(assetError, tone = BadgeTone.Danger)
+            StudioReveal(assetError?.takeIf { it.isNotBlank() }) { StudioNote(it, tone = BadgeTone.Danger) }
 
-            StudioGroup {
+            StudioGroup(Modifier.studioResize()) {
                 row(
                     "发送给 AI 导演的内容",
                     trailing = {
-                        Icon(
-                            if (previewExpanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
-                            contentDescription = if (previewExpanded) "收起预览" else "展开预览",
-                            modifier = Modifier.size(18.dp), tint = colors.muted,
+                        StudioTurnArrow(
+                            previewExpanded, Modifier.semantics { contentDescription = if (previewExpanded) "收起预览" else "展开预览" }, size = 18.dp,
                         )
                     },
                 ) { previewExpanded = !previewExpanded }

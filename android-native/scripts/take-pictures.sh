@@ -28,5 +28,8 @@ for theme in light dark; do
   for tour in create tasks director assets inspiration settings wallpaper; do walk "$tour" "$theme"; done
   walk guest "$theme" true
 done
+# Clips in slow motion: the emulator draws too few frames a second to judge movement at full speed.
+walk motion light
+for name in animator_duration_scale window_animation_scale transition_animation_scale; do adb shell settings put global "$name" 1; done
 adb logcat -d -b crash | tail -200 > out/crash.log
 adb pull /sdcard/Pictures/tour/. out/

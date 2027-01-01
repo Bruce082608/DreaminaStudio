@@ -32,7 +32,9 @@ import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.StudioDialogMotion
 import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.studioResize
 import xyz.dreaminastudio.core.model.AndroidReleaseInfo
 import xyz.dreaminastudio.core.model.AppUpdateDialogState
 import xyz.dreaminastudio.core.model.UpdateDownloadState
@@ -79,12 +81,13 @@ fun AppUpdateSheet(
             dismissOnClickOutside = !state.mustUpdate,
         ),
     ) {
+        StudioDialogMotion()
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).widthIn(max = 420.dp),
             shape = RoundedCornerShape(28.dp),
             color = colors.surfaceElevated,
         ) {
-            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp)) {
+            Column(Modifier.studioResize().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp)) {
                 Text(
                     text = if (state.mustUpdate) "需要更新才能继续使用" else "有新版本",
                     style = MaterialTheme.typography.titleLarge,

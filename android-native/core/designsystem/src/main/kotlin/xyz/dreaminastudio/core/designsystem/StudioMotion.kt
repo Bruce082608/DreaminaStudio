@@ -1,16 +1,19 @@
 package xyz.dreaminastudio.core.designsystem
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -100,6 +103,9 @@ class StudioMotion private constructor(val on: Boolean) {
     fun <T> appear(delay: Int = 0): FiniteAnimationSpec<T> = if (on) tween(200, delay, LinearOutSlowInEasing) else snap()
     fun <T> vanish(): FiniteAnimationSpec<T> = if (on) tween(110, easing = FastOutLinearInEasing) else snap()
 
+    /** For text making way for other text in the same spot: gone before the new one can be read. */
+    private fun <T> clear(): FiniteAnimationSpec<T> = tween(80)
+
     private fun enter(make: () -> EnterTransition) = if (on) make() else EnterTransition.None
     private fun exit(make: () -> ExitTransition) = if (on) make() else ExitTransition.None
     private val offset = IntOffset.VisibilityThreshold
@@ -128,8 +134,8 @@ class StudioMotion private constructor(val on: Boolean) {
     fun sideways(forward: Boolean): ContentTransform {
         val way = if (forward) 1 else -1
         return ContentTransform(
-            enter { fadeIn(appear(30)) + slideInHorizontally(page(offset)) { way * it / 10 } },
-            exit { fadeOut(vanish()) + slideOutHorizontally(page(offset)) { -way * it / 24 } },
+            enter { fadeIn(appear(50)) + slideInHorizontally(page(offset)) { way * it / 10 } },
+            exit { fadeOut(clear()) + slideOutHorizontally(page(offset)) { -way * it / 24 } },
             sizeTransform = null,
         )
     }
@@ -138,8 +144,8 @@ class StudioMotion private constructor(val on: Boolean) {
     fun deeper(inwards: Boolean): ContentTransform {
         val way = if (inwards) 1 else -1
         return ContentTransform(
-            enter { fadeIn(appear(20)) + slideInHorizontally(page(offset)) { way * it / 4 } },
-            exit { fadeOut(vanish()) + slideOutHorizontally(page(offset)) { -way * it / 6 } },
+            enter { fadeIn(appear(50)) + slideInHorizontally(page(offset)) { way * it / 4 } },
+            exit { fadeOut(clear()) + slideOutHorizontally(page(offset)) { -way * it / 6 } },
             targetContentZIndex = if (inwards) 1f else 0f,
             sizeTransform = null,
         )
@@ -148,7 +154,7 @@ class StudioMotion private constructor(val on: Boolean) {
     /** One state for another in the same place. */
     fun through(): ContentTransform =
         ContentTransform(
-            enter { fadeIn(appear(50)) + scaleIn(appear(50), initialScale = 0.97f) }, exit { fadeOut(vanish()) }, sizeTransform = null,
+            enter { fadeIn(appear(60)) + scaleIn(appear(60), initialScale = 0.97f) }, exit { fadeOut(clear()) }, sizeTransform = null,
         )
 
     internal companion object {
@@ -192,6 +198,30 @@ fun <T> StudioMorph(
     ) { content(it) }
 }
 
+/** Shows [value] while there is one. The last one stays on the page while it leaves. */
+@Composable
+fun <T : Any> StudioReveal(
+    value: T?,
+    modifier: Modifier = Modifier,
+    enter: EnterTransition = DreaminaTheme.motion.unfold,
+    exit: ExitTransition = DreaminaTheme.motion.fold,
+    content: @Composable (T) -> Unit,
+) {
+    val last = remember { arrayOfNulls<Any>(1) }
+    if (value != null) last[0] = value
+    AnimatedVisibility(visible = value != null, modifier = modifier, enter = enter, exit = exit) {
+        @Suppress("UNCHECKED_CAST")
+        (last[0] as T?)?.let { content(it) }
+    }
+}
+
+/** The small arrow of something that opens: it turns over instead of changing into another. */
+@Composable
+fun StudioTurnArrow(open: Boolean, modifier: Modifier = Modifier, size: Dp = 16.dp, tint: Color = DreaminaTheme.colors.muted) {
+    val turn = animateFloatAsState(if (open) 180f else 0f, DreaminaTheme.motion.morph(), label = "turn")
+    Icon(StudioIcons.ExpandMore, contentDescription = null, modifier = modifier.size(size).graphicsLayer { rotationZ = turn.value }, tint = tint)
+}
+
 /** An icon that shrinks away and comes back as another when it changes. */
 @Composable
 fun StudioSwapIcon(icon: ImageVector, size: Dp, tint: Color, modifier: Modifier = Modifier) {
@@ -214,6 +244,13 @@ fun StudioSwapIcon(icon: ImageVector, size: Dp, tint: Color, modifier: Modifier 
             scaleY = scaleX
         },
     )
+}
+
+/** Text or a card that grows and shrinks in place, such as a shortened text shown in full. */
+@Composable
+fun Modifier.studioResize(): Modifier {
+    val motion = DreaminaTheme.motion
+    return if (motion.on) animateContentSize(motion.morph(IntSize.VisibilityThreshold)) else this
 }
 
 // ---------- Lists ----------

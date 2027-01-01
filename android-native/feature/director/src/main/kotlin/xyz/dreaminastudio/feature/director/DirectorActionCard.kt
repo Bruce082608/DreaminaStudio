@@ -1,10 +1,6 @@
 package xyz.dreaminastudio.feature.director
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -26,14 +22,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,10 +64,15 @@ import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioReveal
 import xyz.dreaminastudio.core.designsystem.StudioStage
+import xyz.dreaminastudio.core.designsystem.StudioSwitch
+import xyz.dreaminastudio.core.designsystem.StudioTap
+import xyz.dreaminastudio.core.designsystem.StudioTurnArrow
 import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioFill
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioResize
 import xyz.dreaminastudio.core.media.StagePoster
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
@@ -193,6 +197,7 @@ fun ProductionPlanCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.motion
     var reviewChoice by remember(view.actionId) { mutableStateOf<Int?>(null) }
     var showPrepShots by remember(view.actionId, view.status) {
         mutableStateOf(view.status != "pending")
@@ -290,13 +295,13 @@ fun ProductionPlanCard(
 
         if (view.referenceShots.isNotEmpty()) {
             CollapsibleSectionHeader("已生成 ${view.referenceShots.size} 张参考图", showMountedRefs) { showMountedRefs = !showMountedRefs }
-            AnimatedVisibility(visible = showMountedRefs) { shotList(view.referenceShots, false) }
+            AnimatedVisibility(visible = showMountedRefs, enter = motion.unfold, exit = motion.fold) { shotList(view.referenceShots, false) }
         }
 
         if (shots.isNotEmpty()) {
             if (referencePhase && view.status == "pending") {
                 CollapsibleSectionHeader("本次要生成的 ${shots.size} 张参考图", showPrepShots) { showPrepShots = !showPrepShots }
-                AnimatedVisibility(visible = showPrepShots) { shotList(shots, openPlan) }
+                AnimatedVisibility(visible = showPrepShots, enter = motion.unfold, exit = motion.fold) { shotList(shots, openPlan) }
             } else {
                 Spacer(Modifier.height(6.dp))
                 shotList(shots, openPlan)
@@ -366,11 +371,12 @@ fun ProductionPlanCard(
 
         FollowUpNoteSection(view = view, busy = busy, onToggleAutopilot = onToggleAutopilot)
 
-        if (!error.isNullOrBlank()) {
-            StudioNote(error, modifier = Modifier.padding(top = 12.dp), tone = BadgeTone.Danger)
+        StudioReveal(error?.takeIf { it.isNotBlank() }) {
+            StudioNote(it, modifier = Modifier.padding(top = 12.dp), tone = BadgeTone.Danger)
         }
 
-        if (decidable) {
+        AnimatedVisibility(visible = decidable, enter = motion.unfold, exit = motion.fold) {
+            Column {
             Row(Modifier.padding(top = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -385,7 +391,7 @@ fun ProductionPlanCard(
                     if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = colors.muted)
                 }
             }
-            if (shortOfCredits) {
+            StudioReveal(Unit.takeIf { shortOfCredits }) {
                 StudioNote("积分不够，请先充值，或让 AI 导演精简方案。", modifier = Modifier.padding(bottom = 12.dp), tone = BadgeTone.Warm)
             }
             CardDecision(
@@ -404,6 +410,7 @@ fun ProductionPlanCard(
                     )
                 },
             )
+            }
         }
     }
 }
@@ -534,7 +541,7 @@ private fun PlanParametersSection(
     }
     if (distinctStyles.isNotEmpty()) {
         CollapsibleSectionHeader("画风原文", showStyleText) { showStyleText = !showStyleText }
-        AnimatedVisibility(visible = showStyleText) {
+        AnimatedVisibility(visible = showStyleText, enter = DreaminaTheme.motion.unfold, exit = DreaminaTheme.motion.fold) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 distinctStyles.forEach { style ->
                     Text(text = style, style = MaterialTheme.typography.bodySmall, color = colors.muted)
@@ -615,14 +622,11 @@ private fun PlanShotRow(
                         "${shot.credits} 积分", modifier = Modifier.padding(start = 10.dp),
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = colors.muted,
                     )
-                    Icon(
-                        if (detailsExpanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore, contentDescription = null,
-                        modifier = Modifier.padding(start = 4.dp).size(16.dp), tint = colors.muted,
-                    )
+                    StudioTurnArrow(detailsExpanded, Modifier.padding(start = 4.dp))
                 }
                 if (previewLine.isNotBlank()) {
                     Text(
-                        previewLine, style = MaterialTheme.typography.bodySmall, color = colors.muted,
+                        previewLine, modifier = Modifier.studioResize(), style = MaterialTheme.typography.bodySmall, color = colors.muted,
                         maxLines = if (detailsExpanded) 6 else 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -682,8 +686,8 @@ private fun PlanShotRow(
 
         AnimatedVisibility(
             visible = detailsExpanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
+            enter = DreaminaTheme.motion.unfold,
+            exit = DreaminaTheme.motion.fold,
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(start = 22.dp, bottom = 14.dp),
@@ -699,6 +703,7 @@ private fun PlanShotRow(
                     Column(Modifier.fillMaxWidth().background(studioFill(), MaterialTheme.shapes.small).padding(12.dp)) {
                         Text(
                             text = shot.prompt,
+                            modifier = Modifier.studioResize(),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.ink,
                             maxLines = if (isLongPrompt && !promptExpanded) 6 else Int.MAX_VALUE,
@@ -789,10 +794,13 @@ private fun PlanShotRow(
 @Composable
 private fun ShotAction(label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = DreaminaTheme.colors
-    Surface(onClick = onClick, enabled = enabled, shape = CircleShape, color = colors.surfaceElevated) {
+    StudioTap(
+        onClick, enabled = enabled, shape = CircleShape, color = colors.surfaceElevated,
+        contentColor = if (enabled) colors.ink else colors.faint.copy(alpha = 0.6f),
+    ) {
         Text(
             label, modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-            style = MaterialTheme.typography.bodySmall, color = if (enabled) colors.ink else colors.faint.copy(alpha = 0.6f),
+            style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current,
         )
     }
 }
@@ -895,7 +903,10 @@ private fun FollowUpNoteSection(
 
     if (view.status !in setOf("pending", "running", "partial")) return
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp).toggleable(
+            value = view.autoFollow, interactionSource = null, indication = null, enabled = !busy, role = Role.Switch,
+            onValueChange = onToggleAutopilot,
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -903,15 +914,7 @@ private fun FollowUpNoteSection(
             Text(view.retryPolicyNote(), style = MaterialTheme.typography.bodySmall, color = colors.muted)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = view.autoFollow,
-            onCheckedChange = { onToggleAutopilot(it) },
-            enabled = !busy,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.onBrand,
-                checkedTrackColor = colors.brand,
-            ),
-        )
+        StudioSwitch(view.autoFollow, enabled = !busy)
     }
 }
 
@@ -996,12 +999,7 @@ private fun CollapsibleSectionHeader(title: String, expanded: Boolean, onToggle:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = colors.ink)
-        Icon(
-            imageVector = if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore,
-            contentDescription = if (expanded) "收起" else "展开",
-            tint = colors.muted,
-            modifier = Modifier.size(16.dp),
-        )
+        StudioTurnArrow(expanded, Modifier.semantics { contentDescription = if (expanded) "收起" else "展开" })
     }
 }
 

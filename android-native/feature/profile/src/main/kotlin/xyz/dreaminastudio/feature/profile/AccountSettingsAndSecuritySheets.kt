@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +41,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioGroup
+import xyz.dreaminastudio.core.designsystem.StudioIconButton
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioInnerButton
 import xyz.dreaminastudio.core.designsystem.sheetScroll
@@ -334,14 +334,10 @@ fun AccountPasswordSheet(
                 label = "当前密码",
                 visualTransformation = visualTransformation,
                 trailingIcon = {
-                    IconButton(onClick = { showPasswords = !showPasswords }) {
-                        Icon(
-                            imageVector = if (showPasswords) StudioIcons.VisibilityOff else StudioIcons.Visibility,
-                            contentDescription = if (showPasswords) "隐藏密码" else "显示密码",
-                            modifier = Modifier.size(20.dp),
-                            tint = colors.muted,
-                        )
-                    }
+                    StudioIconButton(
+                        if (showPasswords) StudioIcons.VisibilityOff else StudioIcons.Visibility,
+                        if (showPasswords) "隐藏密码" else "显示密码", { showPasswords = !showPasswords },
+                    )
                 },
             )
             DreaminaTextField(

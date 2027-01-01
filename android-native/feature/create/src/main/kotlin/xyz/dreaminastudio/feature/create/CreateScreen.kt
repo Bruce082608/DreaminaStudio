@@ -3,18 +3,12 @@ package xyz.dreaminastudio.feature.create
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -64,10 +58,13 @@ import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuButton
 import xyz.dreaminastudio.core.designsystem.StudioMenuDivider
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
+import xyz.dreaminastudio.core.designsystem.StudioMorph
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioReveal
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
+import xyz.dreaminastudio.core.designsystem.StudioSwap
 import xyz.dreaminastudio.core.designsystem.studioAboveTabBar
 import xyz.dreaminastudio.core.designsystem.studioFadeOut
 import xyz.dreaminastudio.core.model.AgentTaskType
@@ -306,8 +303,8 @@ fun CreateScreen(
                         )
                     }
                 }
-                Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
-                    if (showReferenceSection) {
+                StudioSwap(showReferenceSection, Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) { withMaterial ->
+                    if (withMaterial) {
                         Column(
                             Modifier.fillMaxSize().studioFadeOut(clear = 4.dp, fade = 16.dp).verticalScroll(rememberScrollState())
                                 .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 22.dp),
@@ -344,12 +341,9 @@ fun CreateScreen(
                     }
                 }
 
-                Column(
-                    Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (!uiState.submitError.isNullOrBlank()) {
-                        StudioNote(uiState.submitError.orEmpty(), tone = BadgeTone.Danger, onClose = viewModel::dismissSubmitError)
+                Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
+                    StudioReveal(uiState.submitError?.takeIf { it.isNotBlank() }) {
+                        StudioNote(it, Modifier.padding(bottom = 10.dp), tone = BadgeTone.Danger, onClose = viewModel::dismissSubmitError)
                     }
                     val short = uiState.estimatedCredits?.let { uiState.creditBalance < it } == true
                     val hint = when {
@@ -358,9 +352,9 @@ fun CreateScreen(
                         short -> "积分不够，还剩 ${uiState.creditBalance}"
                         else -> null
                     }
-                    if (hint != null) {
+                    StudioReveal(hint) {
                         Text(
-                            hint, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                            it, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (short && uiState.validationError.isEmpty()) colors.dangerInk else colors.muted,
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -378,78 +372,80 @@ fun CreateScreen(
                             submit, enabled = uiState.canSubmit, primary = true,
                         )
                     }
-                    if (showPromptCard) {
-                        StudioComposerFrame(
-                            expanded = expanded,
-                            header = if (mentionChips.isEmpty()) {
-                                null
-                            } else {
-                                { MentionChips(mentionChips, promptState::insert, Modifier.padding(top = 10.dp)) }
-                            },
-                            leading = {
-                                AddMenu(
-                                    showMedia = uiState.mediaKind == MediaKind.VIDEO,
-                                    promptLength = uiState.draft.prompt.length,
-                                    onPickImage = {
-                                        when (taskType) {
-                                            AgentTaskType.FRAMES2VIDEO.raw -> pickFrame(uiState.firstFrameRef == null)
-                                            AgentTaskType.IMAGE2VIDEO.raw -> pickImages(1)
-                                            else -> pickImages(30)
-                                        }
-                                    },
-                                    onPickVideo = { pickVideos(10) },
-                                    onPickAudio = { audioLauncher.launch(arrayOf("audio/*")) },
-                                    onOpenAssets = onOpenAssets,
-                                    onOpenTemplates = { open(CreateSheet.TEMPLATES) },
-                                    onOpenModes = { open(CreateSheet.MODE) },
-                                    onClearPrompt = promptState::clear,
-                                )
-                            },
-                            field = {
-                                PromptField(
-                                    state = promptState,
-                                    placeholder = promptPlaceholder(taskType),
-                                    maxLines = if (imeVisible) 6 else 9,
-                                    onFocusChange = { writing = it },
-                                )
-                            },
-                            before = {
-                                StudioInnerPill(
-                                    CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
-                                    { open(CreateSheet.MODEL) }, description = "选择模型",
-                                )
-                            },
-                            mover = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
-                            extra = {
-                                if (costLabel != null && uiState.validationError.isEmpty()) {
-                                    Text(costLabel, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
-                                }
-                            },
-                            send = send,
-                        )
-                    } else {
-                        // Upscaling and multi-frame stories have no single prompt: show the price and one button.
-                        StudioComposerFrame(
-                            expanded = false,
-                            leading = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
-                            field = {
-                                Text(
-                                    costLabel?.let { "预计 $it" } ?: "暂无报价",
-                                    style = MaterialTheme.typography.bodyLarge, color = colors.muted, maxLines = 1,
-                                )
-                            },
-                            send = {
-                                StudioPillButton(
-                                    when {
-                                        uiState.isSubmitting -> "提交中…"
-                                        uiState.isUploadingAny -> "上传中…"
-                                        taskType == AgentTaskType.IMAGE_UPSCALE.raw -> "开始放大"
-                                        else -> "开始生成"
-                                    },
-                                    submit, enabled = uiState.canSubmit, height = 36.dp,
-                                )
-                            },
-                        )
+                    StudioMorph(showPromptCard, contentAlignment = Alignment.BottomCenter) { written ->
+                        if (written) {
+                            StudioComposerFrame(
+                                expanded = expanded,
+                                header = if (mentionChips.isEmpty()) {
+                                    null
+                                } else {
+                                    { MentionChips(mentionChips, promptState::insert, Modifier.padding(top = 10.dp)) }
+                                },
+                                leading = {
+                                    AddMenu(
+                                        showMedia = uiState.mediaKind == MediaKind.VIDEO,
+                                        promptLength = uiState.draft.prompt.length,
+                                        onPickImage = {
+                                            when (taskType) {
+                                                AgentTaskType.FRAMES2VIDEO.raw -> pickFrame(uiState.firstFrameRef == null)
+                                                AgentTaskType.IMAGE2VIDEO.raw -> pickImages(1)
+                                                else -> pickImages(30)
+                                            }
+                                        },
+                                        onPickVideo = { pickVideos(10) },
+                                        onPickAudio = { audioLauncher.launch(arrayOf("audio/*")) },
+                                        onOpenAssets = onOpenAssets,
+                                        onOpenTemplates = { open(CreateSheet.TEMPLATES) },
+                                        onOpenModes = { open(CreateSheet.MODE) },
+                                        onClearPrompt = promptState::clear,
+                                    )
+                                },
+                                field = {
+                                    PromptField(
+                                        state = promptState,
+                                        placeholder = promptPlaceholder(taskType),
+                                        maxLines = if (imeVisible) 6 else 9,
+                                        onFocusChange = { writing = it },
+                                    )
+                                },
+                                before = {
+                                    StudioInnerPill(
+                                        CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
+                                        { open(CreateSheet.MODEL) }, description = "选择模型",
+                                    )
+                                },
+                                mover = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
+                                extra = {
+                                    if (costLabel != null && uiState.validationError.isEmpty()) {
+                                        Text(costLabel, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
+                                    }
+                                },
+                                send = send,
+                            )
+                        } else {
+                            // Upscaling and multi-frame stories have no single prompt: show the price and one button.
+                            StudioComposerFrame(
+                                expanded = false,
+                                leading = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
+                                field = {
+                                    Text(
+                                        costLabel?.let { "预计 $it" } ?: "暂无报价",
+                                        style = MaterialTheme.typography.bodyLarge, color = colors.muted, maxLines = 1,
+                                    )
+                                },
+                                send = {
+                                    StudioPillButton(
+                                        when {
+                                            uiState.isSubmitting -> "提交中…"
+                                            uiState.isUploadingAny -> "上传中…"
+                                            taskType == AgentTaskType.IMAGE_UPSCALE.raw -> "开始放大"
+                                            else -> "开始生成"
+                                        },
+                                        submit, enabled = uiState.canSubmit, height = 36.dp,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -585,17 +581,13 @@ private fun CreateHero(userName: String, pills: @Composable () -> Unit) {
         val roomy = maxHeight > 210.dp
         val showGreeting = maxHeight > 130.dp
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (showGreeting) {
-                if (roomy) {
-                    StudioLogo(size = 44.dp)
-                    Spacer(Modifier.height(16.dp))
-                }
+            StudioReveal(Unit.takeIf { roomy }) { Box(Modifier.padding(bottom = 16.dp)) { StudioLogo(size = 44.dp) } }
+            StudioReveal(Unit.takeIf { showGreeting }) {
                 Text(
-                    greeting,
+                    greeting, modifier = Modifier.padding(bottom = 18.dp),
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
                     color = DreaminaTheme.colors.ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(18.dp))
             }
             pills()
         }
@@ -642,14 +634,10 @@ private fun AddMenu(
 
 @Composable
 private fun BoxScope.CreateBanner(message: String?, actionLabel: String?, onAction: () -> Unit, onDismiss: () -> Unit) {
-    var shown by remember { mutableStateOf("") }
-    if (!message.isNullOrBlank()) shown = message
-    AnimatedVisibility(
-        visible = !message.isNullOrBlank(),
-        enter = slideInVertically { -it } + fadeIn(),
-        exit = slideOutVertically { -it } + fadeOut(),
+    // The button stays with its message while the banner leaves.
+    StudioReveal(
+        message?.takeIf { it.isNotBlank() }?.let { it to actionLabel },
         modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        DreaminaFloatingBanner(message = shown, actionLabel = actionLabel, onAction = onAction, onDismiss = onDismiss)
-    }
+        enter = DreaminaTheme.motion.drop, exit = DreaminaTheme.motion.lift,
+    ) { (text, action) -> DreaminaFloatingBanner(message = text, actionLabel = action, onAction = onAction, onDismiss = onDismiss) }
 }

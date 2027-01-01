@@ -8,11 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,13 +41,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,20 +80,22 @@ import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
-import xyz.dreaminastudio.core.designsystem.StudioBackButton
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioCheck
 import xyz.dreaminastudio.core.designsystem.StudioDot
 import xyz.dreaminastudio.core.designsystem.StudioGroup
+import xyz.dreaminastudio.core.designsystem.StudioIconButton
 import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.StudioMenuButton
+import xyz.dreaminastudio.core.designsystem.StudioNavButton
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioReveal
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSearchField
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.designsystem.quietClick
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.model.InspirationCandidate
 import xyz.dreaminastudio.core.model.InspirationIdea
 import xyz.dreaminastudio.core.model.InspirationInsight
@@ -115,6 +116,7 @@ fun InspirationScreen(
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
     val context = LocalContext.current
+    val motion = DreaminaTheme.motion
 
     LaunchedEffect(uiState.bannerMessage) {
         if (uiState.bannerMessage != null) {
@@ -131,14 +133,10 @@ fun InspirationScreen(
         modifier = modifier,
         bigTitle = if (openReport == null) "找灵感" else "拆解报告",
         leading = {
-            when {
-                openReport != null -> StudioBackButton(viewModel::closeReportDetail)
-                onBack != null -> StudioBackButton(onBack)
-                else -> StudioMenuButton()
-            }
+            StudioNavButton(back = if (openReport != null) viewModel::closeReportDetail else onBack)
         },
-        trailing = if (section != InspirationSection.REPORTS) null else {
-            {
+        trailing = {
+            AnimatedVisibility(section == InspirationSection.REPORTS, enter = motion.pop, exit = motion.unpop) {
                 StudioSplitActions(
                     buildList {
                         openReport?.sourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -156,7 +154,7 @@ fun InspirationScreen(
     ) {
         CompositionLocalProvider(LocalStudioFill provides colors.surfaceSoft) {
             Column(Modifier.fillMaxSize().imePadding()) {
-                if (openReport == null) {
+                AnimatedVisibility(openReport == null, enter = motion.unfold, exit = motion.fold) {
                     DreaminaSegmentedControl(
                         options = InspirationSection.entries,
                         selected = section,
@@ -172,55 +170,65 @@ fun InspirationScreen(
                         },
                     )
                 }
-                when (section) {
-                    InspirationSection.SEARCH -> SearchSectionContent(
-                        uiState = uiState,
-                        onQueryChange = viewModel::updateSearchQuery,
-                        onSearch = { viewModel.search() },
-                        onSelectPreset = { preset -> viewModel.search(preset) },
-                        onUseCandidate = viewModel::useCandidateForAnalysis,
-                        onOpenCandidateUrl = { url -> openExternalUrl(context, url) },
-                        onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
-                    )
-
-                    InspirationSection.ANALYZE -> AnalyzeSectionContent(
-                        uiState = uiState,
-                        onUpdateFields = viewModel::updateAnalyzeFields,
-                        onPickLocalVideo = viewModel::uploadLocalVideo,
-                        onClearLocalVideo = viewModel::clearUploadedVideo,
-                        onOpenUrl = { url -> openExternalUrl(context, url) },
-                        onSubmit = viewModel::submitReport,
-                    )
-
-                    InspirationSection.REPORTS -> if (openReport == null) {
-                        ReportsListView(
-                            reports = uiState.reports,
-                            isLoading = uiState.isLoadingReports,
-                            errorMessage = uiState.reportsError,
-                            onOpenReport = viewModel::openReport,
+                val held = remember { mutableStateOf(openReport) }
+                if (openReport != null) held.value = openReport
+                val places = rememberSaveableStateHolder()
+                AnimatedContent(
+                    targetState = section to (openReport != null),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    transitionSpec = {
+                        if (initialState.first == targetState.first) motion.deeper(inwards = targetState.second)
+                        else motion.sideways(forward = targetState.first > initialState.first)
+                    },
+                    label = "section",
+                ) { (shown, inReport) -> places.SaveableStateProvider("$shown $inReport") {
+                    when (shown) {
+                        InspirationSection.SEARCH -> SearchSectionContent(
+                            uiState = uiState,
+                            onQueryChange = viewModel::updateSearchQuery,
+                            onSearch = { viewModel.search() },
+                            onSelectPreset = { preset -> viewModel.search(preset) },
+                            onUseCandidate = viewModel::useCandidateForAnalysis,
+                            onOpenCandidateUrl = { url -> openExternalUrl(context, url) },
                             onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
                         )
-                    } else {
-                        ReportDetailView(
-                            record = openReport,
-                            subTab = uiState.reportSubTab,
-                            onSelectSubTab = viewModel::selectReportSubTab,
-                            onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
-                            onOpenBriefEditor = viewModel::openBriefEditor,
+
+                        InspirationSection.ANALYZE -> AnalyzeSectionContent(
+                            uiState = uiState,
+                            onUpdateFields = viewModel::updateAnalyzeFields,
+                            onPickLocalVideo = viewModel::uploadLocalVideo,
+                            onClearLocalVideo = viewModel::clearUploadedVideo,
+                            onOpenUrl = { url -> openExternalUrl(context, url) },
+                            onSubmit = viewModel::submitReport,
                         )
+
+                        InspirationSection.REPORTS -> if (!inReport) {
+                            ReportsListView(
+                                reports = uiState.reports,
+                                isLoading = uiState.isLoadingReports,
+                                errorMessage = uiState.reportsError,
+                                onOpenReport = viewModel::openReport,
+                                onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
+                            )
+                        } else held.value?.let { record ->
+                            ReportDetailView(
+                                record = record,
+                                subTab = uiState.reportSubTab,
+                                onSelectSubTab = viewModel::selectReportSubTab,
+                                onGoToAnalyze = { viewModel.selectSection(InspirationSection.ANALYZE) },
+                                onOpenBriefEditor = viewModel::openBriefEditor,
+                            )
+                        }
                     }
-                }
+                } }
             }
         }
 
-        AnimatedVisibility(
-            visible = uiState.bannerMessage != null,
+        StudioReveal(
+            uiState.bannerMessage,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-        ) {
-            DreaminaFloatingBanner(message = uiState.bannerMessage.orEmpty(), onDismiss = viewModel::dismissBanner)
-        }
+            enter = motion.rise, exit = motion.sink,
+        ) { DreaminaFloatingBanner(message = it, onDismiss = viewModel::dismissBanner) }
     }
 
     val briefIdea = uiState.selectedIdeaForBrief
@@ -369,6 +377,7 @@ private fun SearchSectionContent(
             items(items = uiState.candidates, key = { it.url }) { candidate ->
                 CandidateCard(
                     candidate = candidate,
+                    modifier = studioItem(),
                     onOpenVideo = { onOpenCandidateUrl(candidate.url) },
                     onAnalyze = { onUseCandidate(candidate) },
                 )
@@ -382,9 +391,10 @@ private fun CandidateCard(
     candidate: InspirationCandidate,
     onOpenVideo: () -> Unit,
     onAnalyze: () -> Unit,
+    modifier: Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    DreaminaCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+    DreaminaCard(modifier = modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
         Text(
             text = candidate.title.ifBlank { "未命名 B 站视频" },
             style = MaterialTheme.typography.bodyLarge,
@@ -461,9 +471,7 @@ private fun AnalyzeSectionContent(
                 singleLine = false,
                 trailingIcon = if (uiState.sourceUrlInput.isEmpty()) null else {
                     {
-                        IconButton(onClick = { onUpdateFields("", null, null, null, null, null) }) {
-                            Icon(StudioIcons.Close, "清空链接", modifier = Modifier.size(18.dp), tint = colors.muted)
-                        }
+                        StudioIconButton(StudioIcons.Close, "清空链接", { onUpdateFields("", null, null, null, null, null) }, iconSize = 18.dp)
                     }
                 },
                 supportingText = if (uiState.sourceUrlInput.isNotBlank() && uiState.extractedUrlPreview == null) {
@@ -612,9 +620,7 @@ private fun UploadedVideoCard(
                     color = if (error != null) colors.dangerInk else colors.muted,
                 )
             }
-            IconButton(onClick = onRemove) {
-                Icon(StudioIcons.Close, "移除参考视频", modifier = Modifier.size(18.dp), tint = colors.muted)
-            }
+            StudioIconButton(StudioIcons.Close, "移除参考视频", onRemove, iconSize = 18.dp)
         }
         if (item.isUploading) {
             Spacer(Modifier.height(6.dp))
@@ -657,18 +663,18 @@ private fun ReportsListView(
             }
         } else {
             item { Box(Modifier.padding(bottom = 6.dp)) { Heading("最近拆解") } }
-            items(items = reports, key = { it.id }) { record -> ReportRow(record) { onOpenReport(record.id) } }
+            items(items = reports, key = { it.id }) { record -> ReportRow(record, studioItem()) { onOpenReport(record.id) } }
         }
     }
 }
 
 @Composable
-private fun ReportRow(record: InspirationReportRecord, onClick: () -> Unit) {
+private fun ReportRow(record: InspirationReportRecord, modifier: Modifier, onClick: () -> Unit) {
     val colors = DreaminaTheme.colors
     val pending = InspirationBriefBuilder.isReportPending(record.status)
     val failed = record.status == "failed"
     Column(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).quietClick(onClick)
+        modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).quietClick(onClick)
             .heightIn(min = 60.dp).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.Center,
     ) {

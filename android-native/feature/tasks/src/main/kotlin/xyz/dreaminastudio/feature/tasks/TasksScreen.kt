@@ -1,14 +1,12 @@
 package xyz.dreaminastudio.feature.tasks
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +20,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemScope
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -48,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -60,22 +59,22 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
-import xyz.dreaminastudio.core.designsystem.StudioBackButton
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioFab
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioMenu
-import xyz.dreaminastudio.core.designsystem.StudioMenuButton
 import xyz.dreaminastudio.core.designsystem.StudioMenuDivider
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
+import xyz.dreaminastudio.core.designsystem.StudioNavButton
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSearchField
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
+import xyz.dreaminastudio.core.designsystem.StudioSwap
 import xyz.dreaminastudio.core.designsystem.StudioTabBarHeight
 import xyz.dreaminastudio.core.designsystem.studioFadeBehindTabBar
 import xyz.dreaminastudio.core.designsystem.studioItem
@@ -95,7 +94,7 @@ fun TasksScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
 
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(uiState.inFlightRuns.isNotEmpty()) {
@@ -121,7 +120,8 @@ fun TasksScreen(
     }
 
     val historyGrid = rememberLazyStaggeredGridState()
-    val gridState = if (uiState.openedGroupKey == null) historyGrid else rememberLazyStaggeredGridState()
+    val groupGrid = remember(uiState.openedGroupKey ?: "") { LazyStaggeredGridState() }
+    val gridState = if (uiState.openedGroupKey == null) historyGrid else groupGrid
     val shouldLoadMore by remember(gridState) {
         derivedStateOf {
             val layoutInfo = gridState.layoutInfo
@@ -186,14 +186,20 @@ fun TasksScreen(
             else -> "任务"
         },
         leading = {
-            when {
-                openedKey != null -> StudioBackButton(viewModel::closeGroup)
-                showSearch -> StudioBackButton(closeSearch)
-                else -> StudioMenuButton()
-            }
+            StudioNavButton(
+                back = when {
+                    openedKey != null -> viewModel::closeGroup
+                    showSearch -> closeSearch
+                    else -> null
+                },
+            )
         },
-        center = if (!showSearch) null else {
-            {
+        center = {
+            AnimatedVisibility(
+                visible = showSearch,
+                enter = if (motion.on) fadeIn(motion.appear()) + slideInHorizontally(motion.page(IntOffset.VisibilityThreshold)) { it / 6 } else EnterTransition.None,
+                exit = motion.hide,
+            ) {
                 val focus = LocalFocusManager.current
                 StudioSearchField(
                     query = uiState.searchQuery,
@@ -206,25 +212,27 @@ fun TasksScreen(
             }
         },
         trailing = {
-            if (openedKey != null) {
-                GroupMenuButton(
-                    kind = groupKind,
-                    isSystem = groupIsSystem,
-                    onOpenConversation = if (groupConversation != null && onOpenDirectorConversation != null) {
-                        { onOpenDirectorConversation(groupConversation) }
-                    } else null,
-                    onRename = { renameTarget = openedKey to groupTitle },
-                    onDelete = { deleteFolderTarget = openedKey to groupTitle },
-                    onRefresh = viewModel::refresh,
-                )
-            } else {
-                GalleryActions(
-                    state = uiState,
-                    showSearch = !showSearch,
-                    onSearch = { searching = true },
-                    onSelectCategory = viewModel::setCategory,
-                    onRefresh = viewModel::refresh,
-                )
+            StudioSwap(openedKey to showSearch, contentAlignment = Alignment.CenterEnd) { (opened, search) ->
+                if (opened != null) {
+                    GroupMenuButton(
+                        kind = groupKind,
+                        isSystem = groupIsSystem,
+                        onOpenConversation = if (groupConversation != null && onOpenDirectorConversation != null) {
+                            { onOpenDirectorConversation(groupConversation) }
+                        } else null,
+                        onRename = { renameTarget = opened to groupTitle },
+                        onDelete = { deleteFolderTarget = opened to groupTitle },
+                        onRefresh = viewModel::refresh,
+                    )
+                } else {
+                    GalleryActions(
+                        state = uiState,
+                        showSearch = !search,
+                        onSearch = { searching = true },
+                        onSelectCategory = viewModel::setCategory,
+                        onRefresh = viewModel::refresh,
+                    )
+                }
             }
         },
     ) {
@@ -234,176 +242,185 @@ fun TasksScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             CompositionLocalProvider(LocalStudioFill provides colors.surfaceSoft) {
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Adaptive(136.dp),
-                    state = gridState,
-                    modifier = Modifier.fillMaxSize().studioFadeBehindTabBar(),
-                    contentPadding = PaddingValues(
-                        start = StudioMetrics.PageMargin,
-                        end = StudioMetrics.PageMargin,
-                        top = 16.dp,
-                        bottom = listBottom + if (showFab) 72.dp else 0.dp,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalItemSpacing = 0.dp,
-                ) {
-                    if (openedKey == null) {
-                        item(key = "browse_mode", span = StaggeredGridItemSpan.FullLine) {
-                            DreaminaSegmentedControl(
-                                options = GalleryBrowseMode.entries,
-                                selected = uiState.browseMode,
-                                label = { it.label },
-                                onSelect = viewModel::setBrowseMode,
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                            )
-                        }
-                    }
-
-                    if (!uiState.errorMessage.isNullOrBlank()) {
-                        item(key = "error_banner", span = StaggeredGridItemSpan.FullLine) {
-                            StudioNote(
-                                text = uiState.errorMessage.orEmpty(),
-                                modifier = Modifier.padding(bottom = 12.dp),
-                                tone = BadgeTone.Danger,
-                                onClose = viewModel::dismissError,
-                            )
-                        }
-                    }
-
-                    if (uiState.inFlightRuns.isNotEmpty() && openedKey == null) {
-                        item(key = "inflight_header", span = StaggeredGridItemSpan.FullLine) {
-                            GalleryHeading("进行中 ${uiState.inFlightRuns.size}", studioItem())
-                        }
-                        itemsIndexed(
-                            items = uiState.inFlightRuns,
-                            key = { _, run -> "inflight_${run.id}" },
-                            span = { _, _ -> StaggeredGridItemSpan.FullLine },
-                        ) { index, run ->
-                            val last = index == uiState.inFlightRuns.lastIndex
-                            InFlightTaskCard(
-                                run = run,
-                                modifier = studioItem()
-                                    .padding(bottom = if (last) 10.dp else StudioMetrics.CardGap),
-                                shape = studioRowShape(index, uiState.inFlightRuns.size),
-                                contract = uiState.contractState.contract,
-                                nowEpochMs = nowEpochMs,
-                                onCancel = { viewModel.cancelRun(run.id) },
-                                onManageRetry = { viewModel.openViewer(run) },
-                            )
-                        }
-                    }
-
-                    if (openedKey != null) {
-                        item(key = "opened_group_count", span = StaggeredGridItemSpan.FullLine) {
-                            val count = groupDetail?.total ?: groupDetail?.runs?.size ?: 0
-                            GalleryHeading("${if (groupKind == "director") "AI 导演" else "文件夹"} · $count 件作品")
-                        }
-                        if (uiState.isLoadingGroupDetail && groupDetail == null) {
-                            items(4, key = { "group_shimmer_$it" }) { idx ->
-                                ArtworkPlaceholder(if (idx % 2 == 0) 0.78f else 1.2f)
-                            }
-                        } else if (openedGroupRuns.isEmpty()) {
-                            item(key = "group_empty", span = StaggeredGridItemSpan.FullLine) {
-                                GalleryEmpty(
-                                    icon = StudioIcons.Folder,
-                                    title = "这里还没有作品",
-                                    subtitle = if (groupKind == "director") "此对话还没有生成作品。" else "还没有作品归档到这里。",
-                                    actionLabel = "返回文件夹",
-                                    onAction = viewModel::closeGroup,
+                AnimatedContent(
+                    targetState = openedKey, modifier = Modifier.fillMaxSize(),
+                    transitionSpec = { motion.deeper(inwards = targetState != null) }, label = "folder",
+                ) { opened ->
+                    // On its way out a folder keeps showing what it held.
+                    val held = remember { mutableStateOf(groupDetail to openedGroupRuns) }
+                    if (opened == openedKey) held.value = groupDetail to openedGroupRuns
+                    val (shownDetail, shownRuns) = held.value
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Adaptive(136.dp),
+                        state = if (opened == null) historyGrid else groupGrid,
+                        modifier = Modifier.fillMaxSize().studioFadeBehindTabBar(),
+                        contentPadding = PaddingValues(
+                            start = StudioMetrics.PageMargin,
+                            end = StudioMetrics.PageMargin,
+                            top = 16.dp,
+                            bottom = listBottom + if (showFab) 72.dp else 0.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalItemSpacing = 0.dp,
+                    ) {
+                        if (opened == null) {
+                            item(key = "browse_mode", span = StaggeredGridItemSpan.FullLine) {
+                                DreaminaSegmentedControl(
+                                    options = GalleryBrowseMode.entries,
+                                    selected = uiState.browseMode,
+                                    label = { it.label },
+                                    onSelect = viewModel::setBrowseMode,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                                 )
                             }
-                        } else {
-                            items(items = openedGroupRuns, key = { "group_run_${it.id}" }) { run ->
-                                ArtworkGalleryCard(
+                        }
+
+                        if (!uiState.errorMessage.isNullOrBlank()) {
+                            item(key = "error_banner", span = StaggeredGridItemSpan.FullLine) {
+                                StudioNote(
+                                    text = uiState.errorMessage.orEmpty(),
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    tone = BadgeTone.Danger,
+                                    onClose = viewModel::dismissError,
+                                )
+                            }
+                        }
+
+                        if (uiState.inFlightRuns.isNotEmpty() && opened == null) {
+                            item(key = "inflight_header", span = StaggeredGridItemSpan.FullLine) {
+                                GalleryHeading("进行中 ${uiState.inFlightRuns.size}", studioItem())
+                            }
+                            itemsIndexed(
+                                items = uiState.inFlightRuns,
+                                key = { _, run -> "inflight_${run.id}" },
+                                span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                            ) { index, run ->
+                                val last = index == uiState.inFlightRuns.lastIndex
+                                InFlightTaskCard(
                                     run = run,
-                                    modifier = studioItem().padding(bottom = 16.dp),
+                                    modifier = studioItem()
+                                        .padding(bottom = if (last) 10.dp else StudioMetrics.CardGap),
+                                    shape = studioRowShape(index, uiState.inFlightRuns.size),
                                     contract = uiState.contractState.contract,
-                                    serverConfig = serverConfig,
-                                    onClick = { viewModel.openViewer(run) },
+                                    nowEpochMs = nowEpochMs,
+                                    onCancel = { viewModel.cancelRun(run.id) },
+                                    onManageRetry = { viewModel.openViewer(run) },
                                 )
                             }
                         }
-                    } else if (uiState.browseMode == GalleryBrowseMode.ARTWORKS) {
-                        if (uiState.isLoadingHistory && uiState.galleryRuns.isEmpty()) {
-                            items(6, key = { "wall_shimmer_$it" }) { idx ->
-                                ArtworkPlaceholder(if (idx % 3 == 0) 0.72f else if (idx % 2 == 0) 1.0f else 1.33f)
+
+                        if (opened != null) {
+                            item(key = "opened_group_count", span = StaggeredGridItemSpan.FullLine) {
+                                val count = shownDetail?.total ?: shownDetail?.runs?.size ?: 0
+                                GalleryHeading("${if (groupKind == "director") "AI 导演" else "文件夹"} · $count 件作品")
                             }
-                        } else if (uiState.galleryRuns.isEmpty()) {
-                            item(key = "artworks_empty", span = StaggeredGridItemSpan.FullLine) {
-                                GalleryEmpty(
-                                    icon = if (hasFilter) StudioIcons.Search else StudioIcons.Image,
-                                    title = if (hasFilter) "没有匹配的作品" else "还没有作品",
-                                    subtitle = when {
-                                        hasFilter -> "换个关键词或清除筛选条件。"
-                                        uiState.inFlightRuns.isNotEmpty() -> "任务完成后，作品会显示在这里。"
-                                        else -> "生成的图片和视频会显示在这里。"
-                                    },
-                                    actionLabel = if (hasFilter) "清除筛选" else "去创作",
-                                    onAction = if (hasFilter) clearFilters else onNavigateToCreate,
-                                )
-                            }
-                        } else {
-                            item(key = "artworks_header", span = StaggeredGridItemSpan.FullLine) {
-                                val category = GalleryCategory.entries.firstOrNull { it.raw == uiState.selectedCategory }
-                                    ?: GalleryCategory.ALL
-                                GalleryHeading(if (category == GalleryCategory.ALL) "全部作品" else category.label)
-                            }
-                            items(items = uiState.galleryRuns, key = { "artwork_${it.id}" }) { run ->
-                                ArtworkGalleryCard(
-                                    run = run,
-                                    modifier = studioItem().padding(bottom = 16.dp),
-                                    contract = uiState.contractState.contract,
-                                    serverConfig = serverConfig,
-                                    onClick = { viewModel.openViewer(run) },
-                                )
-                            }
-                            if (uiState.nextCursor != null) {
-                                item(key = "load_more_artworks", span = StaggeredGridItemSpan.FullLine) {
-                                    LoadMoreFooter(isLoading = uiState.isLoadingMore, onLoadMore = viewModel::loadMoreHistory)
+                            if (shownDetail == null && (uiState.isLoadingGroupDetail || opened != openedKey)) {
+                                items(4, key = { "group_shimmer_$it" }) { idx ->
+                                    ArtworkPlaceholder(if (idx % 2 == 0) 0.78f else 1.2f)
+                                }
+                            } else if (shownRuns.isEmpty()) {
+                                item(key = "group_empty", span = StaggeredGridItemSpan.FullLine) {
+                                    GalleryEmpty(
+                                        icon = StudioIcons.Folder,
+                                        title = "这里还没有作品",
+                                        subtitle = if (groupKind == "director") "此对话还没有生成作品。" else "还没有作品归档到这里。",
+                                        actionLabel = "返回文件夹",
+                                        onAction = viewModel::closeGroup,
+                                    )
+                                }
+                            } else {
+                                items(items = shownRuns, key = { "group_run_${it.id}" }) { run ->
+                                    ArtworkGalleryCard(
+                                        run = run,
+                                        modifier = studioItem().padding(bottom = 16.dp),
+                                        contract = uiState.contractState.contract,
+                                        serverConfig = serverConfig,
+                                        onClick = { viewModel.openViewer(run) },
+                                    )
                                 }
                             }
-                        }
-                    } else {
-                        if (uiState.isLoadingHistory && uiState.historyGroups.isEmpty()) {
-                            items(
-                                count = 5,
-                                key = { "folder_shimmer_$it" },
-                                span = { StaggeredGridItemSpan.FullLine },
-                            ) {
-                                DreaminaShimmerBox(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 15.dp).fillMaxWidth().height(18.dp),
-                                    shape = CircleShape,
-                                )
-                            }
-                        } else if (uiState.historyGroups.isEmpty()) {
-                            item(key = "folders_empty", span = StaggeredGridItemSpan.FullLine) {
-                                GalleryEmpty(
-                                    icon = StudioIcons.Folder,
-                                    title = if (hasFilter) "没有匹配的分组" else "还没有文件夹",
-                                    subtitle = if (hasFilter) "换个关键词或清除筛选条件。" else "按项目整理作品。",
-                                    actionLabel = if (hasFilter) "清除筛选" else null,
-                                    onAction = clearFilters,
-                                )
+                        } else if (uiState.browseMode == GalleryBrowseMode.ARTWORKS) {
+                            if (uiState.isLoadingHistory && uiState.galleryRuns.isEmpty()) {
+                                items(6, key = { "wall_shimmer_$it" }) { idx ->
+                                    ArtworkPlaceholder(if (idx % 3 == 0) 0.72f else if (idx % 2 == 0) 1.0f else 1.33f)
+                                }
+                            } else if (uiState.galleryRuns.isEmpty()) {
+                                item(key = "artworks_empty", span = StaggeredGridItemSpan.FullLine) {
+                                    GalleryEmpty(
+                                        icon = if (hasFilter) StudioIcons.Search else StudioIcons.Image,
+                                        title = if (hasFilter) "没有匹配的作品" else "还没有作品",
+                                        subtitle = when {
+                                            hasFilter -> "换个关键词或清除筛选条件。"
+                                            uiState.inFlightRuns.isNotEmpty() -> "任务完成后，作品会显示在这里。"
+                                            else -> "生成的图片和视频会显示在这里。"
+                                        },
+                                        actionLabel = if (hasFilter) "清除筛选" else "去创作",
+                                        onAction = if (hasFilter) clearFilters else onNavigateToCreate,
+                                    )
+                                }
+                            } else {
+                                item(key = "artworks_header", span = StaggeredGridItemSpan.FullLine) {
+                                    val category = GalleryCategory.entries.firstOrNull { it.raw == uiState.selectedCategory }
+                                        ?: GalleryCategory.ALL
+                                    GalleryHeading(if (category == GalleryCategory.ALL) "全部作品" else category.label, studioItem())
+                                }
+                                items(items = uiState.galleryRuns, key = { "artwork_${it.id}" }) { run ->
+                                    ArtworkGalleryCard(
+                                        run = run,
+                                        modifier = studioItem().padding(bottom = 16.dp),
+                                        contract = uiState.contractState.contract,
+                                        serverConfig = serverConfig,
+                                        onClick = { viewModel.openViewer(run) },
+                                    )
+                                }
+                                if (uiState.nextCursor != null) {
+                                    item(key = "load_more_artworks", span = StaggeredGridItemSpan.FullLine) {
+                                        LoadMoreFooter(isLoading = uiState.isLoadingMore, onLoadMore = viewModel::loadMoreHistory)
+                                    }
+                                }
                             }
                         } else {
-                            item(key = "folders_header", span = StaggeredGridItemSpan.FullLine) { GalleryHeading("全部文件夹") }
-                            items(
-                                items = uiState.historyGroups,
-                                key = { "group_${it.id}" },
-                                span = { StaggeredGridItemSpan.FullLine },
-                            ) { group ->
-                                HistoryGroupRow(
-                                    group = group,
-                                    modifier = studioItem(),
-                                    onOpen = { viewModel.openGroup(group.id) },
-                                    onRename = { renameTarget = group.id to group.title },
-                                    onDeleteFolder = { deleteFolderTarget = group.id to group.title },
-                                    onOpenDirectorConversation = onOpenDirectorConversation,
-                                )
-                            }
-                            if (uiState.nextCursor != null) {
-                                item(key = "load_more_folders", span = StaggeredGridItemSpan.FullLine) {
-                                    LoadMoreFooter(isLoading = uiState.isLoadingMore, onLoadMore = viewModel::loadMoreHistory)
+                            if (uiState.isLoadingHistory && uiState.historyGroups.isEmpty()) {
+                                items(
+                                    count = 5,
+                                    key = { "folder_shimmer_$it" },
+                                    span = { StaggeredGridItemSpan.FullLine },
+                                ) {
+                                    DreaminaShimmerBox(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 15.dp).fillMaxWidth().height(18.dp),
+                                        shape = CircleShape,
+                                    )
+                                }
+                            } else if (uiState.historyGroups.isEmpty()) {
+                                item(key = "folders_empty", span = StaggeredGridItemSpan.FullLine) {
+                                    GalleryEmpty(
+                                        icon = StudioIcons.Folder,
+                                        title = if (hasFilter) "没有匹配的分组" else "还没有文件夹",
+                                        subtitle = if (hasFilter) "换个关键词或清除筛选条件。" else "按项目整理作品。",
+                                        actionLabel = if (hasFilter) "清除筛选" else null,
+                                        onAction = clearFilters,
+                                    )
+                                }
+                            } else {
+                                item(key = "folders_header", span = StaggeredGridItemSpan.FullLine) { GalleryHeading("全部文件夹", studioItem()) }
+                                items(
+                                    items = uiState.historyGroups,
+                                    key = { "group_${it.id}" },
+                                    span = { StaggeredGridItemSpan.FullLine },
+                                ) { group ->
+                                    HistoryGroupRow(
+                                        group = group,
+                                        modifier = studioItem(),
+                                        onOpen = { viewModel.openGroup(group.id) },
+                                        onRename = { renameTarget = group.id to group.title },
+                                        onDeleteFolder = { deleteFolderTarget = group.id to group.title },
+                                        onOpenDirectorConversation = onOpenDirectorConversation,
+                                    )
+                                }
+                                if (uiState.nextCursor != null) {
+                                    item(key = "load_more_folders", span = StaggeredGridItemSpan.FullLine) {
+                                        LoadMoreFooter(isLoading = uiState.isLoadingMore, onLoadMore = viewModel::loadMoreHistory)
+                                    }
                                 }
                             }
                         }
@@ -412,21 +429,16 @@ fun TasksScreen(
             }
         }
 
-
-        if (showFab) {
-            StudioFab(
-                text = "新建文件夹",
-                icon = StudioIcons.Add,
-                onClick = { showCreateFolderSheet = true },
-                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
-                    .padding(end = StudioMetrics.PageMargin, bottom = StudioTabBarHeight + StudioMetrics.FabAbove),
-            )
-        }
+        AnimatedVisibility(
+            visible = showFab, enter = motion.rise, exit = motion.sink,
+            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                .padding(end = StudioMetrics.PageMargin, bottom = StudioTabBarHeight + StudioMetrics.FabAbove),
+        ) { StudioFab("新建文件夹", StudioIcons.Add, { showCreateFolderSheet = true }) }
 
         AnimatedVisibility(
             visible = !uiState.bannerMessage.isNullOrBlank() && uiState.viewerState == null,
-            enter = if (motion) fadeIn() + slideInVertically { it / 2 } else EnterTransition.None,
-            exit = if (motion) fadeOut() + slideOutVertically { it / 2 } else ExitTransition.None,
+            enter = motion.rise,
+            exit = motion.sink,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()

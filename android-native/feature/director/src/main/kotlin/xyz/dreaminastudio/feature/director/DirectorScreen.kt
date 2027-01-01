@@ -3,17 +3,11 @@ package xyz.dreaminastudio.feature.director
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +42,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,13 +88,19 @@ import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioPicture
+import xyz.dreaminastudio.core.designsystem.StudioReveal
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
+import xyz.dreaminastudio.core.designsystem.StudioSwap
+import xyz.dreaminastudio.core.designsystem.StudioSwapIcon
 import xyz.dreaminastudio.core.designsystem.StudioTap
+import xyz.dreaminastudio.core.designsystem.StudioTurnArrow
 import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioAboveTabBar
+import xyz.dreaminastudio.core.designsystem.studioArrive
 import xyz.dreaminastudio.core.designsystem.studioFadeOut
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorMessageTextParser
@@ -144,32 +144,9 @@ fun DirectorScreen(
         }
     }
 
+    val motion = DreaminaTheme.motion
     val listState = rememberLazyListState()
-    val isNearBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount <= 2 || lastVisible >= info.totalItemsCount - 2
-        }
-    }
-
-    val lastMsgSignature = remember(uiState.messages, uiState.isStreaming, uiState.directorWorking) {
-        val last = uiState.messages.lastOrNull()
-        val lastLen = last?.parts?.sumOf { part ->
-            when (part) {
-                is DirectorMessagePart.Text -> part.text.length
-                is DirectorMessagePart.Reasoning -> part.text.length
-                is DirectorMessagePart.ToolCall -> part.state.length + (part.output?.toString()?.length ?: 0)
-            }
-        } ?: 0
-        "${uiState.messages.size}:$lastLen:${uiState.isStreaming}:${uiState.directorWorking}"
-    }
-
-    LaunchedEffect(lastMsgSignature) {
-        if (uiState.messages.isNotEmpty() && isNearBottom) {
-            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
-        }
-    }
+    val following = rememberFollowEnd(listState, uiState.messages)
 
     val pinnedPlanView = uiState.pinnedPlanActionId?.let { uiState.actionViews[it] }
         ?.takeIf { !uiState.isLoadingConversation && it.kind == "generation_plan" }
@@ -201,111 +178,122 @@ fun DirectorScreen(
         },
     ) {
         Column(Modifier.fillMaxSize().studioAboveTabBar()) {
-            if (uiState.directorWorking || uiState.isFollowing) {
-                FollowingRow(uiState.directorWorking, uiState.isStoppingRetries, viewModel::stopConversationRetries)
+            StudioReveal(uiState.directorWorking.takeIf { it || uiState.isFollowing }) { working ->
+                FollowingRow(working, uiState.isStoppingRetries, viewModel::stopConversationRetries)
             }
-            if (pinnedPlanView != null && uiState.messages.isNotEmpty()) {
-                val planIndex = remember(uiState.messages, pinnedPlanView.actionId) {
-                    uiState.messages.indexOfFirst { msg ->
-                        msg.parts.any { part ->
-                            part is DirectorMessagePart.ToolCall &&
-                                ((part.output as? JsonObject)?.get("actionId") as? JsonPrimitive)?.contentOrNull == pinnedPlanView.actionId
-                        }
-                    }
-                }
+            StudioReveal(pinnedPlanView.takeIf { uiState.messages.isNotEmpty() }) { plan ->
                 PinnedPlanBanner(
-                    plan = pinnedPlanView,
-                    onJumpToPlan = { if (planIndex >= 0) scope.launch { listState.animateScrollToItem(planIndex) } },
+                    plan = plan,
+                    onJumpToPlan = {
+                        val planIndex = uiState.messages.indexOfFirst { msg ->
+                            msg.parts.any { part ->
+                                part is DirectorMessagePart.ToolCall &&
+                                    ((part.output as? JsonObject)?.get("actionId") as? JsonPrimitive)?.contentOrNull == plan.actionId
+                            }
+                        }
+                        if (planIndex >= 0) {
+                            following.stop()
+                            scope.launch { listState.animateScrollToItem(planIndex) }
+                        }
+                    },
                 )
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    uiState.isLoadingConversation -> CircularProgressIndicator(
-                        modifier = Modifier.align(Alignment.Center).size(22.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.muted,
-                    )
-
-                    uiState.messages.isEmpty() -> DirectorWelcomeState(
-                        onSelectStarter = viewModel::applyStarter,
-                        onQuickSend = { viewModel.sendMessage(overrideText = it) },
-                    )
-
-                    else -> LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().studioFadeOut(clear = 6.dp, fade = 20.dp),
-                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
-                    ) {
-                        items(items = uiState.messages, key = { it.id }) { message ->
-                            DirectorMessageItem(
-                                message = message,
-                                settled = !uiState.isStreaming || message.id != uiState.messages.last().id,
-                                serverConfig = serverConfig,
-                                actionViews = uiState.actionViews,
-                                busyActionIds = uiState.busyActionIds,
-                                actionErrors = uiState.actionErrors,
-                                onFillPrompt = onFillPrompt,
-                                onOpenShotInCreate = onOpenShotInCreate,
-                                onOpenRun = onOpenRun,
-                                onApproveAction = viewModel::approveAction,
-                                onDismissAction = viewModel::dismissAction,
-                                onToggleAutopilot = viewModel::toggleAutopilot,
-                                onEditShot = viewModel::openShotEditor,
-                                onOpenTakes = viewModel::openShotTakes,
-                                onPreviewImage = { previewImageUrl = it },
-                            )
+                val stage = when {
+                    uiState.isLoadingConversation -> DirectorStage.Loading
+                    uiState.messages.isEmpty() -> DirectorStage.Welcome
+                    else -> DirectorStage.Talk
+                }
+                StudioSwap(stage, Modifier.fillMaxSize()) { shown ->
+                    when (shown) {
+                        DirectorStage.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.muted)
                         }
 
-                        if (uiState.isStreaming && shouldShowTypingIndicator(uiState.messages)) {
-                            item(key = "streaming-typing") { DirectorTypingIndicator(label = "正在构思…") }
-                        }
-                        if (uiState.directorWorking && !uiState.isStreaming) {
-                            item(key = "director-working") { DirectorTypingIndicator(label = "正在根据生成结果处理…") }
-                        }
-                        if (!uiState.errorMessage.isNullOrBlank()) {
-                            item(key = "stream-error") {
-                                StudioNote(uiState.errorMessage!!, tone = BadgeTone.Danger, onClose = viewModel::clearError)
+                        DirectorStage.Welcome -> DirectorWelcomeState(
+                            onSelectStarter = viewModel::applyStarter,
+                            onQuickSend = { viewModel.sendMessage(overrideText = it) },
+                        )
+
+                        DirectorStage.Talk -> {
+                            // A conversation on its way out keeps showing what it held.
+                            val held = remember { mutableStateOf(uiState.messages) }
+                            if (uiState.messages.isNotEmpty()) held.value = uiState.messages
+                            val messages = held.value
+                            // Messages that come in from now on settle into place; the ones already there just show.
+                            val known = remember { intArrayOf(if (uiState.isStreaming && messages.size <= 2) 0 else messages.size) }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().studioFadeOut(clear = 6.dp, fade = 20.dp),
+                                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(24.dp),
+                            ) {
+                                itemsIndexed(items = messages, key = { _, message -> message.id }) { index, message ->
+                                    val fresh = remember { index >= known[0] }
+                                    LaunchedEffect(Unit) { known[0] = maxOf(known[0], index + 1) }
+                                    DirectorMessageItem(
+                                        message = message,
+                                        modifier = Modifier.studioArrive(enabled = fresh, rise = if (message.role == "user") 18.dp else 8.dp),
+                                        settled = !uiState.isStreaming || message.id != messages.last().id,
+                                        serverConfig = serverConfig,
+                                        actionViews = uiState.actionViews,
+                                        busyActionIds = uiState.busyActionIds,
+                                        actionErrors = uiState.actionErrors,
+                                        onFillPrompt = onFillPrompt,
+                                        onOpenShotInCreate = onOpenShotInCreate,
+                                        onOpenRun = onOpenRun,
+                                        onApproveAction = viewModel::approveAction,
+                                        onDismissAction = viewModel::dismissAction,
+                                        onToggleAutopilot = viewModel::toggleAutopilot,
+                                        onEditShot = viewModel::openShotEditor,
+                                        onOpenTakes = viewModel::openShotTakes,
+                                        onPreviewImage = { previewImageUrl = it },
+                                    )
+                                }
+
+                                if (uiState.isStreaming && shouldShowTypingIndicator(messages)) {
+                                    item(key = "streaming-typing") { DirectorTypingIndicator(label = "正在构思…", modifier = studioItem()) }
+                                }
+                                if (uiState.directorWorking && !uiState.isStreaming) {
+                                    item(key = "director-working") { DirectorTypingIndicator(label = "正在根据生成结果处理…", modifier = studioItem()) }
+                                }
+                                if (!uiState.errorMessage.isNullOrBlank()) {
+                                    item(key = "stream-error") {
+                                        StudioNote(uiState.errorMessage!!, modifier = studioItem(), tone = BadgeTone.Danger, onClose = viewModel::clearError)
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = uiState.messages.isNotEmpty() && !isNearBottom,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    visible = stage == DirectorStage.Talk && !following.atEnd,
+                    enter = motion.pop,
+                    exit = motion.unpop,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
                 ) {
                     StudioRoundButton(
                         StudioIcons.ArrowDown, "回到底部",
-                        {
-                            scope.launch {
-                                listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
-                            }
-                        },
+                        { scope.launch { following.resume() } },
                         container = colors.surfaceElevated, outlined = true, size = 40.dp, iconSize = 18.dp,
                     )
                 }
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = uiState.bannerMessage != null,
-                    enter = fadeIn() + slideInVertically { -it / 2 },
-                    exit = fadeOut() + slideOutVertically { -it / 2 },
+                StudioReveal(
+                    uiState.bannerMessage, enter = motion.drop, exit = motion.lift,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp),
-                ) {
-                    uiState.bannerMessage?.let { DreaminaFloatingBanner(message = it, onDismiss = viewModel::clearBanner) }
-                }
+                ) { DreaminaFloatingBanner(message = it, onDismiss = viewModel::clearBanner) }
             }
 
-            if (uiState.messages.isEmpty() && !uiState.errorMessage.isNullOrBlank()) {
+            StudioReveal(uiState.errorMessage.takeIf { uiState.messages.isEmpty() && !it.isNullOrBlank() }) { message ->
                 StudioNote(
-                    uiState.errorMessage!!, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    message, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                     tone = BadgeTone.Danger, onClose = viewModel::clearError,
                 )
             }
-            if (uiState.heldDraft != null && !uiState.isStreaming) {
+            StudioReveal(Unit.takeIf { uiState.heldDraft != null && !uiState.isStreaming }) {
                 StudioNote(
                     "上一条没有收到完整回复，已为你保留。",
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
@@ -529,6 +517,7 @@ private fun DirectorWelcomeState(
 @Composable
 private fun DirectorMessageItem(
     message: DirectorUiMessage,
+    modifier: Modifier,
     settled: Boolean,
     serverConfig: ServerConfig,
     actionViews: Map<String, StudioActionView>,
@@ -550,7 +539,7 @@ private fun DirectorMessageItem(
             .joinToString("\n") { it.text }
         val notice = remember(rawText) { DirectorMessageTextParser.parseNotice(rawText) }
         if (notice != null) {
-            NoticeMessageCard(notice = notice)
+            Box(modifier) { NoticeMessageCard(notice = notice) }
             return
         }
         val parsed = remember(rawText) { DirectorMessageTextParser.splitAttachments(rawText) }
@@ -558,6 +547,7 @@ private fun DirectorMessageItem(
             (message.referenceIds + parsed.references.map { it.id }).distinct()
         }
         UserMessageBubble(
+            modifier = modifier,
             text = parsed.text,
             referenceIds = refIds,
             serverConfig = serverConfig,
@@ -569,10 +559,10 @@ private fun DirectorMessageItem(
     if (message.role != "assistant") return
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        message.parts.forEach { part ->
+        message.parts.forEachIndexed { index, part ->
             when (part) {
                 is DirectorMessagePart.Reasoning -> {
                     if (part.text.isNotBlank() || part.isStreaming) {
@@ -587,6 +577,7 @@ private fun DirectorMessageItem(
                     if (part.text.isNotBlank()) {
                         DirectorMarkdownText(
                             markdown = part.text,
+                            streaming = !settled && index == message.parts.lastIndex,
                             onFillPrompt = onFillPrompt,
                         )
                     }
@@ -628,7 +619,11 @@ private fun DirectorMessageItem(
             }
         }
         val reply = message.parts.filterIsInstance<DirectorMessagePart.Text>().joinToString("\n\n") { it.text }.trim()
-        if (settled && reply.isNotEmpty()) CopyReplyButton(reply)
+        AnimatedVisibility(
+            visible = settled && reply.isNotEmpty(),
+            // Waits for the last words to surface.
+            enter = fadeIn(DreaminaTheme.motion.appear(320)), exit = DreaminaTheme.motion.hide,
+        ) { CopyReplyButton(reply) }
     }
 }
 
@@ -652,15 +647,13 @@ private fun CopyReplyButton(text: String) {
             .semantics { contentDescription = if (copied) "已复制" else "复制回复" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            if (copied) StudioIcons.Check else StudioIcons.ContentCopy, contentDescription = null,
-            modifier = Modifier.size(18.dp), tint = colors.muted,
-        )
+        StudioSwapIcon(if (copied) StudioIcons.Check else StudioIcons.ContentCopy, 18.dp, colors.muted)
     }
 }
 
 @Composable
 private fun UserMessageBubble(
+    modifier: Modifier,
     text: String,
     referenceIds: List<String>,
     serverConfig: ServerConfig,
@@ -670,7 +663,7 @@ private fun UserMessageBubble(
     val heroes = LocalStudioHeroes.current
 
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterEnd,
     ) {
         Surface(
@@ -766,13 +759,10 @@ private fun QuietDisclosure(
                 Text(label, style = MaterialTheme.typography.bodyMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (expandable) {
-                Icon(
-                    if (expanded) StudioIcons.ExpandLess else StudioIcons.ExpandMore, contentDescription = null,
-                    tint = colors.muted, modifier = Modifier.padding(start = 4.dp).size(16.dp),
-                )
+                StudioTurnArrow(expanded, Modifier.padding(start = 4.dp))
             }
         }
-        AnimatedVisibility(visible = expanded && expandable, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        AnimatedVisibility(visible = expanded && expandable, enter = DreaminaTheme.motion.unfold, exit = DreaminaTheme.motion.fold) {
             Box(
                 Modifier.padding(top = 4.dp).fillMaxWidth().background(colors.surfaceSoft, MaterialTheme.shapes.medium)
                     .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -870,49 +860,38 @@ private fun ToolStepPill(
     }
 }
 
+/** The mark breathes next to what is being worked on, until the reply starts. */
 @Composable
-private fun DirectorTypingIndicator(label: String) {
+private fun DirectorTypingIndicator(label: String, modifier: Modifier = Modifier) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
-
+    val motion = DreaminaTheme.motion
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val wave = if (motion) rememberInfiniteTransition(label = "typingDots") else null
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            repeat(3) { index ->
-                val phase = wave?.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(480, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse,
-                        initialStartOffset = StartOffset(index * 130),
-                    ),
-                    label = "typingDot$index",
-                )
-                Box(
-                    Modifier.size(4.dp).graphicsLayer {
-                        val lift = phase?.value ?: 0f
-                        alpha = if (motion) 0.42f + 0.58f * lift else 1f
-                        translationY = -3.dp.toPx() * lift
-                    }.background(colors.muted, CircleShape),
-                )
-            }
-        }
+        val breath = if (motion.on) {
+            rememberInfiniteTransition(label = "breath").animateFloat(
+                initialValue = 0f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breathAt",
+            )
+        } else null
+        Box(
+            Modifier.graphicsLayer {
+                val at = breath?.value ?: 1f
+                scaleX = 0.84f + 0.16f * at
+                scaleY = scaleX
+                alpha = 0.65f + 0.35f * at
+            },
+        ) { StudioLogo(size = 22.dp) }
         DreaminaShimmerText(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            baseColor = colors.muted,
-            highlightColor = colors.ink,
-            active = motion,
+            text = label, style = MaterialTheme.typography.bodyMedium,
+            baseColor = colors.muted, highlightColor = colors.ink, active = motion.on,
         )
     }
 }
+
+private enum class DirectorStage { Loading, Welcome, Talk }
 
 private fun decodeActionToolOutput(part: DirectorMessagePart.ToolCall): StudioActionView? {
     if (part.state != "output-available" || !DirectorToolLabels.isActionTool(part.toolName)) return null

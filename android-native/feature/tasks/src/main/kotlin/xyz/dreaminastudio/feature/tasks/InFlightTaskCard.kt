@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.feature.tasks
 
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,9 +44,9 @@ fun InFlightTaskCard(
     shape: Shape = MaterialTheme.shapes.medium,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     val liveProgress = CreationEngine.computeLiveProgress(run, nowEpochMs = nowEpochMs)
-    val percentInt = liveProgress.roundToInt().coerceIn(0, 99)
+    val percentInt by animateIntAsState(liveProgress.roundToInt().coerceIn(0, 99), motion.page(), label = "percent")
     val stageLabel = if (run.retryPending) "自动重试排队中" else TasksFormatters.stageLabel(run)
     val meta = listOfNotNull(
         TasksFormatters.modelBadgeLabel(contract, run),
@@ -83,7 +85,7 @@ fun InFlightTaskCard(
             Spacer(Modifier.height(10.dp))
             DreaminaLiveProgressBar(
                 progress = (liveProgress / 100f).coerceIn(0.03f, 0.99f),
-                active = motion,
+                active = motion.on,
                 height = 3.dp,
                 trackColor = colors.line,
             )

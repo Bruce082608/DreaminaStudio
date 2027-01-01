@@ -1,7 +1,9 @@
 package xyz.dreaminastudio.core.designsystem
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -151,22 +154,39 @@ fun StudioPage(
                 )
             }
         }
-        if (bigTitle != null) {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(StudioMetrics.BigTitleHeight).padding(start = 17.dp, end = 17.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = bigTitle,
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        val motion = DreaminaTheme.motion
+        // The title row closes when a page drops its title, for example while searching.
+        val titleRoom by animateDpAsState(
+            if (bigTitle != null) StudioMetrics.BigTitleHeight else StudioMetrics.TopBarBelow, motion.morph(), label = "titleRoom",
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+                val height = titleRoom.roundToPx()
+                val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = StudioMetrics.BigTitleHeight.roundToPx()))
+                layout(constraints.maxWidth, height) { placeable.place(0, height - placeable.height) }
+            },
+        ) {
+            AnimatedContent(
+                targetState = bigTitle,
+                transitionSpec = { motion.through() },
+                label = "title",
+            ) { title ->
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(StudioMetrics.BigTitleHeight).padding(start = 17.dp, end = 17.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (title != null) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-        } else {
-            Spacer(Modifier.height(StudioMetrics.TopBarBelow))
         }
         if (panel) {
             Box(
@@ -182,17 +202,18 @@ fun StudioPage(
 /** A page title in the middle of the top bar, or next to the first button when [start] is true. */
 @Composable
 fun BoxScope.StudioBarTitle(text: String, modifier: Modifier = Modifier, start: Boolean = false, onClick: (() -> Unit)? = null) {
-    Text(
-        text = text,
-        modifier = modifier
+    StudioSwap(
+        text, modifier
             .align(if (start) Alignment.CenterStart else Alignment.Center)
             .padding(start = if (start) 56.dp else 100.dp, end = 100.dp)
             .then(if (onClick != null) Modifier.clip(CircleShape).quietClick(onClick).padding(horizontal = 4.dp, vertical = 8.dp) else Modifier),
-        style = MaterialTheme.typography.titleMedium,
-        color = DreaminaTheme.colors.ink,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+        contentAlignment = if (start) Alignment.CenterStart else Alignment.Center,
+    ) {
+        Text(
+            text = it, style = MaterialTheme.typography.titleMedium, color = DreaminaTheme.colors.ink,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** The 44dp round button used in page bars and the drawer. */
@@ -227,6 +248,18 @@ fun StudioRoundButton(
         }
     }
 }
+
+/** A bare icon that takes taps, such as the eye in a password field. */
+@Composable
+fun StudioIconButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = DreaminaTheme.colors.muted,
+    iconSize: Dp = 20.dp,
+) = StudioRoundButton(icon, description, onClick, modifier, enabled, container = Color.Transparent, tint = tint, iconSize = iconSize)
 
 @Composable
 fun StudioDot(modifier: Modifier = Modifier, color: Color = DreaminaTheme.colors.brand) {
@@ -840,11 +873,18 @@ class StudioShell(
 
 val LocalStudioShell = staticCompositionLocalOf { StudioShell() }
 
+/** The first button of a page: the menu, or the way [back] when there is one. The icon turns from one into the other. */
 @Composable
-fun StudioMenuButton(modifier: Modifier = Modifier) {
+fun StudioNavButton(back: (() -> Unit)?, modifier: Modifier = Modifier) {
     val shell = LocalStudioShell.current
-    StudioRoundButton(StudioIcons.Menu, "打开菜单", shell.openDrawer, modifier, dot = shell.menuDot)
+    StudioRoundButton(
+        if (back != null) StudioIcons.ArrowBack else StudioIcons.Menu, if (back != null) "返回" else "打开菜单",
+        back ?: shell.openDrawer, modifier, dot = back == null && shell.menuDot,
+    )
 }
+
+@Composable
+fun StudioMenuButton(modifier: Modifier = Modifier) = StudioNavButton(null, modifier)
 
 @Composable
 fun StudioBackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {

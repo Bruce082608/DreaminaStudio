@@ -36,6 +36,7 @@ import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioTap
 import xyz.dreaminastudio.core.designsystem.sheetBleed
 import xyz.dreaminastudio.core.designsystem.sheetBottom
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.designsystem.studioRowShape
 import xyz.dreaminastudio.core.model.NotificationRecord
 
@@ -85,6 +86,7 @@ fun NotificationCenterSheet(
                     NotificationRow(
                         record = record,
                         shape = studioRowShape(index, notifications.size),
+                        modifier = studioItem(),
                         onClick = {
                             if (record.readAt == null) {
                                 onMarkRead(record.id)
@@ -102,13 +104,13 @@ fun NotificationCenterSheet(
 }
 
 @Composable
-private fun NotificationRow(record: NotificationRecord, shape: Shape, onClick: () -> Unit) {
+private fun NotificationRow(record: NotificationRecord, shape: Shape, modifier: Modifier, onClick: () -> Unit) {
     val colors = DreaminaTheme.colors
     val isUnread = record.readAt == null
     val problem = record.severity.trim().lowercase(Locale.US) in setOf("error", "danger", "failed")
     val hasAction = !record.actionPath.isNullOrBlank()
     StudioTap(
-        onClick = onClick, enabled = isUnread || hasAction, modifier = Modifier.fillMaxWidth(), shape = shape, color = colors.card, give = 1f,
+        onClick = onClick, enabled = isUnread || hasAction, modifier = modifier.fillMaxWidth(), shape = shape, color = colors.card, give = 1f,
     ) {
         Row(Modifier.padding(start = 12.6.dp, end = 15.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

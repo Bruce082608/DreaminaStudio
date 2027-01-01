@@ -1,5 +1,6 @@
 package xyz.dreaminastudio.feature.director
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -50,6 +52,7 @@ import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSearchField
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.quietClick
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
 
 /** What can be done with a saved conversation, wherever it is listed. */
@@ -81,22 +84,23 @@ fun LazyListScope.conversationRows(
     val pinned = conversations.filter { it.isPinned }
     val recent = conversations.filterNot { it.isPinned }
     if (pinned.isNotEmpty()) {
-        item(key = "pinned-title") { ConversationHeading("已置顶") }
-        items(pinned, key = { "pinned-${it.id}" }) {
-            ConversationRow(it, it.id == activeConversationId, edits, actions, showTime)
+        item(key = "pinned-title") { ConversationHeading("已置顶", studioItem()) }
+        // One key in both groups: a row travels from one to the other when it is pinned.
+        items(pinned, key = { "conversation-${it.id}" }) {
+            ConversationRow(it, it.id == activeConversationId, edits, actions, showTime, studioItem())
         }
     }
     if (recent.isNotEmpty()) {
-        item(key = "recent-title") { ConversationHeading(recentTitle) }
-        items(recent, key = { "recent-${it.id}" }) {
-            ConversationRow(it, it.id == activeConversationId, edits, actions, showTime)
+        item(key = "recent-title") { ConversationHeading(recentTitle, studioItem()) }
+        items(recent, key = { "conversation-${it.id}" }) {
+            ConversationRow(it, it.id == activeConversationId, edits, actions, showTime, studioItem())
         }
     }
 }
 
 @Composable
-private fun ConversationHeading(text: String) {
-    StudioSectionTitle(text, Modifier.padding(start = StudioMetrics.ListInset, end = StudioMetrics.ListInset, top = 10.dp))
+private fun ConversationHeading(text: String, modifier: Modifier) {
+    StudioSectionTitle(text, modifier.padding(start = StudioMetrics.ListInset, end = StudioMetrics.ListInset, top = 10.dp))
 }
 
 @Composable
@@ -106,17 +110,19 @@ private fun ConversationRow(
     edits: ConversationEdits,
     actions: ConversationActions,
     showTime: Boolean,
+    modifier: Modifier,
     inset: Dp = StudioMetrics.ListInset,
 ) {
     val colors = DreaminaTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
-    Box(Modifier.padding(horizontal = 12.dp)) {
+    val fill by animateColorAsState(if (active) colors.drawerCard else colors.drawerCard.copy(alpha = 0f), DreaminaTheme.motion.tint(), label = "active")
+    Box(modifier.padding(horizontal = 12.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = StudioMetrics.ListRow)
                 .clip(MaterialTheme.shapes.medium)
-                .background(if (active) colors.drawerCard else androidx.compose.ui.graphics.Color.Transparent)
+                .drawBehind { drawRect(fill) }
                 .quietClick({ actions.open(conversation.id) }, { menuOpen = true })
                 .padding(start = inset - 12.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

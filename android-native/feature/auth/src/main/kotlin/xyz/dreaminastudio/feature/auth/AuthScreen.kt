@@ -2,11 +2,7 @@ package xyz.dreaminastudio.feature.auth
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,8 +28,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,10 +63,13 @@ import xyz.dreaminastudio.core.designsystem.LocalStudioFill
 import xyz.dreaminastudio.core.designsystem.R as DesignR
 import xyz.dreaminastudio.core.designsystem.StudioBackButton
 import xyz.dreaminastudio.core.designsystem.StudioCheck
+import xyz.dreaminastudio.core.designsystem.StudioIconButton
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioLogo
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioReveal
+import xyz.dreaminastudio.core.designsystem.StudioSwap
 
 /** One quiet page: the mark, what this step is, its fields and a black button. */
 @Composable
@@ -85,13 +82,12 @@ fun AuthScreen(
     var showServerSheet by remember { mutableStateOf(false) }
 
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     val focus = LocalFocusManager.current
     val mode = uiState.mode
     val busy = uiState.isSubmitting || uiState.isSendingCode
-    val duration = if (motion) 240 else 0
-    val fieldEnter = fadeIn(tween(duration)) + expandVertically(tween(duration), expandFrom = Alignment.Top)
-    val fieldExit = fadeOut(tween(duration / 2)) + shrinkVertically(tween(duration), shrinkTowards = Alignment.Top)
+    val fieldEnter = motion.unfold
+    val fieldExit = motion.fold
     val open: (AuthMode) -> Unit = { next ->
         focus.clearFocus()
         viewModel.switchMode(next)
@@ -112,31 +108,35 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(Modifier.fillMaxWidth().padding(top = StudioMetrics.TopBarAbove).height(StudioMetrics.RoundButton)) {
-                    if (mode != AuthMode.LOGIN) StudioBackButton({ if (!busy) open(AuthMode.LOGIN) })
+                    androidx.compose.animation.AnimatedVisibility(mode != AuthMode.LOGIN, enter = motion.pop, exit = motion.unpop) {
+                        StudioBackButton({ if (!busy) open(AuthMode.LOGIN) })
+                    }
                 }
-                Spacer(Modifier.height(if (mode == AuthMode.LOGIN) (pageHeight * 0.1f).coerceAtMost(84.dp) else 12.dp))
+                val above by animateDpAsState(
+                    if (mode == AuthMode.LOGIN) (pageHeight * 0.1f).coerceAtMost(84.dp) else 12.dp, motion.morph(), label = "above",
+                )
+                Spacer(Modifier.height(above))
                 StudioLogo(size = 52.dp)
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    text = when (mode) {
-                        AuthMode.LOGIN -> "欢迎回到${stringResource(DesignR.string.product_name)}"
-                        AuthMode.REGISTER -> "创建账号"
-                        AuthMode.RESET -> "重置密码"
-                    },
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
-                    color = colors.ink,
-                    textAlign = TextAlign.Center,
-                )
+                StudioSwap(mode, contentAlignment = Alignment.Center) { shown ->
+                    Text(
+                        text = when (shown) {
+                            AuthMode.LOGIN -> "欢迎回到${stringResource(DesignR.string.product_name)}"
+                            AuthMode.REGISTER -> "创建账号"
+                            AuthMode.RESET -> "重置密码"
+                        },
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 Spacer(Modifier.height(28.dp))
 
                 val message = uiState.errorMessage?.takeIf { it.isNotBlank() } ?: uiState.infoMessage?.takeIf { it.isNotBlank() }
-                AnimatedVisibility(visible = message != null, enter = fieldEnter, exit = fieldExit) {
-                    StudioNote(
-                        text = message.orEmpty(),
-                        modifier = Modifier.padding(bottom = 12.dp),
-                        tone = if (uiState.errorMessage.isNullOrBlank()) BadgeTone.Neutral else BadgeTone.Danger,
-                    )
+                val tone = if (uiState.errorMessage.isNullOrBlank()) BadgeTone.Neutral else BadgeTone.Danger
+                StudioReveal(message?.let { it to tone }) { (text, kind) ->
+                    StudioNote(text = text, modifier = Modifier.padding(bottom = 12.dp), tone = kind)
                 }
 
                 AnimatedVisibility(visible = mode == AuthMode.REGISTER, enter = fieldEnter, exit = fieldExit) {
@@ -167,14 +167,10 @@ fun AuthScreen(
                     placeholder = if (mode != AuthMode.LOGIN) "至少 8 位字符" else "请输入密码",
                     enabled = !uiState.isSubmitting,
                     trailingIcon = {
-                        IconButton(onClick = viewModel::togglePasswordVisibility) {
-                            Icon(
-                                imageVector = if (uiState.passwordVisible) StudioIcons.VisibilityOff else StudioIcons.Visibility,
-                                contentDescription = if (uiState.passwordVisible) "隐藏密码" else "显示密码",
-                                modifier = Modifier.size(20.dp),
-                                tint = colors.muted,
-                            )
-                        }
+                        StudioIconButton(
+                            if (uiState.passwordVisible) StudioIcons.VisibilityOff else StudioIcons.Visibility,
+                            if (uiState.passwordVisible) "隐藏密码" else "显示密码", viewModel::togglePasswordVisibility,
+                        )
                     },
                     visualTransformation = if (uiState.passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
@@ -232,7 +228,7 @@ fun AuthScreen(
                     }
                 }
 
-                if (mode == AuthMode.LOGIN) {
+                AnimatedVisibility(mode == AuthMode.LOGIN, enter = fieldEnter, exit = fieldExit) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             modifier = Modifier.height(48.dp).clip(CircleShape).toggleable(
@@ -265,12 +261,11 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth(),
                     loading = uiState.isSubmitting,
                 )
-                if (mode == AuthMode.LOGIN) {
-                    Spacer(Modifier.height(10.dp))
+                AnimatedVisibility(mode == AuthMode.LOGIN, enter = fieldEnter, exit = fieldExit) {
                     DreaminaSecondaryButton(
                         text = "注册新账号",
                         onClick = { open(AuthMode.REGISTER) },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.padding(top = 10.dp).fillMaxWidth(),
                         enabled = !uiState.isSubmitting,
                     )
                 }

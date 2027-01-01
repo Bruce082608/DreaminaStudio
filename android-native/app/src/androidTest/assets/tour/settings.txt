@@ -9,6 +9,7 @@ text 创作预设与通知
 shot 52-defaults
 desc 关闭
 text 登录设备
+wait 800
 shot 53-devices
 desc 关闭
 text 积分与兑换

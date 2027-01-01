@@ -1,6 +1,7 @@
 package xyz.dreaminastudio.app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -17,6 +18,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -66,6 +68,8 @@ class MainActivity : ComponentActivity() {
                 container.appUpdateController.checkOnStartup()
             }
 
+            // "Remove animations" in the system settings wins over the app's own switch.
+            var systemMotion by remember { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
             val lifecycleOwner = LocalLifecycleOwner.current
             var isFirstResume by rememberSaveable { mutableStateOf(true) }
             DisposableEffect(lifecycleOwner) {
@@ -73,6 +77,7 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_STOP) stoppedAt = SystemClock.elapsedRealtime()
                     if (event == Lifecycle.Event.ON_RESUME) {
+                        systemMotion = ValueAnimator.areAnimatorsEnabled()
                         stoppedAt?.let { container.onForeground(SystemClock.elapsedRealtime() - it) }
                         stoppedAt = null
                         if (isFirstResume) {
@@ -122,7 +127,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            DreaminaTheme(appearance = appearance) {
+            DreaminaTheme(appearance = appearance.copy(enableMotionEffects = appearance.enableMotionEffects && systemMotion)) {
                 DreaminaNavHost(
                     container = container,
                     pendingShareAction = shareAction,
