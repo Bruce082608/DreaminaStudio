@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioPicture
 
 private const val MIN_ZOOM = 1f
 private const val DOUBLE_TAP_ZOOM = 2.5f
@@ -64,6 +65,8 @@ fun ZoomableImageViewer(
     contentDescription: String = "",
     modifier: Modifier = Modifier,
     onTap: (() -> Unit)? = null,
+    /** Shown until the picture is there, such as the small version that was tapped. */
+    placeholder: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val colors = DreaminaTheme.colors
@@ -241,7 +244,7 @@ fun ZoomableImageViewer(
                     translationY = offsetAnim.value.y
                 },
             loading = {
-                DreaminaShimmerBox(
+                if (placeholder != null) placeholder() else DreaminaShimmerBox(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(24.dp),
@@ -279,4 +282,10 @@ fun ZoomableImageViewer(
             },
         )
     }
+}
+
+/** The small picture from the list at the place where the large one will be. */
+@Composable
+fun StagePoster(url: String, modifier: Modifier = Modifier) {
+    StudioPicture(url, contentDescription = null, modifier = modifier.fillMaxSize(), contentScale = ContentScale.Fit, shimmer = false)
 }

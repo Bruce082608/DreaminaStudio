@@ -1,13 +1,14 @@
 package xyz.dreaminastudio.feature.profile
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,6 +33,9 @@ import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioDot
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
+import xyz.dreaminastudio.core.designsystem.StudioTap
+import xyz.dreaminastudio.core.designsystem.sheetBleed
+import xyz.dreaminastudio.core.designsystem.sheetBottom
 import xyz.dreaminastudio.core.designsystem.studioRowShape
 import xyz.dreaminastudio.core.model.NotificationRecord
 
@@ -74,10 +77,11 @@ fun NotificationCenterSheet(
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp),
+                modifier = Modifier.fillMaxWidth().sheetBleed(620.dp),
+                contentPadding = PaddingValues(bottom = sheetBottom),
                 verticalArrangement = Arrangement.spacedBy(StudioMetrics.CardGap),
             ) {
-                itemsIndexed(notifications) { index, record ->
+                itemsIndexed(notifications, key = { _, record -> record.id }) { index, record ->
                     NotificationRow(
                         record = record,
                         shape = studioRowShape(index, notifications.size),
@@ -103,8 +107,8 @@ private fun NotificationRow(record: NotificationRecord, shape: Shape, onClick: (
     val isUnread = record.readAt == null
     val problem = record.severity.trim().lowercase(Locale.US) in setOf("error", "danger", "failed")
     val hasAction = !record.actionPath.isNullOrBlank()
-    Surface(
-        onClick = onClick, enabled = isUnread || hasAction, modifier = Modifier.fillMaxWidth(), shape = shape, color = colors.card,
+    StudioTap(
+        onClick = onClick, enabled = isUnread || hasAction, modifier = Modifier.fillMaxWidth(), shape = shape, color = colors.card, give = 1f,
     ) {
         Row(Modifier.padding(start = 12.6.dp, end = 15.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -115,9 +119,8 @@ private fun NotificationRow(record: NotificationRecord, shape: Shape, onClick: (
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal),
                         color = if (problem) colors.dangerInk else colors.ink,
                     )
-                    if (isUnread) {
-                        Spacer(Modifier.width(7.dp))
-                        StudioDot()
+                    AnimatedVisibility(isUnread, enter = DreaminaTheme.motion.pop, exit = DreaminaTheme.motion.unpop) {
+                        StudioDot(Modifier.padding(start = 7.dp))
                     }
                 }
                 if (record.message.isNotBlank()) {

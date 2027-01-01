@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -48,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,12 +60,10 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
-import xyz.dreaminastudio.core.designsystem.LocalStudioShell
 import xyz.dreaminastudio.core.designsystem.StudioBackButton
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioFab
-import xyz.dreaminastudio.core.designsystem.StudioFloatingTabBar
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuButton
@@ -81,6 +77,8 @@ import xyz.dreaminastudio.core.designsystem.StudioSearchField
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
 import xyz.dreaminastudio.core.designsystem.StudioTabBarHeight
+import xyz.dreaminastudio.core.designsystem.studioFadeBehindTabBar
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.designsystem.studioRowShape
 import xyz.dreaminastudio.core.model.AgentRun
 
@@ -142,7 +140,6 @@ fun TasksScreen(
         }
     }
 
-    val shell = LocalStudioShell.current
     var searching by rememberSaveable { mutableStateOf(uiState.searchQuery.isNotEmpty()) }
     val openedKey = uiState.openedGroupKey
     val showSearch = searching && openedKey == null
@@ -179,7 +176,6 @@ fun TasksScreen(
     }
 
     val listBottom = StudioTabBarHeight + 20.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val showFab = openedKey == null && !showSearch && uiState.browseMode == GalleryBrowseMode.FOLDERS
 
     StudioPage(
@@ -241,7 +237,7 @@ fun TasksScreen(
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Adaptive(136.dp),
                     state = gridState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().studioFadeBehindTabBar(),
                     contentPadding = PaddingValues(
                         start = StudioMetrics.PageMargin,
                         end = StudioMetrics.PageMargin,
@@ -276,7 +272,7 @@ fun TasksScreen(
 
                     if (uiState.inFlightRuns.isNotEmpty() && openedKey == null) {
                         item(key = "inflight_header", span = StaggeredGridItemSpan.FullLine) {
-                            GalleryHeading("进行中 ${uiState.inFlightRuns.size}", galleryItemMotion(motion))
+                            GalleryHeading("进行中 ${uiState.inFlightRuns.size}", studioItem())
                         }
                         itemsIndexed(
                             items = uiState.inFlightRuns,
@@ -286,7 +282,7 @@ fun TasksScreen(
                             val last = index == uiState.inFlightRuns.lastIndex
                             InFlightTaskCard(
                                 run = run,
-                                modifier = galleryItemMotion(motion)
+                                modifier = studioItem()
                                     .padding(bottom = if (last) 10.dp else StudioMetrics.CardGap),
                                 shape = studioRowShape(index, uiState.inFlightRuns.size),
                                 contract = uiState.contractState.contract,
@@ -320,7 +316,7 @@ fun TasksScreen(
                             items(items = openedGroupRuns, key = { "group_run_${it.id}" }) { run ->
                                 ArtworkGalleryCard(
                                     run = run,
-                                    modifier = galleryItemMotion(motion).padding(bottom = 16.dp),
+                                    modifier = studioItem().padding(bottom = 16.dp),
                                     contract = uiState.contractState.contract,
                                     serverConfig = serverConfig,
                                     onClick = { viewModel.openViewer(run) },
@@ -355,7 +351,7 @@ fun TasksScreen(
                             items(items = uiState.galleryRuns, key = { "artwork_${it.id}" }) { run ->
                                 ArtworkGalleryCard(
                                     run = run,
-                                    modifier = galleryItemMotion(motion).padding(bottom = 16.dp),
+                                    modifier = studioItem().padding(bottom = 16.dp),
                                     contract = uiState.contractState.contract,
                                     serverConfig = serverConfig,
                                     onClick = { viewModel.openViewer(run) },
@@ -398,7 +394,7 @@ fun TasksScreen(
                             ) { group ->
                                 HistoryGroupRow(
                                     group = group,
-                                    modifier = galleryItemMotion(motion),
+                                    modifier = studioItem(),
                                     onOpen = { viewModel.openGroup(group.id) },
                                     onRename = { renameTarget = group.id to group.title },
                                     onDeleteFolder = { deleteFolderTarget = group.id to group.title },
@@ -416,7 +412,6 @@ fun TasksScreen(
             }
         }
 
-        if (!typing) StudioFloatingTabBar { shell.tabBar() }
 
         if (showFab) {
             StudioFab(
@@ -511,13 +506,6 @@ fun TasksScreen(
         )
     }
 }
-
-private fun LazyStaggeredGridItemScope.galleryItemMotion(enabled: Boolean): Modifier =
-    if (enabled) Modifier.animateItem(
-        fadeInSpec = tween(170),
-        placementSpec = tween(240),
-        fadeOutSpec = tween(110),
-    ) else Modifier
 
 @Composable
 private fun GalleryHeading(text: String, modifier: Modifier = Modifier) {

@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,6 +41,7 @@ import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.model.BillingOverview
 import xyz.dreaminastudio.core.model.CreditTransaction
 import xyz.dreaminastudio.core.model.FirstTrialCheckout
@@ -97,7 +96,7 @@ fun CreditsAndRedeemSheet(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(620.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             StudioGroup {

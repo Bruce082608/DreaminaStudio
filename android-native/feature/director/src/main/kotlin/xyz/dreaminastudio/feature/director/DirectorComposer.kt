@@ -5,8 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,8 +47,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -60,11 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
 import xyz.dreaminastudio.core.designsystem.StudioComposerFrame
 import xyz.dreaminastudio.core.designsystem.StudioDialog
@@ -75,8 +69,11 @@ import xyz.dreaminastudio.core.designsystem.StudioInnerPill
 import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuDivider
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
+import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioStepSlider
+import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorContextUsage
 import xyz.dreaminastudio.core.model.DirectorExecutionMode
@@ -119,7 +116,6 @@ fun DirectorComposer(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -208,7 +204,7 @@ fun DirectorComposer(
                         items(attachments, key = { it.localKey }) { item ->
                             ComposerAttachmentTile(
                                 item = item,
-                                modifier = if (motion) Modifier.animateItem() else Modifier,
+                                modifier = studioItem(),
                                 onRemove = { onRemoveAttachment(item.localKey) },
                                 onRetry = { onRetryAttachment(item.localKey) },
                             )
@@ -282,38 +278,31 @@ fun DirectorComposer(
                     },
                 )
             },
-            pills = {
-                modePill()
-                StudioInnerButton(StudioIcons.Tune, "导演设置", { settingsOpen = true })
-            },
-            trailing = {
-                if (expanded) {
-                    computedContext?.let { usage ->
-                        val warn = usage.omittedTurns > 0 || usage.percent >= 85.0
-                        Text(
-                            "${usage.percent.toInt()}%",
-                            modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenContextSheet)
-                                .semantics { contentDescription = "上下文用量 ${usage.percent.toInt()}%" }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            color = if (warn) colors.warmInk else colors.muted,
-                        )
-                    }
-                } else {
-                    modePill()
-                }
-                if (isStreaming) {
-                    StudioInnerButton(StudioIcons.StopFilled, "停止回复", onStopStreaming, primary = true)
-                } else {
-                    StudioInnerButton(
-                        StudioIcons.ArrowUp, "发送",
-                        {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSend()
-                        },
-                        enabled = canSend, primary = true,
+            mover = modePill,
+            after = { StudioInnerButton(StudioIcons.Tune, "导演设置", { settingsOpen = true }) },
+            extra = {
+                computedContext?.let { usage ->
+                    val warn = usage.omittedTurns > 0 || usage.percent >= 85.0
+                    Text(
+                        "${usage.percent.toInt()}%",
+                        modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenContextSheet)
+                            .semantics { contentDescription = "上下文用量 ${usage.percent.toInt()}%" }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (warn) colors.warmInk else colors.muted,
                     )
                 }
+            },
+            send = {
+                StudioInnerButton(
+                    if (isStreaming) StudioIcons.StopFilled else StudioIcons.ArrowUp,
+                    if (isStreaming) "停止回复" else "发送",
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (isStreaming) onStopStreaming() else onSend()
+                    },
+                    enabled = isStreaming || canSend, primary = true,
+                )
             },
         )
     }
@@ -329,7 +318,7 @@ fun DirectorComposer(
             onReasoningChange = onReasoningChange,
             onVideoModeChange = onVideoModeChange,
             onModelChoiceChange = onModelChoiceChange,
-            onOpenContextSheet = { settingsOpen = false; onOpenContextSheet() },
+            onOpenContextSheet = onOpenContextSheet,
             onDismiss = { settingsOpen = false },
         )
     }
@@ -361,7 +350,7 @@ private fun DirectorSettingsSheet(
 ) {
     val colors = DreaminaTheme.colors
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "导演设置") {
-        Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.sheetScroll(640.dp)) {
             SettingsHeading("分镜方式")
             StudioGroup {
                 DirectorVideoMode.entries.forEach { mode ->
@@ -425,19 +414,20 @@ private fun ExecutionModeSheet(
 ) {
     var asking by remember { mutableStateOf(false) }
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "生成确认") {
+        val close = LocalSheetClose.current
         StudioGroup {
             row(
                 "先确认", subtitle = "每次生成前，先给你看方案和积分", selected = mode == DirectorExecutionMode.CONFIRM,
                 enabled = enabled,
                 onClick = {
                     onSelect(DirectorExecutionMode.CONFIRM)
-                    onDismiss()
+                    close()
                 },
             )
             row(
                 "全托管", subtitle = "直接生成并自动扣积分，重试不限次", selected = mode == DirectorExecutionMode.AUTO,
                 enabled = enabled,
-                onClick = { if (mode == DirectorExecutionMode.AUTO) onDismiss() else asking = true },
+                onClick = { if (mode == DirectorExecutionMode.AUTO) close() else asking = true },
             )
         }
         if (!enabled) {
@@ -503,8 +493,7 @@ private fun ComposerAttachmentTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
-    val context = LocalContext.current
+    val motion = DreaminaTheme.motion
     val hasError = !item.error.isNullOrBlank()
 
     Box(modifier = modifier.size(width = 70.dp, height = 74.dp)) {
@@ -518,17 +507,8 @@ private fun ComposerAttachmentTile(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 if (item.mediaType == "image" && !item.localUriString.isNullOrBlank()) {
-                    val req = remember(context, item.localUriString, motion) {
-                        ImageRequest.Builder(context)
-                            .data(Uri.parse(item.localUriString))
-                            .crossfade(motion)
-                            .build()
-                    }
-                    SubcomposeAsyncImage(
-                        model = req,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                    StudioPicture(
+                        remember(item.localUriString) { Uri.parse(item.localUriString) }, item.name, Modifier.fillMaxSize(), shimmer = false,
                     )
                 } else {
                     Column(
@@ -560,7 +540,7 @@ private fun ComposerAttachmentTile(
                 if (item.isUploading) {
                     val progress by animateFloatAsState(
                         targetValue = item.uploadProgress.coerceIn(0.08f, 1f),
-                        animationSpec = if (motion) tween(160) else snap(),
+                        animationSpec = motion.morph(0.001f),
                         label = "attachmentUploadProgress",
                     )
                     Box(

@@ -21,19 +21,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import java.util.Locale
-import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.tactilePress
+import xyz.dreaminastudio.core.designsystem.StudioPicture
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioGive
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.ServerConfig
@@ -47,7 +45,6 @@ fun ArtworkGalleryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
-    val context = LocalContext.current
     val aspectRatio = remember(run.id, run.ratio, run.width, run.height, run.mediaType, run.taskType) {
         TasksFormatters.parseCardAspectRatio(run)
     }
@@ -65,18 +62,23 @@ fun ArtworkGalleryCard(
         run.creationMode == "director" -> "AI 导演"
         else -> null
     }
-    val imageRequest = remember(context, previewUrl) {
-        previewUrl?.let { url -> ImageRequest.Builder(context).data(url).crossfade(false).build() }
-    }
     val shape = MaterialTheme.shapes.medium
+    val interactions = remember { MutableInteractionSource() }
+    val heroes = LocalStudioHeroes.current
+    val spot = rememberHeroSpot(run.id)
     Column(
-        modifier = modifier.fillMaxWidth().tactilePress().clickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "打开作品", onClick = onClick,
+        modifier = modifier.fillMaxWidth().studioGive(interactions, 0.97f, DreaminaTheme.motion.on).clickable(
+            interactionSource = interactions, indication = null, onClickLabel = "打开作品",
+            onClick = {
+                if (!isFailed && previewUrl != null) heroes.leave(spot, previewUrl)
+                onClick()
+            },
         ),
     ) {
         Box(
             modifier = Modifier.fillMaxWidth()
                 .aspectRatio(if (isFailed) 1f else aspectRatio)
+                .studioHeroSpot(spot)
                 .clip(shape)
                 .background(colors.surfaceSoft),
             contentAlignment = Alignment.Center,
@@ -100,15 +102,8 @@ fun ArtworkGalleryCard(
                     }
                 }
             } else {
-                if (imageRequest != null) {
-                    SubcomposeAsyncImage(
-                        model = imageRequest,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        loading = { DreaminaShimmerBox(modifier = Modifier.fillMaxSize(), shape = shape) },
-                        error = { ArtworkFallbackTile(isVideo) },
-                    )
+                if (previewUrl != null) {
+                    StudioPicture(previewUrl, null, Modifier.fillMaxSize()) { ArtworkFallbackTile(isVideo) }
                 } else {
                     ArtworkFallbackTile(isVideo)
                 }

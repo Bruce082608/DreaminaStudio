@@ -10,12 +10,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -30,23 +27,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
-import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
+import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ShotEditPayload
@@ -88,9 +85,7 @@ fun ShotEditorBottomSheet(
         title = "编辑分镜",
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(680.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DreaminaTextField(
@@ -195,7 +190,7 @@ fun ShotTakesBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val context = LocalContext.current
+    val heroes = LocalStudioHeroes.current
     val takes = shot.takes
     val activeStatuses = setOf("queued", "generating", "reconciling")
     val waiting = takes.any { it.status in activeStatuses }
@@ -204,7 +199,7 @@ fun ShotTakesBottomSheet(
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = if (shot.reselectTake) "比较版本" else "试拍与构图") {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(640.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (shot.reselectTake) {
@@ -280,23 +275,21 @@ fun ShotTakesBottomSheet(
 
                     if (resolvedUrl != null) {
                         if (take.kind == "frame") {
-                            val req = remember(context, resolvedUrl) {
-                                ImageRequest.Builder(context).data(resolvedUrl).crossfade(true).build()
-                            }
+                            val spot = rememberHeroSpot(resolvedUrl)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
+                                    .studioHeroSpot(spot)
                                     .clip(MaterialTheme.shapes.small)
                                     .background(colors.cinemaBg)
-                                    .clickable { previewImageUrl = resolvedUrl },
+                                    .clickable {
+                                        heroes.leave(spot, resolvedUrl)
+                                        previewImageUrl = resolvedUrl
+                                    },
                             ) {
-                                SubcomposeAsyncImage(
-                                    model = req,
-                                    contentDescription = "${shot.title} 构图预览 ${index + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize(),
-                                    loading = { DreaminaShimmerBox(modifier = Modifier.fillMaxSize()) },
+                                StudioPicture(
+                                    resolvedUrl, "${shot.title} 构图预览 ${index + 1}", Modifier.fillMaxSize(), ContentScale.Fit,
                                 )
                             }
                         } else {

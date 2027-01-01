@@ -1,39 +1,47 @@
 package xyz.dreaminastudio.core.designsystem
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -41,75 +49,26 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/**
- * Spring-animated tactile press micro-interaction (`0.97f` scale while pressed).
- *
- * When [interactionSource] is supplied, press state is observed directly from that source
- * (ideal for Material `Button` / `Surface(onClick = ...)`). Otherwise an internal
- * [MutableInteractionSource] observes pointer down/up on [PointerEventPass.Initial]
- * without consuming child click gestures.
- */
-fun Modifier.tactilePress(
-    enabled: Boolean = true,
-    interactionSource: MutableInteractionSource? = null,
-): Modifier = composed {
-    if (!DreaminaTheme.appearance.enableMotionEffects) return@composed this
-    val resolvedSource = interactionSource ?: remember { MutableInteractionSource() }
-    val isPressed by resolvedSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (enabled && isPressed) 0.957f else 1f,
-        animationSpec = spring(dampingRatio = if (isPressed) 0.88f else 0.55f, stiffness = 810f),
-        label = "tactilePressScale",
-    )
-
-    val pointerModifier = if (interactionSource == null && enabled) {
-        Modifier.pointerInput(resolvedSource, enabled) {
-            awaitEachGesture {
-                val down = awaitFirstDown(
-                    requireUnconsumed = false,
-                    pass = PointerEventPass.Initial,
-                )
-                val press = PressInteraction.Press(down.position)
-                resolvedSource.tryEmit(press)
-                val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                if (up != null) {
-                    resolvedSource.tryEmit(PressInteraction.Release(press))
-                } else {
-                    resolvedSource.tryEmit(PressInteraction.Cancel(press))
-                }
-            }
-        }
-    } else {
-        Modifier
-    }
-
-    this
-        .then(pointerModifier)
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-}
 
 @Composable
 fun DreaminaCard(
@@ -125,7 +84,7 @@ fun DreaminaCard(
     val border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor)
     val body: @Composable () -> Unit = { Column(modifier = Modifier.padding(contentPadding), content = content) }
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier, shape = shape, color = fill, border = border, content = body)
+        StudioTap(onClick = onClick, modifier = modifier, shape = shape, color = fill, border = border, give = 0.98f, content = body)
     } else {
         Surface(modifier = modifier, shape = shape, color = fill, border = border, content = body)
     }
@@ -141,33 +100,14 @@ fun DreaminaPrimaryButton(
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = DreaminaTheme.colors
-    val isInteractive = enabled && !loading
-    val interactionSource = remember { MutableInteractionSource() }
-    Button(
+    StudioTap(
         onClick = onClick,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
-        enabled = isInteractive,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled && !loading,
         shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.ink,
-            contentColor = colors.onInk,
-            disabledContainerColor = if (loading) colors.ink else colors.lineHover,
-            disabledContentColor = if (colors.isDark && !loading) colors.faint else colors.onInk,
-        ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        interactionSource = interactionSource,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 1.8.dp, color = colors.onInk)
-            Spacer(modifier = Modifier.width(8.dp))
-        } else if (leadingIcon != null) {
-            leadingIcon()
-            Spacer(modifier = Modifier.width(7.dp))
-        }
-        Text(text = text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-    }
+        color = if (enabled || loading) colors.ink else colors.lineHover,
+        contentColor = if (enabled || loading || !colors.isDark) colors.onInk else colors.faint,
+    ) { ButtonBody(text, loading, leadingIcon, PaddingValues(horizontal = 20.dp, vertical = 12.dp)) }
 }
 
 @Composable
@@ -182,34 +122,42 @@ fun DreaminaSecondaryButton(
     borderColor: Color = Color.Unspecified,
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
-    val isInteractive = enabled && !loading
     val fill = if (containerColor == Color.Unspecified) studioFill() else containerColor
-    val interactionSource = remember { MutableInteractionSource() }
-    Button(
+    StudioTap(
         onClick = onClick,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .tactilePress(enabled = isInteractive, interactionSource = interactionSource),
-        enabled = isInteractive,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled && !loading,
         shape = CircleShape,
+        color = fill,
+        contentColor = if (enabled || loading) contentColor else DreaminaTheme.colors.faint,
         border = if (borderColor == Color.Unspecified) null else BorderStroke(1.dp, borderColor),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = fill,
-            contentColor = contentColor,
-            disabledContainerColor = fill,
-            disabledContentColor = DreaminaTheme.colors.faint,
-        ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-        interactionSource = interactionSource,
+    ) { ButtonBody(text, loading, leadingIcon, PaddingValues(horizontal = 18.dp, vertical = 12.dp)) }
+}
+
+/** The spinner slides in beside the label, so a button never jumps when it starts working. */
+@Composable
+private fun ButtonBody(text: String, loading: Boolean, leadingIcon: (@Composable () -> Unit)?, padding: PaddingValues) {
+    val motion = DreaminaTheme.motion
+    Row(
+        modifier = Modifier.padding(padding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = contentColor)
-            Spacer(modifier = Modifier.width(8.dp))
-        } else if (leadingIcon != null) {
-            leadingIcon()
-            Spacer(modifier = Modifier.width(7.dp))
+        AnimatedVisibility(
+            visible = loading || leadingIcon != null,
+            enter = if (motion.on) fadeIn(motion.appear()) + expandHorizontally(motion.morph(IntSize.VisibilityThreshold)) else EnterTransition.None,
+            exit = if (motion.on) fadeOut(motion.vanish()) + shrinkHorizontally(motion.morph(IntSize.VisibilityThreshold)) else ExitTransition.None,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (loading || leadingIcon == null) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = LocalContentColor.current)
+                } else {
+                    leadingIcon()
+                }
+                Spacer(Modifier.width(8.dp))
+            }
         }
-        Text(text = text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        StudioMorph(text) { Text(text = it, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 
@@ -299,6 +247,37 @@ enum class BadgeTone {
     Success,
 }
 
+/** Slides the sheet around the caller down and then dismisses it. For rows that close the sheet once chosen. */
+val LocalSheetClose = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** Room kept free under the content of a sheet, the system bar included. */
+private val LocalSheetBottom = compositionLocalOf { 0.dp }
+
+/**
+ * For a column that scrolls inside a sheet: up to [max] high, and running on under the system bar
+ * to the edge of the screen instead of being cut off above it.
+ */
+@Composable
+fun Modifier.sheetScroll(max: Dp): Modifier {
+    val bottom = LocalSheetBottom.current
+    return sheetBleed(max).verticalScroll(rememberScrollState()).padding(bottom = bottom)
+}
+
+/** The same for a lazy list, which takes [sheetBottom] as the end of its content padding. */
+@Composable
+fun Modifier.sheetBleed(max: Dp): Modifier {
+    val bottom = LocalSheetBottom.current
+    return layout { measurable, constraints ->
+        val extra = bottom.roundToPx()
+        val limit = minOf(constraints.maxHeight, max.roundToPx()) + extra
+        val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = limit))
+        layout(placeable.width, (placeable.height - extra).coerceAtLeast(0)) { placeable.place(0, 0) }
+    }
+}
+
+val sheetBottom: Dp
+    @Composable get() = LocalSheetBottom.current
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DreaminaBottomSheet(
@@ -306,13 +285,20 @@ fun DreaminaBottomSheet(
     modifier: Modifier = Modifier,
     title: String? = null,
     subtitle: String? = null,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     horizontalPadding: Dp = StudioMetrics.CardMargin,
     action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.motion
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val sheetState = if (motion.on) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    } else {
+        remember { SheetState(skipPartiallyExpanded = true, density = density, initialValue = SheetValue.Expanded) }
+    }
+    val bottom = 20.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -323,7 +309,22 @@ fun DreaminaBottomSheet(
         tonalElevation = 0.dp,
         scrimColor = colors.scrim,
         dragHandle = null,
+        contentWindowInsets = { WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal) },
     ) {
+        StudioStageMotion()
+        val close: () -> Unit = {
+            if (motion.on) {
+                scope.launch {
+                    sheetState.hide()
+                    onDismissRequest()
+                    // Still here: the caller would not let it go, for example while saving.
+                    delay(80)
+                    sheetState.show()
+                }
+            } else {
+                onDismissRequest()
+            }
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
                 Box(
@@ -332,9 +333,7 @@ fun DreaminaBottomSheet(
                         .padding(start = 16.dp)
                         .size(44.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismissRequest() }
-                        }
+                        .clickable(onClick = close)
                         .semantics { contentDescription = "关闭" },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -354,12 +353,12 @@ fun DreaminaBottomSheet(
                     Box(Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)) { action() }
                 }
             }
-            CompositionLocalProvider(LocalStudioFill provides colors.card) {
+            CompositionLocalProvider(LocalStudioFill provides colors.card, LocalSheetClose provides close, LocalSheetBottom provides bottom) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = horizontalPadding)
-                        .padding(bottom = 20.dp),
+                        .padding(bottom = bottom),
                 ) {
                     if (!subtitle.isNullOrBlank()) {
                         Text(

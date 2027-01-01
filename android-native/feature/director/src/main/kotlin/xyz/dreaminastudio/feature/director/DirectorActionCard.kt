@@ -46,30 +46,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
-import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioNote
+import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
+import xyz.dreaminastudio.core.designsystem.StudioStage
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioFill
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
+import xyz.dreaminastudio.core.media.StagePoster
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
 import xyz.dreaminastudio.core.model.CreationContract
@@ -816,14 +816,22 @@ private fun ShotReferenceTile(
         serverConfig.resolveUrl("/agent/uploads/${reference.id}")
     }
     val previewable = !reference.pending && reference.mediaType == "image"
+    val heroes = LocalStudioHeroes.current
+    val spot = rememberHeroSpot(reference.id)
 
     Column(Modifier.width(64.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(
             modifier = Modifier
                 .size(64.dp)
+                .studioHeroSpot(spot)
                 .clip(MaterialTheme.shapes.small)
                 .background(studioFill())
-                .clickable(enabled = previewable) { if (fullUrl.isNotBlank()) onPreviewImage(fullUrl) },
+                .clickable(enabled = previewable) {
+                    if (fullUrl.isNotBlank()) {
+                        heroes.leave(spot, thumbUrl)
+                        onPreviewImage(fullUrl)
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             val placeholder = @Composable {
@@ -840,17 +848,7 @@ private fun ShotReferenceTile(
                 )
             }
             if (previewable && thumbUrl.isNotBlank()) {
-                val req = remember(context, thumbUrl) {
-                    ImageRequest.Builder(context).data(thumbUrl).crossfade(true).build()
-                }
-                SubcomposeAsyncImage(
-                    model = req,
-                    contentDescription = caption,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    loading = { DreaminaShimmerBox(modifier = Modifier.fillMaxSize()) },
-                    error = { Box(contentAlignment = Alignment.Center) { placeholder() } },
-                )
+                StudioPicture(thumbUrl, caption, Modifier.fillMaxSize()) { placeholder() }
             } else {
                 placeholder()
             }
@@ -1012,35 +1010,23 @@ internal fun FullscreenImagePreviewDialog(
     url: String,
     onDismiss: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(DreaminaTheme.colors.cinemaBg),
-        ) {
-            ZoomableImageViewer(
-                url = url,
-                contentDescription = "图片预览",
-                modifier = Modifier.fillMaxSize(),
-                onTap = onDismiss,
-            )
+    StudioStage(
+        onClosed = onDismiss,
+        chrome = { stage ->
             DreaminaGlassIconButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(16.dp),
-            ) {
-                Icon(
-                    imageVector = StudioIcons.Close,
-                    contentDescription = "关闭预览",
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
+                onClick = stage.close,
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
+                    .padding(start = StudioMetrics.PageMargin, top = StudioMetrics.TopBarAbove),
+            ) { Icon(StudioIcons.Close, contentDescription = "关闭预览", modifier = Modifier.size(20.dp)) }
+        },
+    ) { stage ->
+        ZoomableImageViewer(
+            url = url,
+            contentDescription = "图片预览",
+            modifier = Modifier.fillMaxSize(),
+            onTap = stage.close,
+            placeholder = stage.poster?.let { small -> { StagePoster(small) } },
+        )
     }
 }
 

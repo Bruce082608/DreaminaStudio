@@ -3,13 +3,10 @@ package xyz.dreaminastudio.core.designsystem
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,23 +16,33 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,15 +57,20 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -199,18 +211,19 @@ fun StudioRoundButton(
     iconSize: Dp = StudioMetrics.RoundIcon,
 ) {
     val colors = DreaminaTheme.colors
-    Surface(
+    StudioTap(
         onClick = onClick,
         modifier = modifier.size(size).semantics { contentDescription = description },
         enabled = enabled,
         shape = CircleShape,
         color = container,
-        contentColor = tint,
+        contentColor = if (enabled) tint else colors.faint,
         border = if (outlined) BorderStroke(1.2.dp, colors.line) else null,
+        give = 0.9f,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(iconSize), tint = if (enabled) tint else colors.faint)
-            if (dot) StudioDot(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 11.dp))
+            StudioSwapIcon(icon, iconSize, LocalContentColor.current)
+            StudioBarDot(dot)
         }
     }
 }
@@ -218,6 +231,16 @@ fun StudioRoundButton(
 @Composable
 fun StudioDot(modifier: Modifier = Modifier, color: Color = DreaminaTheme.colors.brand) {
     Box(modifier.size(7.dp).background(color, CircleShape))
+}
+
+/** The unread mark on a round button; it pops in and out. */
+@Composable
+private fun BoxScope.StudioBarDot(visible: Boolean) {
+    val motion = DreaminaTheme.motion
+    AnimatedVisibility(
+        visible = visible, enter = motion.pop, exit = motion.unpop,
+        modifier = Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 11.dp),
+    ) { StudioDot() }
 }
 
 class StudioBarAction(
@@ -247,19 +270,18 @@ fun StudioSplitActions(actions: List<StudioBarAction>, modifier: Modifier = Modi
                 topStart = if (first) outer else inner, bottomStart = if (first) outer else inner,
                 topEnd = if (last) outer else inner, bottomEnd = if (last) outer else inner,
             )
-            Surface(
+            StudioTap(
                 onClick = action.onClick,
                 modifier = Modifier.size(width = 45.dp, height = 44.dp).semantics { contentDescription = action.description },
                 enabled = action.enabled,
                 shape = shape,
                 color = colors.control,
+                contentColor = if (action.enabled) colors.ink else colors.faint,
+                give = 0.92f,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        action.icon, contentDescription = null, modifier = Modifier.size(StudioMetrics.RoundIcon),
-                        tint = if (action.enabled) colors.ink else colors.faint,
-                    )
-                    if (action.dot) StudioDot(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 11.dp))
+                    StudioSwapIcon(action.icon, StudioMetrics.RoundIcon, LocalContentColor.current)
+                    StudioBarDot(action.dot)
                 }
             }
         }
@@ -270,15 +292,13 @@ fun StudioSplitActions(actions: List<StudioBarAction>, modifier: Modifier = Modi
 @Composable
 fun StudioFab(text: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = DreaminaTheme.colors
-    val interactions = remember { MutableInteractionSource() }
-    Surface(
+    StudioTap(
         onClick = onClick,
-        modifier = modifier.height(44.dp).tactilePress(interactionSource = interactions),
+        modifier = modifier.height(44.dp),
         shape = CircleShape,
         color = colors.ink,
         contentColor = colors.onInk,
         shadowElevation = 3.dp,
-        interactionSource = interactions,
     ) {
         Row(
             modifier = Modifier.padding(start = 15.dp, end = 18.dp),
@@ -426,17 +446,16 @@ fun StudioGroupScope.switchRow(
 @Composable
 fun StudioSwitch(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
-    val at by animateFloatAsState(if (checked) 1f else 0f, if (motion) spring(0.82f, 700f) else tween(0), label = "switch")
+    val at by animateFloatAsState(if (checked) 1f else 0f, DreaminaTheme.motion.slide(0.001f), label = "switch")
     val off = if (colors.isDark) colors.lineHover else Color(0xFFD9D9D9)
     Box(
         modifier.size(width = 46.dp, height = 28.dp).graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .background(androidx.compose.ui.graphics.lerp(off, colors.ink, at), CircleShape),
+            .drawBehind { drawRoundRect(lerp(off, colors.ink, at.coerceIn(0f, 1f)), cornerRadius = CornerRadius(size.height / 2f)) },
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier.padding(start = 3.dp).graphicsLayer { translationX = 18.dp.toPx() * at }.size(22.dp)
-                .background(if (colors.isDark && !checked) colors.muted else colors.onInk, CircleShape),
+                .drawBehind { drawCircle(if (colors.isDark) lerp(colors.muted, colors.onInk, at.coerceIn(0f, 1f)) else colors.onInk) },
         )
     }
 }
@@ -534,17 +553,20 @@ fun StudioCardRow(
                 Spacer(Modifier.width(12.dp))
                 trailing()
             }
-            if (selected) {
-                Spacer(Modifier.width(12.dp))
-                Icon(StudioIcons.Check, contentDescription = "已选", modifier = Modifier.size(22.dp), tint = colors.brandInk)
-            } else if (chevron) {
+            val motion = DreaminaTheme.motion
+            AnimatedVisibility(selected, enter = motion.pop, exit = motion.unpop) {
+                Icon(
+                    StudioIcons.Check, contentDescription = "已选", modifier = Modifier.padding(start = 12.dp).size(22.dp), tint = colors.brandInk,
+                )
+            }
+            if (!selected && chevron) {
                 Spacer(Modifier.width(6.dp))
                 Icon(StudioIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.muted)
             }
         }
     }
     if (onClick != null) {
-        Surface(onClick = onClick, modifier = modifier.fillMaxWidth(), enabled = enabled, shape = shape, color = cardFill(), content = row)
+        StudioTap(onClick, modifier.fillMaxWidth(), enabled, shape, color = cardFill(), give = 1f, content = row)
     } else {
         Surface(modifier = modifier.fillMaxWidth(), shape = shape, color = cardFill(), content = row)
     }
@@ -596,19 +618,13 @@ fun StudioTabBar(
 ) {
     val colors = DreaminaTheme.colors
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     val currentSelect by rememberUpdatedState(onSelect)
     val currentPreview by rememberUpdatedState(onPreview)
     var sliding by remember { mutableStateOf<Int?>(null) }
     var width by remember { mutableIntStateOf(0) }
-    val pitchPx = with(density) { StudioMetrics.TabPitch.toPx() }
     val shown = sliding ?: selected
-    val pill by animateFloatAsState(
-        targetValue = shown * pitchPx,
-        animationSpec = if (motion) spring(0.82f, 520f) else tween(0),
-        label = "tabPill",
-    )
+    val pill by animateFloatAsState(shown.toFloat(), motion.slide(0.001f), label = "tabPill")
 
     fun tabAt(x: Float): Int = (x / (width.coerceAtLeast(1) / tabs.size.toFloat())).toInt().coerceIn(0, tabs.lastIndex)
 
@@ -649,7 +665,7 @@ fun StudioTabBar(
             val side = (StudioMetrics.TabPitch - StudioMetrics.TabPillWidth) / 2
             Box(
                 Modifier
-                    .graphicsLayer { translationX = pill }
+                    .graphicsLayer { translationX = pill * StudioMetrics.TabPitch.toPx() }
                     .padding(start = side)
                     .size(StudioMetrics.TabPillWidth, StudioMetrics.TabPillHeight)
                     .background(colors.dockIndicator, CircleShape),
@@ -657,36 +673,47 @@ fun StudioTabBar(
             Row {
                 tabs.forEachIndexed { index, tab ->
                     val isSelected = index == shown
-                    val tint by animateColorAsState(
-                        if (isSelected) colors.ink else colors.faint, tween(if (motion) 160 else 0), label = "tabTint",
-                    )
+                    val tint by animateColorAsState(if (isSelected) colors.ink else colors.faint, motion.tint(), label = "tabTint")
+                    val filled by animateFloatAsState(if (isSelected) 1f else 0f, motion.slide(0.001f), label = "tabIcon")
+                    val interactions = remember { MutableInteractionSource() }
                     Column(
                         modifier = Modifier
                             .size(StudioMetrics.TabPitch, StudioMetrics.TabPillHeight)
                             .selectable(
                                 selected = index == selected,
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = interactions,
                                 indication = null,
                                 role = Role.Tab,
                                 onClick = {
                                     if (index != selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     currentSelect(index)
                                 },
-                            ),
+                            )
+                            .studioGive(interactions, 0.9f, motion.on),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Spacer(Modifier.height(5.4.dp))
                         Box {
                             Icon(
-                                if (isSelected) tab.selectedIcon else tab.icon, contentDescription = null,
-                                modifier = Modifier.size(22.dp), tint = tint,
+                                tab.icon, contentDescription = null, tint = tint,
+                                modifier = Modifier.size(22.dp).graphicsLayer { alpha = (1f - filled).coerceIn(0f, 1f) },
                             )
-                            when {
-                                tab.badge > 0 -> Text(
-                                    text = if (tab.badge > 99) "99+" else tab.badge.toString(),
+                            Icon(
+                                tab.selectedIcon, contentDescription = null, tint = tint,
+                                modifier = Modifier.size(22.dp).graphicsLayer {
+                                    alpha = filled.coerceIn(0f, 1f)
+                                    scaleX = 0.7f + 0.3f * filled
+                                    scaleY = scaleX
+                                },
+                            )
+                            var count by remember { mutableIntStateOf(tab.badge) }
+                            if (tab.badge > 0) count = tab.badge
+                            androidx.compose.animation.AnimatedVisibility(
+                                tab.badge > 0, Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-3).dp), motion.pop, motion.unpop,
+                            ) {
+                                Text(
+                                    text = if (count > 99) "99+" else count.toString(),
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 10.dp, y = (-3).dp)
                                         .background(colors.brand, CircleShape)
                                         .widthIn(min = 15.dp)
                                         .padding(horizontal = 4.dp),
@@ -695,8 +722,10 @@ fun StudioTabBar(
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     maxLines = 1,
                                 )
-                                tab.dot -> StudioDot(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-1).dp))
                             }
+                            androidx.compose.animation.AnimatedVisibility(
+                                tab.dot && tab.badge == 0, Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-1).dp), motion.pop, motion.unpop,
+                            ) { StudioDot() }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -712,9 +741,9 @@ fun StudioTabBar(
             }
             AnimatedVisibility(
                 visible = sliding != null,
-                modifier = Modifier.graphicsLayer { translationX = pill }.offset(y = (-46).dp),
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(120)),
+                modifier = Modifier.graphicsLayer { translationX = pill * StudioMetrics.TabPitch.toPx() }.offset(y = (-46).dp),
+                enter = motion.pop,
+                exit = motion.unpop,
             ) {
                 Box(Modifier.width(StudioMetrics.TabPitch), contentAlignment = Alignment.Center) {
                     Text(
@@ -734,19 +763,61 @@ fun StudioTabBar(
 /** Space that the tab bar takes at the bottom of a page, without the system bar. */
 val StudioTabBarHeight = 69.dp
 
-/** The tab bar floating over a scrolling panel, with the content fading out behind it. */
+/** How far up from the system bar nothing of a page shows while the tab bar floats over it. */
+private val TabBarClear = 62.dp
+
+/**
+ * Fades scrolled content out towards the bottom edge: nothing is left in the last [clear], and the
+ * [fade] above it goes from full to nothing. Works over any background, a wallpaper included.
+ */
+fun Modifier.studioFadeOut(clear: Dp, fade: Dp = 24.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val end = size.height - clear.toPx()
+        drawRect(
+            brush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = end - fade.toPx(), endY = end),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+
+/** [studioFadeOut] for a list that scrolls behind the tab bar. */
+@Composable
+fun Modifier.studioFadeBehindTabBar(): Modifier =
+    studioFadeOut(clear = TabBarClear + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+
+/**
+ * The bottom room of a page with an input box: above the tab bar at rest, just above the keyboard
+ * while it is up. The larger of the two wins on every frame, so the box rides up with the
+ * keyboard the moment the keyboard reaches it.
+ */
+@Composable
+fun Modifier.studioAboveTabBar(): Modifier = windowInsetsPadding(
+    WindowInsets.ime.add(WindowInsets(bottom = 16.dp))
+        .union(WindowInsets.navigationBars.add(WindowInsets(bottom = StudioTabBarHeight)))
+        .only(WindowInsetsSides.Bottom),
+)
+
+/**
+ * The tab bar over the bottom of whichever page is open. It belongs to the shell, so it stays put
+ * while pages change, and it fades as the keyboard comes up over it. What is behind it takes no taps.
+ */
 @Composable
 fun BoxScope.StudioFloatingTabBar(modifier: Modifier = Modifier, bar: @Composable () -> Unit) {
-    val colors = DreaminaTheme.colors
-    val base = if (colors.overWallpaper) colors.surfaceOpaque.copy(alpha = 0.94f) else colors.surfaceOpaque
+    val ime = WindowInsets.ime
+    val system = WindowInsets.navigationBars
     Box(
-        modifier = modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(0f to base.copy(alpha = 0f), 0.42f to base.copy(alpha = base.alpha * 0.92f), 1f to base))
-            .navigationBarsPadding()
-            .padding(top = 30.dp, bottom = 5.dp),
-    ) { bar() }
+        modifier = modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .graphicsLayer {
+                val room = system.getBottom(this) + StudioTabBarHeight.toPx()
+                alpha = (1f - 1.6f * ime.getBottom(this) / room).coerceIn(0f, 1f)
+            }
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Box(Modifier.fillMaxWidth().height(TabBarClear).pointerInput(Unit) { detectTapGestures { } })
+        Box(Modifier.padding(bottom = 5.dp)) { bar() }
+    }
 }
 
 /** Content column with the standard card margin, for pages without a panel. */
@@ -761,11 +832,10 @@ fun StudioCards(modifier: Modifier = Modifier, content: @Composable ColumnScope.
 
 // ---------- What the shell lends to each tab ----------
 
-/** The menu button and the tab bar belong to the shell; each tab decides where they go. */
+/** What a page needs from the shell around it. */
 class StudioShell(
     val openDrawer: () -> Unit = {},
     val menuDot: Boolean = false,
-    val tabBar: @Composable () -> Unit = {},
 )
 
 val LocalStudioShell = staticCompositionLocalOf { StudioShell() }

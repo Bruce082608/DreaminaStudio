@@ -7,12 +7,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +38,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaRatioIcon
 import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.ShotTemplateItem
 import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
@@ -48,6 +46,7 @@ import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioStepSlider
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.model.CustomSizeLimit
 import xyz.dreaminastudio.core.model.MediaKind
 import xyz.dreaminastudio.core.model.OutputFolder
@@ -78,7 +77,7 @@ fun GenerationSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "生成参数") {
-        Column(Modifier.heightIn(max = 640.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.sheetScroll(640.dp)) {
             StudioGroup {
                 row("生成方式", value = modeLabel, onClick = onOpenMode)
                 if (modelLabel != null) row("模型", value = modelLabel, onClick = onOpenModel)
@@ -128,6 +127,7 @@ fun ModePickerSheet(
     onDismiss: () -> Unit,
 ) {
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "生成方式") {
+        val close = LocalSheetClose.current
         StudioGroup {
             CreateDraftReducer.tasksForMediaKind(mediaKind).forEach { task ->
                 row(
@@ -136,7 +136,7 @@ fun ModePickerSheet(
                     selected = task.raw == selected,
                     onClick = {
                         onSelect(task.raw)
-                        onDismiss()
+                        close()
                     },
                 )
             }
@@ -148,6 +148,7 @@ fun ModePickerSheet(
 @Composable
 fun TemplatePickerSheet(onSelect: (ShotTemplateItem) -> Unit, onDismiss: () -> Unit) {
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "灵感模板") {
+        val close = LocalSheetClose.current
         StudioGroup {
             DreaminaShotTemplates.forEach { template ->
                 row(
@@ -161,7 +162,7 @@ fun TemplatePickerSheet(onSelect: (ShotTemplateItem) -> Unit, onDismiss: () -> U
                     },
                     onClick = {
                         onSelect(template)
-                        onDismiss()
+                        close()
                     },
                 )
             }
@@ -217,7 +218,8 @@ fun RatioPickerSheet(
     }
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "画幅") {
-        Column(Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState())) {
+        val close = LocalSheetClose.current
+        Column(Modifier.sheetScroll(620.dp)) {
             if (useCustom && customSizeAllowed) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     DreaminaTextField(
@@ -250,7 +252,7 @@ fun RatioPickerSheet(
                     {
                         if (parsedW != null && parsedH != null && customError == null) {
                             onApplyCustomSize(parsedW, parsedH)
-                            onDismiss()
+                            close()
                         }
                     },
                     Modifier.fillMaxWidth().padding(top = 14.dp),
@@ -267,7 +269,7 @@ fun RatioPickerSheet(
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         onSelectRatio(ratio)
-                                        onDismiss()
+                                        close()
                                     },
                                 )
                             }
@@ -359,13 +361,14 @@ fun FolderPickerSheet(
             }
         },
     ) {
-        Column(Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState())) {
+        val close = LocalSheetClose.current
+        Column(Modifier.sheetScroll(620.dp)) {
             StudioGroup {
                 row(
                     "未归档", subtitle = "不放进文件夹", selected = normalizedSelected.isEmpty(),
                     onClick = {
                         onSelectFolder("")
-                        onDismiss()
+                        close()
                     },
                 )
                 folders.filterNot { it.system && it.key == unfiledKey }.forEach { folder ->
@@ -373,7 +376,7 @@ fun FolderPickerSheet(
                         folder.name, subtitle = "${folder.runCount} 个作品", selected = normalizedSelected == folder.key,
                         onClick = {
                             onSelectFolder(folder.key)
-                            onDismiss()
+                            close()
                         },
                     )
                 }

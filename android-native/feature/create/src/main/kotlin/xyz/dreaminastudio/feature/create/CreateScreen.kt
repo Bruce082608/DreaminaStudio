@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -32,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +54,6 @@ import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
 import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.LocalStudioShell
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioComposerFrame
 import xyz.dreaminastudio.core.designsystem.StudioIcons
@@ -70,6 +68,8 @@ import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
+import xyz.dreaminastudio.core.designsystem.studioAboveTabBar
+import xyz.dreaminastudio.core.designsystem.studioFadeOut
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.CreationEngine
 import xyz.dreaminastudio.core.model.MediaKind
@@ -92,7 +92,7 @@ fun CreateScreen(
     val sheets = remember { mutableStateListOf<CreateSheet>() }
     fun open(sheet: CreateSheet) {
         if (sheet == CreateSheet.FOLDER) viewModel.refreshFolders()
-        sheets += sheet
+        if (sheet !in sheets) sheets += sheet
     }
     var pendingFrameIsFirst by remember { mutableStateOf(true) }
 
@@ -241,7 +241,6 @@ fun CreateScreen(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val focus = LocalFocusManager.current
-    val shell = LocalStudioShell.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val promptState = rememberPromptFieldState(uiState.draft.prompt, viewModel::updatePrompt)
     var writing by remember { mutableStateOf(false) }
@@ -295,7 +294,7 @@ fun CreateScreen(
             },
         ) {
             Column(
-                Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+                Modifier.fillMaxSize().studioAboveTabBar(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val modePills: @Composable () -> Unit = {
@@ -310,7 +309,8 @@ fun CreateScreen(
                 Box(Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()) {
                     if (showReferenceSection) {
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp),
+                            Modifier.fillMaxSize().studioFadeOut(clear = 4.dp, fade = 16.dp).verticalScroll(rememberScrollState())
+                                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 22.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             modePills()
@@ -413,23 +413,19 @@ fun CreateScreen(
                                     onFocusChange = { writing = it },
                                 )
                             },
-                            pills = {
+                            before = {
                                 StudioInnerPill(
                                     CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
-                                    { open(CreateSheet.MODEL) }, Modifier.weight(1f, fill = false), description = "选择模型",
+                                    { open(CreateSheet.MODEL) }, description = "选择模型",
                                 )
-                                StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) })
                             },
-                            trailing = {
-                                if (expanded) {
-                                    if (costLabel != null && uiState.validationError.isEmpty()) {
-                                        Text(costLabel, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
-                                    }
-                                } else {
-                                    StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) })
+                            mover = { StudioInnerButton(StudioIcons.Tune, "生成参数", { open(CreateSheet.SETTINGS) }) },
+                            extra = {
+                                if (costLabel != null && uiState.validationError.isEmpty()) {
+                                    Text(costLabel, style = MaterialTheme.typography.bodySmall, color = colors.muted, maxLines = 1)
                                 }
-                                send()
                             },
+                            send = send,
                         )
                     } else {
                         // Upscaling and multi-frame stories have no single prompt: show the price and one button.
@@ -442,8 +438,7 @@ fun CreateScreen(
                                     style = MaterialTheme.typography.bodyLarge, color = colors.muted, maxLines = 1,
                                 )
                             },
-                            pills = {},
-                            trailing = {
+                            send = {
                                 StudioPillButton(
                                     when {
                                         uiState.isSubmitting -> "提交中…"
@@ -456,11 +451,6 @@ fun CreateScreen(
                             },
                         )
                     }
-                }
-                if (imeVisible) {
-                    Spacer(Modifier.height(16.dp))
-                } else {
-                    Box(Modifier.padding(top = 16.dp, bottom = 5.dp)) { shell.tabBar() }
                 }
             }
 
@@ -476,88 +466,91 @@ fun CreateScreen(
         }
     }
 
-    val close: () -> Unit = { sheets.removeAt(sheets.lastIndex) }
-    when (sheets.lastOrNull()) {
-        CreateSheet.SETTINGS -> GenerationSettingsSheet(
-            modeLabel = modeLabel,
-            modelLabel = if (allowedModels.isEmpty()) null else CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
-            ratioLabel = when {
-                allowedRatios.isEmpty() -> null
-                customSizeAllowed && uiState.draft.width != null && uiState.draft.height != null ->
-                    "${uiState.draft.width} × ${uiState.draft.height}"
-                else -> uiState.draft.ratio.ifEmpty { "未选择" }
-            },
-            resolutions = allowedResolutions,
-            resolution = uiState.draft.resolution,
-            durationRange = durationRange,
-            duration = uiState.draft.duration ?: durationRange?.first ?: 5,
-            generateNumRange = generateNumRange.takeIf {
-                taskType == AgentTaskType.TEXT2IMAGE.raw || taskType == AgentTaskType.IMAGE2IMAGE.raw
-            },
-            generateNum = uiState.draft.generateNum,
-            folderLabel = uiState.selectedFolderLabel,
-            costLabel = listOfNotNull(costLabel, uiState.creditYuanText?.takeIf { it.isNotBlank() }).joinToString("  ").ifBlank { "暂无报价" },
-            balance = uiState.creditBalance,
-            onOpenMode = { open(CreateSheet.MODE) },
-            onOpenModel = { open(CreateSheet.MODEL) },
-            onOpenRatio = { open(CreateSheet.RATIO) },
-            onOpenFolder = { open(CreateSheet.FOLDER) },
-            onSelectResolution = viewModel::selectResolution,
-            onSelectDuration = viewModel::updateDuration,
-            onSelectNum = viewModel::updateGenerateNum,
-            onDismiss = close,
-        )
+    // A sheet opened from another one slides over it; closing it shows the first one again.
+    sheets.toList().forEach { sheet ->
+        key(sheet) {
+            val close: () -> Unit = { sheets.remove(sheet) }
+            when (sheet) {
+                CreateSheet.SETTINGS -> GenerationSettingsSheet(
+                    modeLabel = modeLabel,
+                    modelLabel = if (allowedModels.isEmpty()) null else CreationEngine.modelMenuLabel(contract, taskType, effectiveModel),
+                    ratioLabel = when {
+                        allowedRatios.isEmpty() -> null
+                        customSizeAllowed && uiState.draft.width != null && uiState.draft.height != null ->
+                            "${uiState.draft.width} × ${uiState.draft.height}"
+                        else -> uiState.draft.ratio.ifEmpty { "未选择" }
+                    },
+                    resolutions = allowedResolutions,
+                    resolution = uiState.draft.resolution,
+                    durationRange = durationRange,
+                    duration = uiState.draft.duration ?: durationRange?.first ?: 5,
+                    generateNumRange = generateNumRange.takeIf {
+                        taskType == AgentTaskType.TEXT2IMAGE.raw || taskType == AgentTaskType.IMAGE2IMAGE.raw
+                    },
+                    generateNum = uiState.draft.generateNum,
+                    folderLabel = uiState.selectedFolderLabel,
+                    costLabel = listOfNotNull(costLabel, uiState.creditYuanText?.takeIf { it.isNotBlank() }).joinToString("  ").ifBlank { "暂无报价" },
+                    balance = uiState.creditBalance,
+                    onOpenMode = { open(CreateSheet.MODE) },
+                    onOpenModel = { open(CreateSheet.MODEL) },
+                    onOpenRatio = { open(CreateSheet.RATIO) },
+                    onOpenFolder = { open(CreateSheet.FOLDER) },
+                    onSelectResolution = viewModel::selectResolution,
+                    onSelectDuration = viewModel::updateDuration,
+                    onSelectNum = viewModel::updateGenerateNum,
+                    onDismiss = close,
+                )
 
-        CreateSheet.MODE -> ModePickerSheet(
-            mediaKind = uiState.mediaKind,
-            selected = taskType,
-            onSelect = viewModel::selectTaskType,
-            onDismiss = close,
-        )
+                CreateSheet.MODE -> ModePickerSheet(
+                    mediaKind = uiState.mediaKind,
+                    selected = taskType,
+                    onSelect = viewModel::selectTaskType,
+                    onDismiss = close,
+                )
 
-        CreateSheet.MODEL -> ModelChannelPickerSheet(
-            contract = contract,
-            availability = uiState.contractState.availability,
-            taskType = taskType,
-            selectedModel = effectiveModel,
-            isAdmin = uiState.isAdmin,
-            onSelectModel = viewModel::selectModel,
-            onDismiss = close,
-        )
+                CreateSheet.MODEL -> ModelChannelPickerSheet(
+                    contract = contract,
+                    availability = uiState.contractState.availability,
+                    taskType = taskType,
+                    selectedModel = effectiveModel,
+                    isAdmin = uiState.isAdmin,
+                    onSelectModel = viewModel::selectModel,
+                    onDismiss = close,
+                )
 
-        CreateSheet.RATIO -> RatioPickerSheet(
-            allowedRatios = allowedRatios,
-            selectedRatio = uiState.draft.ratio,
-            customSizeAllowed = customSizeAllowed,
-            customSizeLimit = contract.customSizeLimits[uiState.draft.resolution],
-            currentWidth = uiState.draft.width,
-            currentHeight = uiState.draft.height,
-            resolution = uiState.draft.resolution,
-            onSelectRatio = viewModel::selectRatio,
-            onApplyCustomSize = { w, h -> viewModel.setCustomSize(w, h) },
-            onClearCustomSize = viewModel::clearCustomSize,
-            onDismiss = close,
-        )
+                CreateSheet.RATIO -> RatioPickerSheet(
+                    allowedRatios = allowedRatios,
+                    selectedRatio = uiState.draft.ratio,
+                    customSizeAllowed = customSizeAllowed,
+                    customSizeLimit = contract.customSizeLimits[uiState.draft.resolution],
+                    currentWidth = uiState.draft.width,
+                    currentHeight = uiState.draft.height,
+                    resolution = uiState.draft.resolution,
+                    onSelectRatio = viewModel::selectRatio,
+                    onApplyCustomSize = { w, h -> viewModel.setCustomSize(w, h) },
+                    onClearCustomSize = viewModel::clearCustomSize,
+                    onDismiss = close,
+                )
 
-        CreateSheet.FOLDER -> FolderPickerSheet(
-            folders = uiState.folders,
-            selectedFolderKey = uiState.draft.folderKey,
-            unfiledKey = uiState.unfiledKey,
-            isLoading = uiState.isLoadingFolders,
-            isCreating = uiState.isCreatingFolder,
-            folderError = uiState.folderError,
-            onSelectFolder = viewModel::selectFolder,
-            onCreateFolder = viewModel::createFolder,
-            onRefresh = viewModel::refreshFolders,
-            onDismiss = close,
-        )
+                CreateSheet.FOLDER -> FolderPickerSheet(
+                    folders = uiState.folders,
+                    selectedFolderKey = uiState.draft.folderKey,
+                    unfiledKey = uiState.unfiledKey,
+                    isLoading = uiState.isLoadingFolders,
+                    isCreating = uiState.isCreatingFolder,
+                    folderError = uiState.folderError,
+                    onSelectFolder = viewModel::selectFolder,
+                    onCreateFolder = viewModel::createFolder,
+                    onRefresh = viewModel::refreshFolders,
+                    onDismiss = close,
+                )
 
-        CreateSheet.TEMPLATES -> TemplatePickerSheet(
-            onSelect = { viewModel.updatePrompt(it.prompt) },
-            onDismiss = close,
-        )
-
-        null -> Unit
+                CreateSheet.TEMPLATES -> TemplatePickerSheet(
+                    onSelect = { viewModel.updatePrompt(it.prompt) },
+                    onDismiss = close,
+                )
+            }
+        }
     }
 }
 

@@ -4,8 +4,12 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -48,7 +52,8 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
-import xyz.dreaminastudio.core.designsystem.tactilePress
+import xyz.dreaminastudio.core.designsystem.studioGive
+import xyz.dreaminastudio.core.designsystem.studioItem
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryCategory
 import xyz.dreaminastudio.core.model.ServerConfig
@@ -143,7 +148,7 @@ fun AssetPickerBottomSheet(
                     val isSelected = asset.id in selectedIds
                     PickerAssetTile(
                         asset = asset,
-                        modifier = assetItemMotion(motion),
+                        modifier = studioItem(),
                         serverConfig = serverConfig,
                         selected = isSelected,
                         enabled = isSelected || selectedIds.size < maxSelection,
@@ -173,16 +178,23 @@ private fun PickerAssetTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.motion
     val shape = MaterialTheme.shapes.medium
+    val interactions = remember { MutableInteractionSource() }
+    val shown by animateFloatAsState(if (enabled) 1f else 0.45f, motion.tint(), label = "pickable")
+    val ring by animateColorAsState(if (selected) colors.ink else colors.ink.copy(alpha = 0f), motion.tint(), label = "picked")
     Box(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .tactilePress(enabled = enabled)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .studioGive(interactions, 0.95f, enabled && motion.on)
+            .graphicsLayer { alpha = shown }
             .clip(shape)
-            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
-            .then(if (selected) Modifier.border(2.dp, colors.ink, shape) else Modifier),
+            .toggleable(
+                value = selected, interactionSource = interactions, indication = LocalIndication.current, enabled = enabled,
+                role = Role.Checkbox, onValueChange = { onClick() },
+            )
+            .border(2.dp, ring, shape),
     ) {
         AssetThumbnailImage(asset = asset, serverConfig = serverConfig, modifier = Modifier.fillMaxSize())
         Text(

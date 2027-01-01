@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,10 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +40,7 @@ import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.StudioCardRow
 import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioGroup
@@ -49,6 +50,9 @@ import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.quietClick
+import xyz.dreaminastudio.core.designsystem.sheetBleed
+import xyz.dreaminastudio.core.designsystem.sheetBottom
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.designsystem.studioRowShape
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContract
@@ -182,20 +186,23 @@ fun MoveToFolderSheet(
 ) {
     // The server lists 未归档 as a system folder too; it already has its own first row.
     val others = remember(folders, unfiledKey) { folders.filter { it.key != unfiledKey } }
-    val choose: (String) -> Unit = { key ->
-        onSelectFolder(key)
-        onDismiss()
-    }
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "移动到文件夹") {
+        val close = LocalSheetClose.current
+        val choose: (String) -> Unit = { key ->
+            onSelectFolder(key)
+            close()
+        }
         StudioGroup {
             row("新建文件夹", icon = StudioIcons.CreateNewFolder) {
-                onDismiss()
+                close()
                 onRequestCreateFolder()
             }
         }
         Spacer(Modifier.height(12.dp))
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(MaterialTheme.shapes.medium),
+            modifier = Modifier.fillMaxWidth().sheetBleed(420.dp)
+                .clip(RoundedCornerShape(topStart = StudioMetrics.CardCorner, topEnd = StudioMetrics.CardCorner)),
+            contentPadding = PaddingValues(bottom = sheetBottom),
             verticalArrangement = Arrangement.spacedBy(StudioMetrics.CardGap),
         ) {
             item(key = unfiledKey) {
@@ -233,7 +240,7 @@ fun RunParamsDetailSheet(
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "任务详情") {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(680.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             run.displayError?.let { message -> StudioNote(message, tone = BadgeTone.Danger) }

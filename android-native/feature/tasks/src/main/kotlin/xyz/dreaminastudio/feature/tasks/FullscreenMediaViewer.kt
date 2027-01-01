@@ -1,11 +1,7 @@
 package xyz.dreaminastudio.feature.tasks
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -38,8 +34,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
@@ -49,14 +43,20 @@ import xyz.dreaminastudio.core.designsystem.StudioMediaAction
 import xyz.dreaminastudio.core.designsystem.StudioMenu
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
+import xyz.dreaminastudio.core.designsystem.StudioStage
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
 import xyz.dreaminastudio.core.media.MediaExportState
+import xyz.dreaminastudio.core.media.StagePoster
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.AgentRun
 import xyz.dreaminastudio.core.model.CreationContractState
 import xyz.dreaminastudio.core.model.CreationEngine
 import xyz.dreaminastudio.core.model.OutputFolder
 import xyz.dreaminastudio.core.model.ServerConfig
+
+/** Room that a video leaves for the buttons above and below it. */
+private val VideoTop = 68.dp
+private val VideoBottom = 108.dp
 
 @Composable
 fun FullscreenMediaViewer(
@@ -109,65 +109,20 @@ fun FullscreenMediaViewer(
     )
     val currentItem = mediaItems.getOrNull(pagerState.currentPage)
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        BackHandler(onBack = onClose)
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(colors.cinemaBg),
-        ) {
-            if (mediaItems.isEmpty()) {
-                ViewerEmptyOrErrorContent(
-                    run = run,
-                    isLoadingDetail = viewerState.isLoadingDetail,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
-                ) { page ->
-                    val item = mediaItems[page]
-                    if (item.isVideo) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(
-                                    top = if (chromeVisible) 68.dp else 0.dp,
-                                    bottom = if (chromeVisible) 108.dp else 0.dp,
-                                ),
-                        ) {
-                            DreaminaVideoPlayer(
-                                url = item.url,
-                                okHttpClient = okHttpClient,
-                                isActivePage = pagerState.currentPage == page,
-                                autoPlay = true,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    } else {
-                        ZoomableImageViewer(
-                            url = item.url,
-                            contentDescription = TasksFormatters.runTitle(run),
-                            modifier = Modifier.fillMaxSize(),
-                            onTap = { chromeVisible = !chromeVisible },
-                        )
-                    }
-                }
-            }
-
+    val firstPage = remember { pagerState.currentPage }
+    val isVideo = mediaItems.getOrNull(firstPage)?.isVideo == true
+    val motion = DreaminaTheme.motion
+    StudioStage(
+        onClosed = onClose,
+        mediaTop = if (isVideo) VideoTop else 0.dp,
+        mediaBottom = if (isVideo) VideoBottom else 0.dp,
+        sameMedia = { pagerState.currentPage == firstPage },
+        chrome = { stage ->
             // Top bar: the same round buttons as the other pages, dark because they sit on media.
             AnimatedVisibility(
                 visible = chromeVisible,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
+                enter = motion.show,
+                exit = motion.hide,
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 Row(
@@ -176,7 +131,7 @@ fun FullscreenMediaViewer(
                     ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DreaminaGlassIconButton(onClick = onClose) {
+                    DreaminaGlassIconButton(onClick = stage.close) {
                         Icon(StudioIcons.Close, contentDescription = "关闭", modifier = Modifier.size(20.dp))
                     }
                     Text(
@@ -210,8 +165,8 @@ fun FullscreenMediaViewer(
 
             AnimatedVisibility(
                 visible = chromeVisible,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
+                enter = motion.show,
+                exit = motion.hide,
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 Column(
@@ -281,19 +236,65 @@ fun FullscreenMediaViewer(
                         }
                         when {
                             viewerState.retryRequest != null ->
-                                StudioMediaAction("更新中", StudioIcons.Refresh, loading = true) {}
+                            StudioMediaAction("更新中", StudioIcons.Refresh, loading = true) {}
                             viewerState.canStopRetry ->
-                                StudioMediaAction("停止自动重试", StudioIcons.StopCircle) { onToggleRetry(run, false) }
+                            StudioMediaAction("停止自动重试", StudioIcons.StopCircle) { onToggleRetry(run, false) }
                             viewerState.canEnableRetry ->
-                                StudioMediaAction("自动重试", StudioIcons.Refresh) { confirmRetry = true }
+                            StudioMediaAction("自动重试", StudioIcons.Refresh) { confirmRetry = true }
                             !viewerState.hasCurrentDetail && source != null &&
-                                (run.status == "failed" || run.autoRetryRootId != null) ->
-                                StudioMediaAction("刷新重试状态", StudioIcons.Refresh, loading = viewerState.isLoadingDetail, onClick = onRetryDetail)
+                            (run.status == "failed" || run.autoRetryRootId != null) ->
+                            StudioMediaAction("刷新重试状态", StudioIcons.Refresh, loading = viewerState.isLoadingDetail, onClick = onRetryDetail)
                         }
                     }
                 }
             }
+        },
+    ) { stage ->
+        if (mediaItems.isEmpty()) {
+            ViewerEmptyOrErrorContent(
+                run = run,
+                isLoadingDetail = viewerState.isLoadingDetail,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val item = mediaItems[page]
+                val poster: (@Composable () -> Unit)? = stage.poster?.takeIf { page == firstPage }?.let { url -> { StagePoster(url) } }
+                if (item.isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = VideoTop, bottom = VideoBottom),
+                    ) {
+                        // The player is heavy to build, so it waits until the picture has landed.
+                        if (stage.arrived) {
+                            DreaminaVideoPlayer(
+                                url = item.url,
+                                okHttpClient = okHttpClient,
+                                isActivePage = pagerState.currentPage == page,
+                                autoPlay = true,
+                                modifier = Modifier.fillMaxSize(),
+                                poster = poster,
+                            )
+                        } else {
+                            poster?.invoke()
+                        }
+                    }
+                } else {
+                    ZoomableImageViewer(
+                        url = item.url,
+                        contentDescription = TasksFormatters.runTitle(run),
+                        modifier = Modifier.fillMaxSize(),
+                        onTap = { chromeVisible = !chromeVisible },
+                        placeholder = poster,
+                    )
+                }
+            }
         }
+
     }
 
     if (showParamsSheet) {

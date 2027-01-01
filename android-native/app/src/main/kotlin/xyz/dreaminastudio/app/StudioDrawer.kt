@@ -34,6 +34,7 @@ import xyz.dreaminastudio.core.designsystem.StudioListRow
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioWordmark
+import xyz.dreaminastudio.core.designsystem.studioFadeOut
 import xyz.dreaminastudio.core.model.DirectorConversationSummary
 import xyz.dreaminastudio.feature.director.ConversationActions
 import xyz.dreaminastudio.feature.director.ConversationDialogs
@@ -69,7 +70,10 @@ internal fun StudioDrawerContent(
                 dot = unreadCount > 0, container = colors.control,
             )
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(top = 16.dp, bottom = 12.dp)) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().studioFadeOut(clear = 0.dp, fade = 16.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 18.dp),
+        ) {
             item(key = "credits") {
                 Row(
                     Modifier

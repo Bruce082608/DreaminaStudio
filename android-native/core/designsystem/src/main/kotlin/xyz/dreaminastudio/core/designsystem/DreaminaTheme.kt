@@ -2,6 +2,7 @@ package xyz.dreaminastudio.core.designsystem
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -400,6 +401,11 @@ object DreaminaTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalAppearanceSettings.current
+
+    val motion: StudioMotion
+        @Composable
+        @ReadOnlyComposable
+        get() = if (LocalAppearanceSettings.current.enableMotionEffects) StudioMotion.On else StudioMotion.Off
 }
 
 @Composable
@@ -427,6 +433,7 @@ fun DreaminaTheme(
             context = context,
         )
     }
+    val heroes = remember { StudioHeroes() }
     val materialScheme = remember(dreaminaColors) {
         buildMaterialScheme(dreaminaColors)
     }
@@ -439,7 +446,11 @@ fun DreaminaTheme(
             colorScheme = materialScheme,
             typography = DreaminaTypography,
             shapes = DreaminaShapes,
-            content = content,
-        )
+        ) {
+            val light = remember(dreaminaColors.ink, resolvedAppearance.enableMotionEffects) {
+                StudioPressLight(studioPressTint(dreaminaColors.ink), resolvedAppearance.enableMotionEffects)
+            }
+            CompositionLocalProvider(LocalIndication provides light, LocalStudioHeroes provides heroes, content = content)
+        }
     }
 }

@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.StudioGroup
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
 import xyz.dreaminastudio.core.model.ModelAvailabilityResponse
@@ -72,6 +72,7 @@ fun ModelChannelPickerSheet(
     val providerModels = groupedByProvider[activeProviderGroup?.key].orEmpty()
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "模型") {
+        val close = LocalSheetClose.current
         if (visibleProviderGroups.size > 1) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -87,7 +88,7 @@ fun ModelChannelPickerSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
-        Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxWidth().sheetScroll(520.dp)) {
             StudioGroup {
                 providerModels.forEach { modelId ->
                     val available = CreationEngine.isModelAvailable(taskType, modelId, availability)
@@ -111,7 +112,7 @@ fun ModelChannelPickerSheet(
                         },
                         onClick = {
                             onSelectModel(modelId)
-                            onDismiss()
+                            close()
                         },
                     )
                 }

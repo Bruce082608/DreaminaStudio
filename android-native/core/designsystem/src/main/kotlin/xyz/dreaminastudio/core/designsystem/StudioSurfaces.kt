@@ -1,8 +1,13 @@
 package xyz.dreaminastudio.core.designsystem
 
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -20,7 +25,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,31 +43,41 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -73,10 +87,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Fill for fields, chips and quiet buttons. White on a grey sheet, light grey on a white panel. */
@@ -95,7 +118,30 @@ fun Modifier.quietClick(onClick: () -> Unit, onLongClick: (() -> Unit)? = null):
 
 // ---------- Menu ----------
 
-/** The rounded white menu that opens from a button. */
+/** Below the button if there is room, above it if not; lined up with the side that fits. */
+private class MenuPosition(
+    private val offset: IntOffset,
+    private val margin: Int,
+    private val onPlaced: (TransformOrigin) -> Unit,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+    ): IntOffset {
+        val room = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+        val startX = anchorBounds.left + offset.x
+        val endX = anchorBounds.right - popupContentSize.width + offset.x
+        val x = if (startX in 0..room) startX else if (endX in 0..room) endX else startX.coerceIn(0, room)
+        val below = anchorBounds.bottom + offset.y
+        val above = anchorBounds.top - popupContentSize.height + offset.y
+        val fitsBelow = below + popupContentSize.height <= windowSize.height - margin
+        val y = if (fitsBelow || above < margin) below.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)) else above
+        val pivot = (anchorBounds.center.x - x) / popupContentSize.width.coerceAtLeast(1).toFloat()
+        onPlaced(TransformOrigin(pivot.coerceIn(0f, 1f), if (y >= anchorBounds.center.y) 0f else 1f))
+        return IntOffset(x, y)
+    }
+}
+
+/** The rounded white menu that grows out of the button it belongs to. */
 @Composable
 fun StudioMenu(
     expanded: Boolean,
@@ -106,18 +152,42 @@ fun StudioMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        modifier = modifier.width(width),
-        offset = offset,
-        shape = RoundedCornerShape(28.dp),
-        containerColor = colors.surfaceElevated,
-        tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.2.dp, colors.line),
-        content = content,
-    )
+    val motion = DreaminaTheme.motion
+    val density = LocalDensity.current
+    val at = remember { Animatable(0f) }
+    val visible by remember { derivedStateOf { at.value > 0f } }
+    LaunchedEffect(expanded, motion) {
+        if (expanded) {
+            at.animateTo(1f, if (motion.on) spring(0.78f, 480f, 0.001f) else snap())
+        } else {
+            at.animateTo(0f, if (motion.on) tween(130, easing = FastOutLinearInEasing) else snap())
+        }
+    }
+    if (!expanded && !visible) return
+    var origin by remember { mutableStateOf(TransformOrigin(0f, 1f)) }
+    val position = remember(offset, density) {
+        with(density) { MenuPosition(IntOffset(offset.x.roundToPx(), offset.y.roundToPx()), 24.dp.roundToPx()) { origin = it } }
+    }
+    val shape = RoundedCornerShape(28.dp)
+    Popup(popupPositionProvider = position, onDismissRequest = onDismissRequest, properties = PopupProperties(focusable = expanded)) {
+        Surface(
+            modifier = Modifier.graphicsLayer {
+                val v = at.value
+                alpha = (v * 2.2f).coerceIn(0f, 1f)
+                scaleX = 0.5f + 0.5f * v
+                scaleY = scaleX
+                transformOrigin = origin
+                // Fades each part by itself, so the shadow is not cut off at the edge of a layer.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
+            shape = shape,
+            color = colors.surfaceElevated,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.2.dp, colors.line),
+        ) {
+            Column(modifier.width(width).verticalScroll(rememberScrollState()).padding(vertical = 8.dp), content = content)
+        }
+    }
 }
 
 @Composable
@@ -194,6 +264,7 @@ fun StudioDialog(
 ) {
     val colors = DreaminaTheme.colors
     Dialog(onDismissRequest = onDismissRequest) {
+        StudioDialogMotion()
         Surface(
             modifier = modifier.fillMaxWidth().widthIn(max = 360.dp),
             shape = RoundedCornerShape(28.dp),
@@ -240,15 +311,13 @@ fun StudioPillButton(
     height: Dp = 48.dp,
 ) {
     val colors = DreaminaTheme.colors
-    val interactions = remember { MutableInteractionSource() }
-    Surface(
+    StudioTap(
         onClick = onClick,
-        modifier = modifier.heightIn(min = height).tactilePress(enabled, interactions),
+        modifier = modifier.heightIn(min = height),
         enabled = enabled,
         shape = CircleShape,
         color = if (enabled) container else colors.surfaceSubtle,
         contentColor = if (enabled) contentColor else colors.faint,
-        interactionSource = interactions,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp),
@@ -256,7 +325,9 @@ fun StudioPillButton(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            StudioMorph(text) {
+                Text(it, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -273,11 +344,12 @@ fun StudioInnerPill(
     opensMenu: Boolean = false,
 ) {
     val colors = DreaminaTheme.colors
-    Surface(
+    StudioTap(
         onClick = onClick,
         modifier = modifier.height(36.dp).then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier),
         shape = CircleShape,
         color = if (strong) colors.brandSoft else colors.surfaceSoft,
+        contentColor = if (strong) colors.brandInk else colors.ink,
     ) {
         Row(
             modifier = Modifier.padding(start = if (icon == null) 16.dp else 12.dp, end = if (opensMenu) 11.dp else 16.dp),
@@ -285,10 +357,12 @@ fun StudioInnerPill(
             horizontalArrangement = Arrangement.spacedBy(if (icon != null) 6.dp else 3.dp),
         ) {
             if (icon != null) Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = if (strong) colors.brandInk else colors.ink)
-            Text(
-                text, modifier = Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
-                color = if (strong) colors.brandInk else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            StudioMorph(text, Modifier.weight(1f, fill = false)) {
+                Text(
+                    it, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
+                    color = LocalContentColor.current, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (opensMenu) Icon(StudioIcons.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.muted)
         }
     }
@@ -338,14 +412,13 @@ fun StudioMediaAction(
 ) {
     val colors = DreaminaTheme.colors
     val ink = if (primary) Color(0xFF181818) else Color.White
-    val interactions = remember { MutableInteractionSource() }
-    Surface(
+    StudioTap(
         onClick = onClick,
         enabled = !loading,
-        modifier = modifier.height(44.dp).tactilePress(!loading, interactions),
+        modifier = modifier.height(44.dp),
         shape = CircleShape,
         color = if (primary) Color.White else colors.surfaceGlass,
-        interactionSource = interactions,
+        contentColor = ink,
     ) {
         Row(
             modifier = Modifier.padding(start = 14.dp, end = 17.dp),
@@ -355,9 +428,9 @@ fun StudioMediaAction(
             if (loading) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = ink)
             } else {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = ink)
+                StudioSwapIcon(icon, 18.dp, ink)
             }
-            Text(label, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
+            StudioMorph(label) { Text(it, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1) }
         }
     }
 }
@@ -366,8 +439,10 @@ fun StudioMediaAction(
 
 /**
  * One input box. At rest it is a 56dp capsule with every control on one line; while writing it
- * grows into a card with the text on top and the controls below. The field keeps its place in
- * the composition in both forms, so focus and the cursor are never lost.
+ * grows into a card with the text on top and the controls below. The two are one shape in
+ * motion: the field slides up, [mover] travels from the right to the left, and the controls that
+ * only the card has fade in. The field keeps its place in the composition, so focus and the
+ * cursor are never lost.
  */
 @Composable
 fun StudioComposerFrame(
@@ -376,11 +451,26 @@ fun StudioComposerFrame(
     header: (@Composable () -> Unit)? = null,
     leading: @Composable () -> Unit,
     field: @Composable () -> Unit,
-    pills: @Composable RowScope.() -> Unit,
-    trailing: @Composable RowScope.() -> Unit,
+    /** Card only, left of [mover]. */
+    before: @Composable () -> Unit = {},
+    /** Always there: beside the send button at rest, next to the other controls in the card. */
+    mover: @Composable () -> Unit = {},
+    /** Card only, right of [mover]. */
+    after: @Composable () -> Unit = {},
+    /** Card only, left of the send button. */
+    extra: @Composable () -> Unit = {},
+    send: @Composable () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
+    val motion = DreaminaTheme.motion
     val shape = RoundedCornerShape(28.dp)
+    val open by animateFloatAsState(if (expanded) 1f else 0f, motion.morph(0.0005f), label = "composer")
+    val headed by animateFloatAsState(if (header != null) 1f else 0f, motion.morph(0.001f), label = "composerHeader")
+    // A new line of text moves the controls down instead of making them jump.
+    var textHeight by remember { mutableIntStateOf(0) }
+    val textRoom by animateFloatAsState(textHeight.toFloat(), motion.morph(0.5f), label = "composerText")
+    var lastHeader by remember { mutableStateOf(header) }
+    if (header != null) lastHeader = header
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -391,48 +481,63 @@ fun StudioComposerFrame(
             .background(colors.composer, shape)
             .then(Modifier.studioOutline(colors.composerLine, 28.dp)),
     ) {
-        header?.invoke()
+        AnimatedVisibility(header != null, enter = motion.unfold, exit = motion.fold) { lastHeader?.invoke() }
         Layout(
             contents = listOf(
                 { Box { leading() } },
-                { Box(Modifier.fillMaxWidth()) { field() } },
-                { Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = pills) },
-                { Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = trailing) },
+                { Box(Modifier.fillMaxWidth().onSizeChanged { textHeight = it.height }) { field() } },
+                { Box { before() } },
+                { Box { mover() } },
+                { Box { after() } },
+                { Box { extra() } },
+                { Box { send() } },
             ),
         ) { slots, constraints ->
+            val p = open.coerceIn(0f, 1f)
             val width = constraints.maxWidth
             val loose = constraints.copy(minWidth = 0, minHeight = 0)
             val inset = 10.dp.roundToPx()
-            val lead = slots[0].map { it.measure(loose) }.first()
-            val tail = slots[3].map { it.measure(loose) }.first()
-            if (!expanded) {
-                val gap = 14.dp.roundToPx()
-                val fieldWidth = (width - inset * 2 - lead.width - gap - tail.width - 12.dp.roundToPx()).coerceAtLeast(0)
-                val text = slots[1].first().measure(loose.copy(maxWidth = fieldWidth))
-                val height = maxOf(56.dp.roundToPx(), text.height + 20.dp.roundToPx())
-                // The pills stay composed but take no room until the card opens.
-                slots[2].first().measure(loose.copy(maxWidth = 0, maxHeight = 0))
-                layout(width, height) {
-                    lead.place(inset, (height - lead.height) / 2)
-                    text.place(inset + lead.width + gap, (height - text.height) / 2)
-                    tail.place(width - inset - tail.width, (height - tail.height) / 2)
-                }
-            } else {
-                val side = 16.dp.roundToPx()
-                val text = slots[1].first().measure(loose.copy(maxWidth = width - side * 2))
-                val top = if (header == null) 14.dp.roundToPx() else 8.dp.roundToPx()
-                val controlsY = top + maxOf(text.height, 25.dp.roundToPx()) + 18.dp.roundToPx()
-                val rowHeight = maxOf(lead.height, tail.height)
-                val middle = slots[2].first().measure(
-                    loose.copy(maxWidth = (width - inset * 2 - lead.width - tail.width - 16.dp.roundToPx()).coerceAtLeast(0)),
-                )
-                val height = controlsY + rowHeight + inset
-                layout(width, height) {
-                    text.place(side, top)
-                    lead.place(inset, controlsY)
-                    middle.place(inset + lead.width + 8.dp.roundToPx(), controlsY + (rowHeight - middle.height) / 2)
-                    tail.place(width - inset - tail.width, controlsY)
-                }
+            val lead = slots[0].first().measure(loose)
+            val move = slots[3].first().measure(loose)
+            val tail = slots[6].first().measure(loose)
+            val moveRoom = if (move.width > 0) move.width + 12.dp.roundToPx() else 0
+
+            val gap = 14.dp.roundToPx()
+            val side = 16.dp.roundToPx()
+            val narrow = width - inset * 2 - lead.width - gap - moveRoom - tail.width - 12.dp.roundToPx()
+            val text = slots[1].first().measure(loose.copy(maxWidth = (if (expanded) width - side * 2 else narrow).coerceAtLeast(0)))
+
+            // The controls of the card take no room, and are not there to touch, until it opens.
+            fun inCard(slot: Int, room: Int) =
+                if (p > 0f) slots[slot].first().measure(loose.copy(maxWidth = room.coerceAtLeast(0))) else null
+            val small = 6.dp.roundToPx()
+            val leftX = inset + lead.width + 8.dp.roundToPx()
+            val afterMove = inCard(4, width)
+            val extras = inCard(5, width)
+            val rightOfCard = width - inset - tail.width - (extras?.width?.takeIf { it > 0 }?.plus(12.dp.roundToPx()) ?: 0)
+            val taken = move.width + small + (afterMove?.width?.takeIf { it > 0 }?.plus(small) ?: 0)
+            val beforeMove = inCard(2, rightOfCard - leftX - taken - 8.dp.roundToPx())
+
+            val restHeight = maxOf(56.dp.roundToPx(), (if (expanded) 0 else text.height) + 20.dp.roundToPx())
+            val top = lerp(14.dp.toPx(), 8.dp.toPx(), headed).roundToInt()
+            val lines = if (textHeight == 0) text.height.toFloat() else textRoom
+            val controlsY = top + maxOf(lines.roundToInt(), 25.dp.roundToPx()) + 18.dp.roundToPx()
+            val rowHeight = maxOf(lead.height, tail.height)
+            val cardHeight = controlsY + rowHeight + inset
+            val height = lerp(restHeight, cardHeight, p)
+
+            fun between(rest: Int, card: Int) = lerp(rest, card, p)
+            layout(width, height) {
+                fun rowY(h: Int) = between((restHeight - h) / 2, controlsY + (rowHeight - h) / 2)
+                text.place(between(inset + lead.width + gap, side), between((restHeight - text.height) / 2, top))
+                lead.place(inset, rowY(lead.height))
+                tail.place(width - inset - tail.width, rowY(tail.height))
+                val beforeWidth = beforeMove?.width?.takeIf { it > 0 }?.plus(small) ?: 0
+                move.place(between(width - inset - tail.width - moveRoom, leftX + beforeWidth), rowY(move.height))
+                val seen = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                beforeMove?.placeWithLayer(leftX, rowY(beforeMove.height)) { alpha = seen }
+                afterMove?.placeWithLayer(leftX + beforeWidth + move.width + small, rowY(afterMove.height)) { alpha = seen }
+                extras?.placeWithLayer(width - inset - tail.width - 12.dp.roundToPx() - extras.width, rowY(extras.height)) { alpha = seen }
             }
         }
     }
@@ -501,8 +606,8 @@ fun StudioSearchField(
 // ---------- Drawer ----------
 
 /**
- * The page shrinks back and dims while the drawer slides over it. Opens from a button or by
- * dragging the page to the right.
+ * The page shrinks back and dims while the drawer slides over it. It opens from a button or by
+ * dragging the page to the right, and follows the finger, the back gesture included.
  */
 @Composable
 fun StudioDrawerHost(
@@ -514,28 +619,37 @@ fun StudioDrawerHost(
     content: @Composable () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(if (open) 1f else 0f) }
-    LaunchedEffect(open) {
-        val target = if (open) 1f else 0f
-        if (motion) progress.animateTo(target, spring(0.92f, 420f)) else progress.snapTo(target)
+    val shown by remember { derivedStateOf { progress.value > 0f } }
+    val currentOpen by rememberUpdatedState(open)
+    LaunchedEffect(open, motion) { progress.animateTo(if (open) 1f else 0f, motion.page(0.0005f)) }
+    PredictiveBackHandler(enabled = open) { events ->
+        try {
+            events.collect { progress.snapTo(1f - 0.22f * it.progress) }
+            onOpenChange(false)
+        } catch (stopped: CancellationException) {
+            scope.launch { progress.animateTo(1f, motion.page(0.0005f)) }
+            throw stopped
+        }
     }
-    BackHandler(enabled = open) { onOpenChange(false) }
 
-    BoxWithConstraints(modifier.fillMaxSize().background(if (progress.value > 0f) colors.backstage else Color.Transparent)) {
+    BoxWithConstraints(modifier.fillMaxSize().drawBehind { if (progress.value > 0f) drawRect(colors.backstage) }) {
         val width = (maxWidth * 0.878f).coerceAtMost(380.dp)
         val widthPx = with(LocalDensity.current) { width.toPx() }
         val drag = rememberDraggableState { delta ->
             scope.launch { progress.snapTo((progress.value + delta / widthPx).coerceIn(0f, 1f)) }
         }
-        val settle: suspend (Float) -> Unit = { velocity ->
+        val settle: (Float) -> Unit = { velocity ->
             val next = when {
-                velocity > 900f -> true
-                velocity < -900f -> false
+                velocity > 700f -> true
+                velocity < -700f -> false
                 else -> progress.value > 0.5f
             }
-            if (next == open) progress.animateTo(if (next) 1f else 0f, tween(180)) else onOpenChange(next)
+            // Carries on at the speed of the finger.
+            scope.launch { progress.animateTo(if (next) 1f else 0f, motion.page(0.0005f), initialVelocity = velocity / widthPx) }
+            if (next != currentOpen) onOpenChange(next)
         }
         val dragging = Modifier.draggable(
             state = drag,
@@ -561,7 +675,7 @@ fun StudioDrawerHost(
                     if (progress.value > 0f) drawRect(Color.Black.copy(alpha = 0.2f * progress.value))
                 },
         ) { content() }
-        if (progress.value > 0f) {
+        if (shown) {
             Box(
                 Modifier.fillMaxSize().then(dragging).clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "关闭菜单",
@@ -576,6 +690,86 @@ fun StudioDrawerHost(
                     .then(dragging)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             ) { drawer() }
+        }
+    }
+}
+
+// ---------- Pages over the shell ----------
+
+/**
+ * A page that slides in from the right over everything else, while what is under it moves a
+ * little to the left and dims. The back gesture pulls it away from the edge, smaller and rounder
+ * the further it goes, and letting go carries on from there.
+ */
+@Composable
+fun <T : Any> StudioPushHost(
+    page: T?,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    under: @Composable () -> Unit,
+    content: @Composable (T) -> Unit,
+) {
+    val motion = DreaminaTheme.motion
+    val dim = if (DreaminaTheme.colors.isDark) 0.45f else 0.16f
+    val at = remember { Animatable(if (page != null) 1f else 0f) }
+    val pull = remember { Animatable(0f) }
+    var fromRight by remember { mutableStateOf(false) }
+    var last by remember { mutableStateOf(page) }
+    if (page != null) last = page
+    val shown by remember { derivedStateOf { at.value > 0f } }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(page != null, motion) {
+        if (page != null) {
+            launch { pull.animateTo(0f, motion.page(0.0005f)) }
+            at.animateTo(1f, motion.page(0.0005f))
+        } else {
+            at.animateTo(0f, motion.page(0.0005f))
+            pull.snapTo(0f)
+        }
+    }
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer {
+                    val covered = at.value * (1f - 0.35f * pull.value)
+                    translationX = -0.16f * size.width * covered
+                    // Nothing of it can be seen once the page is in place, so it is not drawn.
+                    alpha = if (at.value >= 1f && pull.value == 0f) 0f else 1f
+                }
+                .drawWithContent {
+                    drawContent()
+                    val covered = at.value * (1f - 0.35f * pull.value)
+                    if (covered > 0f) drawRect(Color.Black.copy(alpha = dim * covered))
+                },
+        ) { under() }
+        if (page != null || shown) {
+            PredictiveBackHandler(enabled = page != null) { events ->
+                try {
+                    events.collect {
+                        fromRight = it.swipeEdge == BackEventCompat.EDGE_RIGHT
+                        if (motion.on) pull.snapTo(it.progress)
+                    }
+                    onBack()
+                } catch (stopped: CancellationException) {
+                    scope.launch { pull.animateTo(0f, motion.page(0.0005f)) }
+                    throw stopped
+                }
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val away = 1f - at.value
+                        val p = pull.value
+                        val scale = 1f - 0.08f * p
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = away * size.width + (if (fromRight && away == 0f) -1 else 1) * 0.045f * size.width * p
+                        shape = RoundedCornerShape(28.dp * maxOf(p, (away * 8f).coerceAtMost(1f)))
+                        clip = p > 0f || away > 0f
+                    }
+                    // Nothing under the page takes its taps.
+                    .pointerInput(Unit) {},
+            ) { last?.let { content(it) } }
         }
     }
 }
@@ -602,7 +796,7 @@ fun <T> StudioStepSlider(
         val room = maxWidth - pillWidth
         val x by animateDpAsState(
             if (options.size > 1) room * (index / (options.size - 1f)) else 0.dp,
-            if (DreaminaTheme.appearance.enableMotionEffects) spring(0.8f, 600f) else tween(0), label = "stepPill",
+            DreaminaTheme.motion.slide(), label = "stepPill",
         )
         Row(
             Modifier.fillMaxSize().draggable(

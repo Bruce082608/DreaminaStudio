@@ -1,17 +1,7 @@
 package xyz.dreaminastudio.app
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,11 +49,12 @@ import xyz.dreaminastudio.core.designsystem.DreaminaAmbientBackdrop
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioShell
 import xyz.dreaminastudio.core.designsystem.StudioDrawerHost
+import xyz.dreaminastudio.core.designsystem.StudioFloatingTabBar
 import xyz.dreaminastudio.core.designsystem.StudioIcons
+import xyz.dreaminastudio.core.designsystem.StudioPushHost
 import xyz.dreaminastudio.core.designsystem.StudioShell
 import xyz.dreaminastudio.core.designsystem.StudioTab
 import xyz.dreaminastudio.core.designsystem.StudioTabBar
-import xyz.dreaminastudio.core.designsystem.studioPage
 import xyz.dreaminastudio.core.model.AgentTaskType
 import xyz.dreaminastudio.core.model.AndroidReleaseInfo
 import xyz.dreaminastudio.core.model.AppearanceSettings
@@ -129,8 +120,6 @@ fun MainShellScreen(
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CREATE) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var pushed by rememberSaveable { mutableStateOf<PushedPage?>(null) }
-    var renderedPage by remember { mutableStateOf(pushed) }
-    if (pushed != null) renderedPage = pushed
     var accountSheet by rememberSaveable { mutableStateOf<AccountSheet?>(null) }
 
     val tasksUiState by tasksViewModel.uiState.collectAsStateWithLifecycle()
@@ -141,7 +130,7 @@ fun MainShellScreen(
         directorUiState.directorWorking ||
         directorUiState.isFollowing
 
-    val motion = appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val tabStates = rememberSaveableStateHolder()
@@ -243,177 +232,175 @@ fun MainShellScreen(
         directorViewModel.requestNewConversation()
         show(MainTab.DIRECTOR)
     }
-    val shell = StudioShell(
-        openDrawer = { drawerOpen = true },
-        menuDot = unreadCount > 0,
-        tabBar = {
-            StudioTabBar(
-                tabs = MainTab.entries.map { tab ->
-                    StudioTab(
-                        label = tab.label,
-                        icon = tab.icon,
-                        selectedIcon = tab.selectedIcon,
-                        dot = tab == MainTab.DIRECTOR && directorActive,
-                        badge = if (tab == MainTab.TASKS) inFlightCount else 0,
+    val hasUnread = unreadCount > 0
+    val shell = remember(hasUnread) { StudioShell(openDrawer = { drawerOpen = true }, menuDot = hasUnread) }
+
+    StudioPushHost(
+        page = pushed,
+        onBack = { pushed = null },
+        modifier = modifier,
+        under = {
+            StudioDrawerHost(
+                open = drawerOpen,
+                onOpenChange = { drawerOpen = it },
+                gesturesEnabled = pushed == null,
+                drawer = {
+                    StudioDrawerContent(
+                        credits = ProfileFormatters.formatCredits(
+                            profileUiState.billing?.balance ?: profileUiState.user.creditBalance,
+                        ),
+                        unreadCount = unreadCount,
+                        conversations = directorUiState.conversations,
+                        activeConversationId = if (selectedTab == MainTab.DIRECTOR) directorUiState.conversationId else "",
+                        isLoading = directorUiState.isLoadingConversations,
+                        actions = conversationActions,
+                        onNewConversation = startConversation,
+                        onOpenCredits = { accountSheet = AccountSheet.CREDITS },
+                        onOpenNotifications = { accountSheet = AccountSheet.NOTIFICATIONS },
+                        onOpenInspiration = { pushed = PushedPage.INSPIRATION },
+                        onOpenSettings = { pushed = PushedPage.SETTINGS },
+                        onOpenSearch = { pushed = PushedPage.SEARCH },
                     )
                 },
-                selected = selectedTab.ordinal,
-                onSelect = { selectedTab = MainTab.entries[it] },
-            )
-        },
-    )
-
-    Box(modifier = modifier.fillMaxSize()) {
-        StudioDrawerHost(
-            open = drawerOpen,
-            onOpenChange = { drawerOpen = it },
-            gesturesEnabled = pushed == null,
-            drawer = {
-                StudioDrawerContent(
-                    credits = ProfileFormatters.formatCredits(
-                        profileUiState.billing?.balance ?: profileUiState.user.creditBalance,
-                    ),
-                    unreadCount = unreadCount,
-                    conversations = directorUiState.conversations,
-                    activeConversationId = if (selectedTab == MainTab.DIRECTOR) directorUiState.conversationId else "",
-                    isLoading = directorUiState.isLoadingConversations,
-                    actions = conversationActions,
-                    onNewConversation = startConversation,
-                    onOpenCredits = { accountSheet = AccountSheet.CREDITS },
-                    onOpenNotifications = { accountSheet = AccountSheet.NOTIFICATIONS },
-                    onOpenInspiration = { pushed = PushedPage.INSPIRATION },
-                    onOpenSettings = { pushed = PushedPage.SETTINGS },
-                    onOpenSearch = { pushed = PushedPage.SEARCH },
-                )
-            },
-        ) {
-            DreaminaAmbientBackdrop(appearance = appearance, modifier = Modifier.fillMaxSize())
-            Column(Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = activeBanner != null,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    activeBanner?.let { banner ->
-                        SiteAnnouncementBanner(
-                            banner = banner,
-                            onAction = { handleNotificationAction(banner.actionPath, banner.entityId) },
-                            onDismiss = { scope.launch { onDismissBanner(banner.id) } },
-                        )
+            ) {
+                DreaminaAmbientBackdrop(appearance = appearance, modifier = Modifier.fillMaxSize())
+                Column(Modifier.fillMaxSize()) {
+                    var lastBanner by remember { mutableStateOf(activeBanner) }
+                    if (activeBanner != null) lastBanner = activeBanner
+                    AnimatedVisibility(visible = activeBanner != null, enter = motion.unfold, exit = motion.fold) {
+                        lastBanner?.let { banner ->
+                            SiteAnnouncementBanner(
+                                banner = banner,
+                                onAction = { handleNotificationAction(banner.actionPath, banner.entityId) },
+                                onDismiss = { scope.launch { onDismissBanner(banner.id) } },
+                            )
+                        }
                     }
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .then(if (activeBanner != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)
-                        .studioPage(selectedTab.ordinal),
-                ) {
-                    CompositionLocalProvider(LocalStudioShell provides shell) {
-                        tabStates.SaveableStateProvider(selectedTab.name) {
-                            when (selectedTab) {
-                                MainTab.CREATE -> CreateScreen(
-                                    viewModel = createViewModel,
-                                    userName = user.name,
-                                    onNavigateToTasks = { show(MainTab.TASKS) },
-                                    onOpenAssets = { show(MainTab.ASSETS) },
-                                    onOpenInspiration = { pushed = PushedPage.INSPIRATION },
-                                )
-                                MainTab.TASKS -> TasksScreen(
-                                    viewModel = tasksViewModel,
-                                    okHttpClient = okHttpClient,
-                                    onRemix = { run ->
-                                        createViewModel.applyRemixFromRun(run)
-                                        show(MainTab.CREATE)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(if (activeBanner != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+                    ) {
+                        CompositionLocalProvider(LocalStudioShell provides shell) {
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                modifier = Modifier.fillMaxSize(),
+                                transitionSpec = { motion.sideways(targetState.ordinal > initialState.ordinal) },
+                                label = "tab",
+                            ) { tab ->
+                                tabStates.SaveableStateProvider(tab.name) {
+                                    when (tab) {
+                                        MainTab.CREATE -> CreateScreen(
+                                            viewModel = createViewModel,
+                                            userName = user.name,
+                                            onNavigateToTasks = { show(MainTab.TASKS) },
+                                            onOpenAssets = { show(MainTab.ASSETS) },
+                                            onOpenInspiration = { pushed = PushedPage.INSPIRATION },
+                                        )
+                                        MainTab.TASKS -> TasksScreen(
+                                            viewModel = tasksViewModel,
+                                            okHttpClient = okHttpClient,
+                                            onRemix = { run ->
+                                                createViewModel.applyRemixFromRun(run)
+                                                show(MainTab.CREATE)
+                                            },
+                                            onNavigateToCreate = { show(MainTab.CREATE) },
+                                            onOpenDirectorConversation = { convId ->
+                                                directorViewModel.openConversation(convId)
+                                                show(MainTab.DIRECTOR)
+                                            },
+                                        )
+                                        MainTab.DIRECTOR -> DirectorScreen(
+                                            viewModel = directorViewModel,
+                                            okHttpClient = okHttpClient,
+                                            onFillPrompt = { promptText ->
+                                                createViewModel.applyPromptText(promptText)
+                                                show(MainTab.CREATE)
+                                            },
+                                            onOpenShotInCreate = { shot ->
+                                                createViewModel.applyDirectorShot(shot)
+                                                show(MainTab.CREATE)
+                                            },
+                                            onOpenRun = { runId ->
+                                                show(MainTab.TASKS)
+                                                tasksViewModel.openRunById(runId)
+                                            },
+                                            onOpenAssets = { show(MainTab.ASSETS) },
+                                            onOpenInspiration = { pushed = PushedPage.INSPIRATION },
+                                        )
+                                        MainTab.ASSETS -> AssetsScreen(
+                                            viewModel = assetsViewModel,
+                                            onUseInCreate = { asset ->
+                                                createViewModel.attachLibraryAsset(asset)
+                                                show(MainTab.CREATE)
+                                            },
+                                            onUseInDirector = { asset ->
+                                                directorViewModel.attachLibraryAsset(asset)
+                                                show(MainTab.DIRECTOR)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            StudioFloatingTabBar {
+                                StudioTabBar(
+                                    tabs = MainTab.entries.map { tab ->
+                                        StudioTab(
+                                            label = tab.label,
+                                            icon = tab.icon,
+                                            selectedIcon = tab.selectedIcon,
+                                            dot = tab == MainTab.DIRECTOR && directorActive,
+                                            badge = if (tab == MainTab.TASKS) inFlightCount else 0,
+                                        )
                                     },
-                                    onNavigateToCreate = { show(MainTab.CREATE) },
-                                    onOpenDirectorConversation = { convId ->
-                                        directorViewModel.openConversation(convId)
-                                        show(MainTab.DIRECTOR)
-                                    },
-                                )
-                                MainTab.DIRECTOR -> DirectorScreen(
-                                    viewModel = directorViewModel,
-                                    okHttpClient = okHttpClient,
-                                    onFillPrompt = { promptText ->
-                                        createViewModel.applyPromptText(promptText)
-                                        show(MainTab.CREATE)
-                                    },
-                                    onOpenShotInCreate = { shot ->
-                                        createViewModel.applyDirectorShot(shot)
-                                        show(MainTab.CREATE)
-                                    },
-                                    onOpenRun = { runId ->
-                                        show(MainTab.TASKS)
-                                        tasksViewModel.openRunById(runId)
-                                    },
-                                    onOpenAssets = { show(MainTab.ASSETS) },
-                                    onOpenInspiration = { pushed = PushedPage.INSPIRATION },
-                                )
-                                MainTab.ASSETS -> AssetsScreen(
-                                    viewModel = assetsViewModel,
-                                    onUseInCreate = { asset ->
-                                        createViewModel.attachLibraryAsset(asset)
-                                        show(MainTab.CREATE)
-                                    },
-                                    onUseInDirector = { asset ->
-                                        directorViewModel.attachLibraryAsset(asset)
-                                        show(MainTab.DIRECTOR)
-                                    },
+                                    selected = selectedTab.ordinal,
+                                    onSelect = { selectedTab = MainTab.entries[it] },
                                 )
                             }
                         }
                     }
                 }
             }
-        }
+        },
+    ) { page ->
+        Box(Modifier.fillMaxSize()) {
+            DreaminaAmbientBackdrop(appearance = appearance, modifier = Modifier.fillMaxSize())
+            when (page) {
+                PushedPage.SETTINGS -> ProfileCenterScreen(
+                    offlineDegraded = offlineDegraded,
+                    themeMode = appearance.themeMode,
+                    onSelectTheme = onSelectTheme,
+                    onOpenAccountSheet = { accountSheet = it },
+                    onBack = { pushed = null },
+                    viewModel = profileCenterViewModel,
+                    appearance = appearance,
+                    onUpdateAppearance = onUpdateAppearance,
+                    availableUpdateRelease = availableUpdateRelease,
+                    onOpenGlobalUpdateSheet = onOpenGlobalUpdateSheet,
+                    onCheckGlobalUpdate = onCheckGlobalUpdate,
+                    isCheckingGlobalUpdate = isCheckingGlobalUpdate,
+                    globalUpToDateFeedback = globalUpToDateFeedback,
+                    globalUpdateError = globalUpdateError,
+                )
 
-        AnimatedVisibility(
-            visible = pushed != null,
-            enter = if (motion) slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it } else EnterTransition.None,
-            exit = if (motion) slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it } else ExitTransition.None,
-        ) {
-            BackHandler(enabled = pushed != null) { pushed = null }
-            Box(Modifier.fillMaxSize()) {
-                DreaminaAmbientBackdrop(appearance = appearance, modifier = Modifier.fillMaxSize())
-                when (renderedPage) {
-                    PushedPage.SETTINGS -> ProfileCenterScreen(
-                        offlineDegraded = offlineDegraded,
-                        themeMode = appearance.themeMode,
-                        onSelectTheme = onSelectTheme,
-                        onOpenAccountSheet = { accountSheet = it },
-                        onBack = { pushed = null },
-                        viewModel = profileCenterViewModel,
-                        appearance = appearance,
-                        onUpdateAppearance = onUpdateAppearance,
-                        availableUpdateRelease = availableUpdateRelease,
-                        onOpenGlobalUpdateSheet = onOpenGlobalUpdateSheet,
-                        onCheckGlobalUpdate = onCheckGlobalUpdate,
-                        isCheckingGlobalUpdate = isCheckingGlobalUpdate,
-                        globalUpToDateFeedback = globalUpToDateFeedback,
-                        globalUpdateError = globalUpdateError,
-                    )
+                PushedPage.INSPIRATION -> InspirationScreen(
+                    viewModel = inspirationViewModel,
+                    onSendBriefToDirector = { briefText, assets ->
+                        directorViewModel.startNewConversationWithBrief(briefText, assets)
+                        show(MainTab.DIRECTOR)
+                    },
+                    onBack = { pushed = null },
+                )
 
-                    PushedPage.INSPIRATION -> InspirationScreen(
-                        viewModel = inspirationViewModel,
-                        onSendBriefToDirector = { briefText, assets ->
-                            directorViewModel.startNewConversationWithBrief(briefText, assets)
-                            show(MainTab.DIRECTOR)
-                        },
-                        onBack = { pushed = null },
-                    )
-
-                    PushedPage.SEARCH -> ConversationSearchPage(
-                        conversations = directorUiState.conversations,
-                        activeConversationId = directorUiState.conversationId,
-                        isLoading = directorUiState.isLoadingConversations,
-                        actions = conversationActions,
-                        onNewConversation = startConversation,
-                        onBack = { pushed = null },
-                    )
-
-                    null -> Unit
-                }
+                PushedPage.SEARCH -> ConversationSearchPage(
+                    conversations = directorUiState.conversations,
+                    activeConversationId = directorUiState.conversationId,
+                    isLoading = directorUiState.isLoadingConversations,
+                    actions = conversationActions,
+                    onNewConversation = startConversation,
+                    onBack = { pushed = null },
+                )
             }
         }
     }

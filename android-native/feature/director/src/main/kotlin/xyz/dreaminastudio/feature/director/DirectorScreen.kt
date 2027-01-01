@@ -26,14 +26,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,12 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -75,9 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.SubcomposeAsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -88,11 +78,10 @@ import kotlinx.serialization.json.intOrNull
 import okhttp3.OkHttpClient
 import xyz.dreaminastudio.core.designsystem.BadgeTone
 import xyz.dreaminastudio.core.designsystem.DreaminaFloatingBanner
-import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
 import xyz.dreaminastudio.core.designsystem.DreaminaShotTemplates
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.LocalStudioShell
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioBarAction
 import xyz.dreaminastudio.core.designsystem.StudioBarTitle
 import xyz.dreaminastudio.core.designsystem.StudioDialog
@@ -104,9 +93,14 @@ import xyz.dreaminastudio.core.designsystem.StudioMenuButton
 import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPage
+import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
 import xyz.dreaminastudio.core.designsystem.StudioSplitActions
-import xyz.dreaminastudio.core.designsystem.tactilePress
+import xyz.dreaminastudio.core.designsystem.StudioTap
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioAboveTabBar
+import xyz.dreaminastudio.core.designsystem.studioFadeOut
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorMessagePart
 import xyz.dreaminastudio.core.model.DirectorMessageTextParser
@@ -139,8 +133,6 @@ fun DirectorScreen(
     val colors = DreaminaTheme.colors
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val shell = LocalStudioShell.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
     var showContextSheet by remember { mutableStateOf(false) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
@@ -208,7 +200,7 @@ fun DirectorScreen(
             }
         },
     ) {
-        Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().studioAboveTabBar()) {
             if (uiState.directorWorking || uiState.isFollowing) {
                 FollowingRow(uiState.directorWorking, uiState.isStoppingRetries, viewModel::stopConversationRetries)
             }
@@ -242,7 +234,7 @@ fun DirectorScreen(
 
                     else -> LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().studioFadeOut(clear = 6.dp, fade = 20.dp),
                         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
@@ -278,14 +270,6 @@ fun DirectorScreen(
                             }
                         }
                     }
-                }
-
-                // The conversation fades out just above the input box.
-                if (!colors.overWallpaper && uiState.messages.isNotEmpty()) {
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(24.dp)
-                            .background(Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0f), colors.surface))),
-                    )
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
@@ -359,11 +343,6 @@ fun DirectorScreen(
                 onOpenContextSheet = { showContextSheet = true },
                 onOpenAssets = onOpenAssets,
             )
-            if (imeVisible) {
-                Spacer(Modifier.height(16.dp))
-            } else {
-                Box(Modifier.padding(top = 16.dp, bottom = 5.dp)) { shell.tabBar() }
-            }
         }
     }
 
@@ -688,7 +667,7 @@ private fun UserMessageBubble(
     onPreviewImage: (String) -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val context = LocalContext.current
+    val heroes = LocalStudioHeroes.current
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -712,37 +691,21 @@ private fun UserMessageBubble(
                             val fullUrl = remember(id, serverConfig) {
                                 serverConfig.resolveUrl("/agent/uploads/$id")
                             }
-                            val req = remember(context, thumbUrl) {
-                                ImageRequest.Builder(context)
-                                    .data(thumbUrl)
-                                    .crossfade(true)
-                                    .build()
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .tactilePress()
-                                    .clickable { if (fullUrl.isNotBlank()) onPreviewImage(fullUrl) },
+                            val spot = rememberHeroSpot(id)
+                            StudioTap(
+                                onClick = {
+                                    if (fullUrl.isNotBlank()) {
+                                        heroes.leave(spot, thumbUrl)
+                                        onPreviewImage(fullUrl)
+                                    }
+                                },
+                                modifier = Modifier.size(56.dp).studioHeroSpot(spot),
                                 shape = RoundedCornerShape(10.dp),
                                 color = colors.surfaceSubtle,
                             ) {
-                                SubcomposeAsyncImage(
-                                    model = req,
-                                    contentDescription = "参考素材",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                    loading = { DreaminaShimmerBox(modifier = Modifier.fillMaxSize()) },
-                                    error = {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = StudioIcons.Image,
-                                                contentDescription = null,
-                                                tint = colors.muted,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    },
-                                )
+                                StudioPicture(thumbUrl, "参考素材", Modifier.fillMaxSize()) {
+                                    Icon(StudioIcons.Image, contentDescription = null, tint = colors.muted, modifier = Modifier.size(20.dp))
+                                }
                             }
                         }
                     }

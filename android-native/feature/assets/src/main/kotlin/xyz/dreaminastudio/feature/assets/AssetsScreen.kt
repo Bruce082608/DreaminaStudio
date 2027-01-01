@@ -1,21 +1,14 @@
 package xyz.dreaminastudio.feature.assets
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -61,8 +53,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.DreaminaEmptyState
@@ -72,11 +62,10 @@ import xyz.dreaminastudio.core.designsystem.DreaminaSegmentedControl
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerBox
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
-import xyz.dreaminastudio.core.designsystem.LocalStudioShell
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioBackButton
 import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioFab
-import xyz.dreaminastudio.core.designsystem.StudioFloatingTabBar
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioMediaAction
 import xyz.dreaminastudio.core.designsystem.StudioMenu
@@ -86,7 +75,14 @@ import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioPage
 import xyz.dreaminastudio.core.designsystem.StudioRoundButton
+import xyz.dreaminastudio.core.designsystem.StudioStage
 import xyz.dreaminastudio.core.designsystem.StudioTabBarHeight
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioFadeBehindTabBar
+import xyz.dreaminastudio.core.designsystem.studioGive
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
+import xyz.dreaminastudio.core.designsystem.studioItem
+import xyz.dreaminastudio.core.media.StagePoster
 import xyz.dreaminastudio.core.media.ZoomableImageViewer
 import xyz.dreaminastudio.core.model.LibraryAsset
 import xyz.dreaminastudio.core.model.LibraryCategory
@@ -104,7 +100,7 @@ fun AssetsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val serverConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
 
     var renameTarget by remember { mutableStateOf<LibraryAsset?>(null) }
     var deleteTarget by remember { mutableStateOf<LibraryAsset?>(null) }
@@ -135,7 +131,6 @@ fun AssetsScreen(
         }
     }
 
-    val shell = LocalStudioShell.current
     val isTab = onBack == null
     val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottom = (if (isTab) StudioTabBarHeight + StudioMetrics.FabAbove else 16.dp) + navigationBar
@@ -156,7 +151,7 @@ fun AssetsScreen(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(136.dp),
                 state = gridState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(if (isTab) Modifier.studioFadeBehindTabBar() else Modifier),
                 contentPadding = PaddingValues(
                     start = StudioMetrics.PageMargin, end = StudioMetrics.PageMargin, top = 16.dp, bottom = bottom + 68.dp,
                 ),
@@ -212,7 +207,7 @@ fun AssetsScreen(
                     else -> itemsIndexed(items = filtered, key = { _, item -> item.id }) { index, asset ->
                         AssetLibraryCard(
                             asset = asset,
-                            modifier = assetItemMotion(motion),
+                            modifier = studioItem(),
                             serverConfig = serverConfig,
                             canMoveUp = index > 0,
                             canMoveDown = index < filtered.lastIndex,
@@ -231,7 +226,6 @@ fun AssetsScreen(
             }
         }
 
-        if (isTab) StudioFloatingTabBar { shell.tabBar() }
 
         StudioFab(
             text = if (uiState.isUploading) "正在上传" else "上传素材",
@@ -243,8 +237,8 @@ fun AssetsScreen(
         val message = uiState.errorMessage?.takeIf { it.isNotBlank() } ?: uiState.bannerMessage
         AnimatedVisibility(
             visible = !message.isNullOrBlank(),
-            enter = if (motion) fadeIn() + slideInVertically { it / 2 } else EnterTransition.None,
-            exit = if (motion) fadeOut() + slideOutVertically { it / 2 } else ExitTransition.None,
+            enter = motion.rise,
+            exit = motion.sink,
             modifier = Modifier.align(Alignment.BottomCenter).padding(start = 20.dp, end = 20.dp, bottom = bottom + 56.dp),
         ) {
             DreaminaFloatingBanner(
@@ -293,13 +287,6 @@ fun AssetsScreen(
     }
 }
 
-internal fun LazyGridItemScope.assetItemMotion(enabled: Boolean): Modifier =
-    if (enabled) Modifier.animateItem(
-        fadeInSpec = tween(170),
-        placementSpec = tween(240),
-        fadeOutSpec = tween(110),
-    ) else Modifier
-
 private fun LibraryCategory.other(): LibraryCategory =
     if (this == LibraryCategory.CHARACTER) LibraryCategory.SCENE else LibraryCategory.CHARACTER
 
@@ -323,20 +310,32 @@ private fun AssetLibraryCard(
 ) {
     val colors = DreaminaTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
+    val motion = DreaminaTheme.motion
+    val interactions = remember { MutableInteractionSource() }
+    val heroes = LocalStudioHeroes.current
+    val spot = rememberHeroSpot(asset.id)
+    val thumbUrl = remember(asset.id, asset.thumbUrl, serverConfig) { AssetsOrdering.resolveThumbnailUrl(asset, serverConfig) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
+                .studioHeroSpot(spot)
+                .studioGive(interactions, 0.97f, motion.on)
                 .clip(MaterialTheme.shapes.medium)
                 .combinedClickable(
+                    interactionSource = interactions, indication = null,
                     enabled = !isBusy, onClickLabel = "预览${asset.name}",
-                    onLongClickLabel = "更多操作", onLongClick = { menuOpen = true }, onClick = onPreview,
+                    onLongClickLabel = "更多操作", onLongClick = { menuOpen = true },
+                    onClick = {
+                        heroes.leave(spot, thumbUrl)
+                        onPreview()
+                    },
                 ),
         ) {
             AssetThumbnailImage(asset = asset, serverConfig = serverConfig, modifier = Modifier.fillMaxSize())
-            if (isBusy) {
+            androidx.compose.animation.AnimatedVisibility(isBusy, enter = motion.show, exit = motion.hide) {
                 Box(Modifier.fillMaxSize().background(colors.scrimDark), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
                 }
@@ -389,39 +388,23 @@ private fun AssetFullscreenPreviewDialog(
     onUseInDirector: () -> Unit,
 ) {
     val colors = DreaminaTheme.colors
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion
     var showChrome by remember { mutableStateOf(true) }
     val fullImageUrl = remember(asset.id, serverConfig) {
         AssetsOrdering.resolveFullImageUrl(asset, serverConfig)
     }
-    val enter = if (motion) fadeIn(tween(180)) else EnterTransition.None
-    val exit = if (motion) fadeOut(tween(130)) else ExitTransition.None
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
-    ) {
-        BackHandler(onBack = onDismiss)
-
-        Box(modifier = Modifier.fillMaxSize().background(colors.cinemaBg)) {
-            ZoomableImageViewer(
-                url = fullImageUrl,
-                contentDescription = asset.name,
-                modifier = Modifier.fillMaxSize(),
-                onTap = { showChrome = !showChrome },
-            )
-
-            AnimatedVisibility(visible = showChrome, enter = enter, exit = exit, modifier = Modifier.align(Alignment.TopCenter)) {
+    StudioStage(
+        onClosed = onDismiss,
+        chrome = { stage ->
+            AnimatedVisibility(showChrome, Modifier.align(Alignment.TopCenter), motion.show, motion.hide) {
                 Row(
                     modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(
                         start = StudioMetrics.PageMargin, end = StudioMetrics.PageMargin, top = StudioMetrics.TopBarAbove,
                     ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DreaminaGlassIconButton(onClick = onDismiss) {
+                    DreaminaGlassIconButton(onClick = stage.close) {
                         Icon(StudioIcons.Close, contentDescription = "关闭预览", modifier = Modifier.size(20.dp))
                     }
                     Text(
@@ -435,8 +418,7 @@ private fun AssetFullscreenPreviewDialog(
                     )
                 }
             }
-
-            AnimatedVisibility(visible = showChrome, enter = enter, exit = exit, modifier = Modifier.align(Alignment.BottomCenter)) {
+            AnimatedVisibility(showChrome, Modifier.align(Alignment.BottomCenter), motion.show, motion.hide) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -449,7 +431,15 @@ private fun AssetFullscreenPreviewDialog(
                     StudioMediaAction("交给 AI 导演", StudioIcons.MovieCreation, onClick = onUseInDirector)
                 }
             }
-        }
+        },
+    ) { stage ->
+        ZoomableImageViewer(
+            url = fullImageUrl,
+            contentDescription = asset.name,
+            modifier = Modifier.fillMaxSize(),
+            onTap = { showChrome = !showChrome },
+            placeholder = stage.poster?.let { url -> { StagePoster(url) } },
+        )
     }
 }
 

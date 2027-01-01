@@ -23,6 +23,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaPrimaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaSecondaryButton
 import xyz.dreaminastudio.core.designsystem.DreaminaTextField
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
+import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.model.ServerConfig
@@ -48,6 +49,7 @@ fun ServerConfigBottomSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "服务器") {
+        val close = LocalSheetClose.current
         StudioGroup {
             presets.forEach { preset ->
                 row(
@@ -120,7 +122,7 @@ fun ServerConfigBottomSheet(
                 text = "保存",
                 onClick = {
                     onSave(urlInput, selectedPrefix)
-                        .onSuccess { onDismiss() }
+                        .onSuccess { close() }
                         .onFailure { err -> validationError = err.message ?: "服务器地址无效" }
                 },
                 modifier = Modifier.weight(1f),

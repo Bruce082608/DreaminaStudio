@@ -3,10 +3,10 @@ package xyz.dreaminastudio.core.media
 import android.graphics.Color as AndroidColor
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -81,6 +81,8 @@ fun DreaminaVideoPlayer(
     autoPlay: Boolean = true,
     modifier: Modifier = Modifier,
     onToggleFullscreen: (() -> Unit)? = null,
+    /** Covers the player until its first frame is on screen. */
+    poster: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -100,6 +102,7 @@ fun DreaminaVideoPlayer(
     var isBuffering by remember(url) { mutableStateOf(true) }
     var hasEnded by remember(url) { mutableStateOf(false) }
     var playbackError by remember(url) { mutableStateOf<String?>(null) }
+    var firstFrame by remember(url) { mutableStateOf(false) }
     var durationMs by remember(url) { mutableLongStateOf(0L) }
     var currentPositionMs by remember(url) { mutableLongStateOf(0L) }
 
@@ -157,6 +160,10 @@ fun DreaminaVideoPlayer(
                 if (playbackState == Player.STATE_ENDED) {
                     controlsVisible = true
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -272,7 +279,15 @@ fun DreaminaVideoPlayer(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (isBuffering && playbackError == null) {
+        val motion = DreaminaTheme.motion
+        AnimatedVisibility(visible = poster != null && !firstFrame, enter = EnterTransition.None, exit = motion.hide) { poster?.invoke() }
+
+        // Most clips start at once: the spinner only comes up when one does not.
+        AnimatedVisibility(
+            visible = isBuffering && playbackError == null,
+            enter = if (motion.on) fadeIn(tween(200, delayMillis = 350)) else EnterTransition.None,
+            exit = motion.hide,
+        ) {
             Surface(
                 shape = CircleShape,
                 color = colors.surfaceGlass,

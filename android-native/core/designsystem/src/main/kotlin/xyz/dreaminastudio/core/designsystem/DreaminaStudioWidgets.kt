@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -36,12 +37,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -50,17 +51,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -79,37 +78,27 @@ fun <T> DreaminaSegmentedControl(
 
     val colors = DreaminaTheme.colors
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val motion = DreaminaTheme.appearance.enableMotionEffects
-    var trackSize by remember { mutableStateOf(IntSize.Zero) }
+    val motion = DreaminaTheme.motion
     val track = if (colors.isDark) colors.surfaceSubtle else colors.drawerCard
     val pill = if (colors.isDark) colors.lineHover else colors.surfaceOpaque
 
     val selectedIndex = options.indexOf(selected).coerceAtLeast(0)
-    val segmentWidthPx = trackSize.width.toFloat() / options.size.coerceAtLeast(1)
-    val indicatorOffsetPx by animateFloatAsState(
-        targetValue = segmentWidthPx * selectedIndex,
-        animationSpec = if (motion) spring(0.86f, 520f) else tween(0),
-        label = "segmentedIndicatorOffset",
-    )
+    val at by animateFloatAsState(selectedIndex.toFloat(), motion.slide(0.001f), label = "segment")
 
     Box(modifier = modifier.background(track, CircleShape).padding(3.dp)) {
-        Box(modifier = Modifier.fillMaxWidth().onSizeChanged { trackSize = it }) {
-            if (trackSize.width > 0) {
-                Box(
-                    modifier = Modifier
-                        .graphicsLayer { translationX = indicatorOffsetPx }
-                        .width(with(density) { segmentWidthPx.toDp() })
-                        .height(with(density) { trackSize.height.toDp() })
-                        .background(pill, CircleShape),
-                )
-            }
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.matchParentSize().drawBehind {
+                    val width = size.width / options.size
+                    drawRoundRect(pill, Offset(at * width, 0f), Size(width, size.height), CornerRadius(size.height / 2f))
+                },
+            )
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 options.forEach { option ->
                     val isSelected = option == selected
                     val contentColor by animateColorAsState(
                         targetValue = if (isSelected) colors.ink else colors.muted,
-                        animationSpec = tween(if (motion) 160 else 0),
+                        animationSpec = motion.tint(),
                         label = "segmentContentColor",
                     )
                     Row(
@@ -167,44 +156,31 @@ fun DreaminaSelectablePill(
 ) {
     val colors = DreaminaTheme.colors
     val fill = studioFill()
-    val duration = if (DreaminaTheme.appearance.enableMotionEffects) 160 else 0
-    val containerColor by animateColorAsState(
-        targetValue = if (selected && enabled) colors.ink else fill,
-        animationSpec = tween(duration),
-        label = "pillContainerColor",
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when {
+    StudioTap(
+        onClick = onClick,
+        modifier = modifier.semantics { this.selected = selected },
+        enabled = enabled,
+        shape = CircleShape,
+        color = if (selected && enabled) colors.ink else fill,
+        contentColor = when {
             !enabled -> colors.faint.copy(alpha = 0.6f)
             selected -> colors.onInk
             else -> colors.ink
         },
-        animationSpec = tween(duration),
-        label = "pillContentColor",
-    )
-    Surface(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        shape = CircleShape,
-        color = containerColor,
     ) {
-        CompositionLocalProvider(LocalContentColor provides contentColor) {
-            Row(
-                modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-            ) {
-                leadingContent?.invoke()
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Row(
+            modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            leadingContent?.invoke()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
+                color = LocalContentColor.current,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -284,10 +260,11 @@ fun DreaminaLiveProgressBar(
 ) {
     val colors = DreaminaTheme.colors
     val clamped = progress.coerceIn(0f, 1f)
-    val motion = DreaminaTheme.appearance.enableMotionEffects
+    val motion = DreaminaTheme.motion.on
+    // Progress arrives in steps; a slow spring turns them into one steady movement.
     val animatedProgress by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = tween(durationMillis = if (motion) 360 else 0, easing = FastOutSlowInEasing),
+        animationSpec = if (motion) spring(1f, 40f, 0.0005f) else snap(),
         label = "liveProgressValue",
     )
 
@@ -365,9 +342,8 @@ fun DreaminaShimmerBox(
     shape: Shape = RoundedCornerShape(12.dp),
 ) {
     val colors = DreaminaTheme.colors
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val infiniteTransition = rememberInfiniteTransition(label = "shimmerBox")
-    val progress by infiniteTransition.animateFloat(
+    val progress = infiniteTransition.animateFloat(
         initialValue = -0.5f,
         targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
@@ -377,25 +353,18 @@ fun DreaminaShimmerBox(
         label = "shimmerTranslate",
     )
 
-    val width = boxSize.width.toFloat().coerceAtLeast(1f)
-    val height = boxSize.height.toFloat().coerceAtLeast(1f)
-    val sweepSpan = width * 0.65f
-    val startX = progress * width - sweepSpan
-    val brush = Brush.linearGradient(
-        colors = listOf(
-            colors.shimmerBase,
-            colors.shimmerHighlight,
-            colors.shimmerBase,
-        ),
-        start = Offset(startX, 0f),
-        end = Offset(startX + sweepSpan, height * 0.55f),
-    )
-
+    val still = !DreaminaTheme.motion.on
     Box(
-        modifier = modifier
-            .onSizeChanged { boxSize = it }
-            .clip(shape)
-            .background(brush),
+        modifier = modifier.clip(shape).drawBehind {
+            val span = size.width * 0.65f
+            val start = (if (still) -1f else progress.value) * size.width - span
+            drawRect(
+                Brush.linearGradient(
+                    colors = listOf(colors.shimmerBase, colors.shimmerHighlight, colors.shimmerBase),
+                    start = Offset(start, 0f), end = Offset(start + span, size.height * 0.55f),
+                ),
+            )
+        },
     )
 }
 
@@ -413,11 +382,12 @@ fun DreaminaGlassIconButton(
 ) {
     val colors = DreaminaTheme.colors
     val resolvedContentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.45f)
-    Surface(
+    StudioTap(
         onClick = onClick,
         modifier = modifier.size(size),
         enabled = enabled,
         shape = CircleShape,
+        give = 0.9f,
         color = colors.surfaceGlass,
         contentColor = resolvedContentColor,
     ) {

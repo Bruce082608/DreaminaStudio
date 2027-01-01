@@ -8,13 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +44,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.StudioGroup
 import xyz.dreaminastudio.core.designsystem.StudioIcons
 import xyz.dreaminastudio.core.designsystem.StudioInnerButton
+import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.designsystem.switchRow
 import xyz.dreaminastudio.core.model.AccountSettings
 import xyz.dreaminastudio.core.model.AccountSettingsUpdate
@@ -171,7 +169,7 @@ fun CreationDefaultsSheet(
             )
             return@DreaminaBottomSheet
         }
-        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState())) {
+        Column(modifier = Modifier.fillMaxWidth().sheetScroll(600.dp)) {
             SheetInlineFeedback(bannerMessage = bannerMessage, errorMessage = errorMessage)
 
             SheetHeading("默认任务类型")
@@ -319,7 +317,7 @@ fun AccountPasswordSheet(
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "昵称与密码") {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(600.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SheetInlineFeedback(bannerMessage = bannerMessage, errorMessage = localError ?: errorMessage)
@@ -432,7 +430,7 @@ fun TwoFactorAuthSheet(
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "两步验证") {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(620.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SheetInlineFeedback(bannerMessage = uiState.bannerMessage, errorMessage = uiState.errorMessage)
@@ -549,7 +547,7 @@ fun LoginDevicesSheet(
 
     DreaminaBottomSheet(onDismissRequest = onDismiss, title = "登录设备") {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().sheetScroll(600.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SheetInlineFeedback(bannerMessage = bannerMessage, errorMessage = errorMessage)
