@@ -297,7 +297,7 @@ test('Windows studio switches the left rail history and new button with the acti
   const navigation = page.getByRole('navigation', { name: '工作台导航' });
   const modes = page.getByRole('radiogroup', { name: '工作模式' });
   const recentTasks = navigation.getByRole('list', { name: '最近任务' });
-  const recentChats = navigation.getByRole('list', { name: '最近对话' });
+  const recentChats = navigation.getByRole('list', { name: '未归档的会话' });
   const newChat = navigation.getByRole('button', { name: '新建会话' });
   const newCreation = navigation.getByRole('button', { name: '新建创作' });
   const creationPrompt = page.locator('.single-composer').getByRole('textbox', { name: /提示词/ });
@@ -369,7 +369,7 @@ test('Windows director renames, pins and deletes conversations from the rail', a
   await page.goto('/?desktop=1#/create');
   const director = page.getByRole('radio', { name: '导演' });
   await director.click();
-  const list = page.getByRole('list', { name: '最近对话' });
+  const list = page.getByRole('list', { name: '未归档的会话' });
   const olderRow = list.getByRole('listitem').filter({ hasText: '较早的会话' });
   const menu = page.getByRole('menu', { name: '会话操作' });
   await olderRow.hover();
@@ -401,6 +401,74 @@ test('Windows director renames, pins and deletes conversations from the rail', a
   await menu.getByRole('menuitem', { name: '确认删除' }).click();
   await expect(renamedChat).toHaveCount(0);
   await expect(page.getByRole('main', { name: 'AI 导演' }).getByRole('heading', { name: '今天想拍点什么？' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('Windows director groups short conversation titles by folder and moves them between folders', async ({ page }) => {
+  const { errors } = await app(page, { chat: true });
+  const folders = [{ key: 'folder:drama', name: '短剧', runCount: 0 }, { key: 'folder:unfiled', name: '默认', runCount: 0, system: true }];
+  const long = '现在你用预设，做一个一分钟的小剧场视频';
+  const conversations: Record<string, unknown>[] = [
+    { id: 'conversation-test', title: long, updatedAt: 9, folderKey: 'folder:unfiled' },
+    { id: 'conversation-drama', title: '雨夜追车', updatedAt: 8, folderKey: 'folder:drama', folderName: '短剧' },
+    ...Array.from({ length: 6 }, (_, index) => ({ id: `conversation-${index}`, title: `想法 ${index + 1}`, updatedAt: 7 - index, folderKey: 'folder:unfiled' })),
+  ];
+  await page.route('**/api/agent/folders', (route) => {
+    if (route.request().method() === 'POST') {
+      const folder = { key: 'folder:new', name: route.request().postDataJSON().name, runCount: 0 };
+      folders.unshift(folder);
+      return route.fulfill({ status: 201, json: folder });
+    }
+    return route.fulfill({ json: { folders } });
+  });
+  await page.route('**/api/studio-agent/conversations', (route) => route.fulfill({ json: conversations }));
+  await page.route('**/api/studio-agent/conversations/conversation-test', (route) => {
+    Object.assign(conversations[0], route.request().postDataJSON());
+    return route.fulfill({ json: conversations[0] });
+  });
+
+  await page.goto('/?desktop=1#/create');
+  await page.getByRole('radio', { name: '导演' }).click();
+  const rail = page.getByRole('navigation', { name: '工作台导航' });
+  const unfiled = rail.getByRole('list', { name: '默认的会话' });
+  const drama = rail.getByRole('list', { name: '短剧的会话' });
+  const chat = rail.getByRole('button', { name: long });
+  await expect(chat).toHaveText('现在你用预设，做一个…');
+  await expect(chat).toHaveAttribute('title', long);
+  await expect(drama.getByRole('listitem')).toHaveText(['雨夜追车']);
+  await expect(unfiled.getByRole('listitem')).toHaveCount(6);
+  await unfiled.getByRole('button', { name: '显示全部 7 个' }).click();
+  await expect(unfiled.getByRole('button', { name: '想法 6' })).toBeVisible();
+  await page.screenshot({ path: 'test-results/desktop-rail-folders.png' });
+
+  const menu = page.getByRole('menu', { name: '会话操作' });
+  await chat.click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '移动到文件夹' }).click();
+  await expect(menu.getByRole('menuitemradio', { name: '默认' })).toHaveAttribute('aria-checked', 'true');
+  await page.screenshot({ path: 'test-results/desktop-rail-move.png' });
+  await menu.getByRole('menuitemradio', { name: '短剧' }).click();
+  await expect(drama.getByRole('button', { name: long })).toBeVisible();
+  await expect(unfiled.getByRole('button', { name: long })).toHaveCount(0);
+
+  await chat.click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '移动到文件夹' }).click();
+  await menu.getByRole('menuitem', { name: '新建文件夹' }).click();
+  await rail.getByRole('textbox', { name: '文件夹名称' }).fill('小剧场');
+  await page.keyboard.press('Enter');
+  await expect(rail.getByRole('list', { name: '小剧场的会话' }).getByRole('button', { name: long })).toBeVisible();
+
+  // The history panel uses the same folders and their current names, without the empty ones.
+  const director = page.getByRole('main', { name: 'AI 导演' });
+  await director.getByRole('button', { name: /历史/ }).first().click();
+  await expect(director.locator('.agent-history-folder')).toHaveText(['小剧场1', '短剧1', '默认6']);
+
+  const toggle = rail.getByRole('button', { name: '短剧，1 个会话' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(drama).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('radio', { name: '导演' }).click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(errors).toEqual([]);
 });
 
@@ -1096,7 +1164,7 @@ test('Windows studio filters failed runs by default and supports sidebar pin, re
   const timeline = page.locator('.dt-timeline');
 
   await expect(recent.getByRole('listitem')).toHaveCount(2);
-  await expect(recent.getByText('正在生成中的海边长镜头')).toBeVisible();
+  await expect(recent.getByRole('button', { name: '正在生成中的海边长镜头' })).toHaveText(/^正在生成中的海边长镜…/);
   await expect(recent.getByText('清晨石桥电影成片')).toBeVisible();
   await expect(recent.getByText('已失败的任务记录')).toHaveCount(0);
   await expect(recent.getByText('已取消的任务记录')).toHaveCount(0);
@@ -1146,7 +1214,7 @@ test('Windows studio filters failed runs by default and supports sidebar pin, re
   await expect(timeline.getByText('已失败的任务记录')).toHaveCount(0);
 
   // In-flight task cannot be deleted; completed task deletes after confirmation.
-  const liveRow = recent.locator('.dt-rail-project-row', { hasText: '正在生成中的海边长镜头' });
+  const liveRow = recent.locator('.dt-rail-project-row', { hasText: '正在生成中的海边长镜' });
   await liveRow.hover();
   await liveRow.getByRole('button', { name: '任务操作' }).click();
   await expect(page.getByRole('menu', { name: '任务操作' }).getByRole('menuitem', { name: '删除' })).toBeDisabled();
@@ -4863,7 +4931,7 @@ test('failed director submissions keep the draft without accumulating duplicate 
   }
 });
 
-test('director shows the full-auto charge and prompt adjustment risk on hover and keyboard focus', async ({ page }) => {
+test('director shows the full-auto charge and prompt adjustment risk inside the mode menu', async ({ page }) => {
   const { errors } = await app(page, { chat: true });
   await page.route(/\/api\/studio-agent\/conversations\/conversation-test(?:\?|$)/, route => route.fulfill({
     json: { id: 'conversation-test', updatedAt: 1, executionMode: 'auto', messages: [] },
@@ -4877,29 +4945,23 @@ test('director shows the full-auto charge and prompt adjustment risk on hover an
   console.log('Director risk WebGL renderer', renderer);
   const composer = page.locator('.agent-composer');
   const mode = composer.getByRole('button', { name: /^执行模式/ });
-  const hint = page.getByRole('tooltip').filter({ hasText: '原样重试 30 次' });
-  await mode.hover();
-  await expect(hint).toContainText('消耗积分');
-  await expect(hint).toContainText('重试总次数不限');
-  await expect(hint).toContainText('按原顺序提交参考图');
-  await expect(hint).toContainText('缺图即暂停，绝不用文字或重绘图替代');
+  await expect(mode).toHaveAccessibleDescription(/不限次数.*消耗积分/);
   await mode.click();
+  const menu = composer.getByRole('listbox', { name: '选择执行模式' });
   const auto = composer.getByRole('option', { name: '全托管', exact: true });
-  const manual = composer.getByRole('option', { name: '确认', exact: true });
-  await manual.hover();
-  await expect(hint).toHaveCount(0);
-  await auto.hover();
-  await expect(hint).toContainText('只在原提示词末尾补充一条拍摄说明');
+  const risk = menu.locator('.single-dropdown-risk');
+  await expect(risk).toContainText('重拍和重试不限次数，每次可能消耗积分，已出片仍计费');
+  await expect(risk).toContainText('缺参考图即暂停，绝不用文字或重绘图替代');
   await expect(auto).toHaveAccessibleDescription(/积分.*剧本/);
-  await expect(hint).toBeInViewport({ ratio: 1 });
-  const box = (await page.locator('.studio-agent-panel').boundingBox())!;
-  const top = Math.floor((await hint.boundingBox())!.y) - 12;
-  await page.screenshot({ path: 'test-results/director-retry-risk.png',
-    clip: { x: box.x, y: top, width: box.width, height: box.y + box.height - top } });
-  await page.keyboard.press('ArrowDown');
-  await expect(hint).toHaveCount(0);
-  await page.keyboard.press('ArrowUp');
-  await expect(hint).toBeVisible();
+  // The notice is part of the menu: nothing floats over the options or the message box.
+  for (const target of [auto, composer.getByRole('option', { name: '确认', exact: true })]) {
+    await target.hover();
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await expect(risk).toBeInViewport({ ratio: 1 });
+  }
+  const [riskBox, optionBox] = [(await risk.boundingBox())!, (await menu.getByRole('option').last().boundingBox())!];
+  expect(riskBox.y).toBeGreaterThanOrEqual(optionBox.y + optionBox.height);
+  await page.screenshot({ path: 'test-results/director-retry-risk.png' });
   await page.keyboard.press('Escape');
   await expect(composer.getByRole('listbox')).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -6248,8 +6310,9 @@ test('director sends the same text as a new turn only after successful completio
     await input.fill('再来一次');
     await composer.getByRole('button', { name: '发送', exact: true }).click();
     await expect(input).toHaveValue('');
+    // The box clears on send, before the request goes out.
+    await expect.poll(() => ids.length).toBe(n + 1);
   }
-  expect(ids).toHaveLength(2);
   expect(ids[0]).not.toBe(ids[1]);
   expect(errors).toEqual([]);
 });

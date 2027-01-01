@@ -25,3 +25,10 @@ test('stale reference errors are never mislabeled as admin permission errors', (
     '暂无操作权限，请联系管理员。',
   );
 });
+
+test('an unreachable site is not reported as a Jimeng failure', () => {
+  assert.equal(formatUserError('请求失败。当前网络连接不稳定，请检查网络后重试。'), '无法连接到服务器，请检查网络后重试。');
+  assert.equal(formatUserError(new Error('创建任务超时，系统已自动重试 2 次。当前网络连接不稳定，请检查网络后重试。')), '服务器响应超时，请检查网络后重试。');
+  assert.equal(formatUserError('无法连接至后端服务：timeout'), '无法连接到服务器，请检查网络后重试。');
+  assert.equal(formatUserError('dial tcp: no such host'), '连接即梦服务失败，请稍后重试。');
+});

@@ -1,16 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Check, ChevronDown, Folder, History, Images, Inbox, Lightbulb, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
+  Check, ChevronDown, ChevronLeft, Folder, FolderInput, FolderPlus, History, Images, Inbox, Lightbulb, Loader2, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2, X,
 } from 'lucide-react';
 import { getTaskTypeOption } from '../../config/creation';
 import usePresence from '../../hooks/usePresence';
 import { activeRunStatuses, runStatusLabels } from '../../utils/appConstants';
+import { groupConversations, shortTitle, UNFILED_FOLDER } from '../../utils/conversationFolders';
 import { MAX_DESKTOP_TASK_TITLE, resolveDesktopRunTitle } from '../../utils/desktopTaskPrefs';
 import { formatNumber } from '../../utils/formatters';
 import { formatUserError } from '../../utils/userErrors';
 import CountUpNumber from '../CountUpNumber';
 
+const FOLDER_PREVIEW = 5;
 const RAIL_SECTIONS_KEY = 'dreamina_desktop_rail_sections';
 
 function railProjectType(project) {
@@ -24,9 +26,10 @@ function readRailSections() {
       folders: Boolean(raw?.folders),
       recent: Boolean(raw?.recent),
       conversations: Boolean(raw?.conversations),
+      chatFolders: raw?.chatFolders && typeof raw.chatFolders === 'object' ? raw.chatFolders : {},
     };
   } catch {
-    return { folders: false, recent: false, conversations: false };
+    return { folders: false, recent: false, conversations: false, chatFolders: {} };
   }
 }
 
@@ -48,6 +51,7 @@ export default function DesktopRail({
   onOpenConversation,
   onUpdateConversation,
   onDeleteConversation,
+  onCreateFolder,
   projects,
   customTitles = {},
   pinnedIds = new Set(),
@@ -76,6 +80,11 @@ export default function DesktopRail({
   const [resizing, setResizing] = useState(false);
   const [openMenu, setOpenMenu] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [choosingFolder, setChoosingFolder] = useState(false);
+  const [expandedFolders, setExpandedFolders] = useState(() => new Set());
+  // The conversation to file in the folder being named, '' for none, null while not naming one.
+  const [newFolderFor, setNewFolderFor] = useState(null);
+  const [folderError, setFolderError] = useState('');
   const [editingId, setEditingId] = useState('');
   const [editingValue, setEditingValue] = useState('');
   const railRef = useRef(null);
@@ -135,8 +144,16 @@ export default function DesktopRail({
   }
 
   function toggleSection(section) {
+    changeSections((current) => ({ ...current, [section]: !current[section] }));
+  }
+
+  function toggleChatFolder(key) {
+    changeSections((current) => ({ ...current, chatFolders: { ...current.chatFolders, [key]: !current.chatFolders[key] } }));
+  }
+
+  function changeSections(change) {
     setSectionCollapsed((current) => {
-      const next = { ...current, [section]: !current[section] };
+      const next = change(current);
       try {
         localStorage.setItem(RAIL_SECTIONS_KEY, JSON.stringify(next));
       } catch {
@@ -201,12 +218,13 @@ export default function DesktopRail({
 
   function openMenuAtRect(item, rect, clientPoint = null) {
     const menuWidth = 152;
-    const menuHeight = 132;
+    const menuHeight = item.conversation ? 260 : 132;
     const rawX = clientPoint ? clientPoint.x : rect.right - menuWidth;
     const rawY = clientPoint ? clientPoint.y : rect.bottom + 4;
     const x = Math.round(Math.max(8, Math.min(rawX, window.innerWidth - menuWidth - 8)));
     const y = Math.round(Math.max(8, Math.min(rawY, window.innerHeight - menuHeight - 8)));
     setConfirmDelete(false);
+    setChoosingFolder(false);
     setOpenMenu({ key: item.key, id: item.id, conversation: item.conversation, x, y });
   }
 
@@ -247,6 +265,33 @@ export default function DesktopRail({
   function cancelRename() {
     setEditingId('');
     setEditingValue('');
+  }
+
+  function moveConversation(id, folderKey) {
+    setOpenMenu(null);
+    if (sectionCollapsed.chatFolders[folderKey]) toggleChatFolder(folderKey);
+    onUpdateConversation(id, { folderKey });
+  }
+
+  function startNewFolder(conversationId = '') {
+    setOpenMenu(null);
+    setFolderError('');
+    setNewFolderFor(conversationId);
+    if (sectionCollapsed.conversations) toggleSection('conversations');
+  }
+
+  async function createFolder(event) {
+    event.preventDefault();
+    const name = new FormData(event.currentTarget).get('name').trim();
+    const conversationId = newFolderFor;
+    if (!name) return;
+    try {
+      const folder = await onCreateFolder(name);
+      setNewFolderFor(null);
+      if (conversationId) onUpdateConversation(conversationId, { folderKey: folder.key });
+    } catch (cause) {
+      setFolderError(formatUserError(cause));
+    }
   }
 
   function renderManagedRow({ item, current, detail, status, placeholder, onOpen }) {
@@ -300,16 +345,18 @@ export default function DesktopRail({
               type="button"
               className={`dt-rail-item ${item.conversation ? 'dt-rail-conversation' : 'dt-rail-project'}`}
               aria-current={current ? 'true' : undefined}
+              aria-label={shortTitle(item.title) === item.title ? undefined
+                : [item.title, detail && !item.active && status !== 'completed' ? runStatusLabels[status] || status : ''].filter(Boolean).join('，')}
               title={detail ? `${item.title}\n${detail}` : item.title}
               onClick={onOpen}
             >
               {/* One line per task: finished ones need no status, so it stays for screen readers only. */}
               {detail ? (
                 <span>
-                  <strong>{item.title}</strong>
+                  <strong>{shortTitle(item.title)}</strong>
                   <small className={status === 'completed' || item.active ? 'sr-only' : undefined}>{runStatusLabels[status] || status}</small>
                 </span>
-              ) : <span>{item.title}</span>}
+              ) : <span>{shortTitle(item.title)}</span>}
               {item.pinned ? <Pin size={12} className="dt-rail-pin-mark" aria-hidden="true" /> : null}
               {item.active ? <i className="dt-rail-live" aria-hidden="true" /> : null}
             </button>
@@ -343,8 +390,8 @@ export default function DesktopRail({
     };
   }
 
-  function conversationItem({ id, title, pinnedAt }) {
-    return { key: `conversation:${id}`, id, title, pinned: Boolean(pinnedAt), pending: pendingIds?.has(id), conversation: true };
+  function conversationItem({ id, title, pinnedAt, folderKey }) {
+    return { key: `conversation:${id}`, id, title, folderKey: folderKey || UNFILED_FOLDER.key, pinned: Boolean(pinnedAt), pending: pendingIds?.has(id), conversation: true };
   }
 
   let menuItem = null;
@@ -494,29 +541,77 @@ export default function DesktopRail({
 
         {!collapsed && directorMode ? (
           <section className={`dt-rail-section dt-rail-conversations${conversationsCollapsed ? ' is-collapsed' : ''}`} aria-labelledby="dt-conversation-title">
-            <h2 id="dt-conversation-title">
-              <button
-                type="button"
-                className="dt-rail-section-toggle"
-                aria-expanded={!conversationsCollapsed}
-                aria-controls="dt-conversation-list"
-                onClick={() => toggleSection('conversations')}
-              >
-                <span>最近对话</span>
-                <ChevronDown className="dt-rail-section-chevron" size={14} aria-hidden="true" />
-              </button>
-            </h2>
+            <div className="dt-rail-section-head">
+              <h2 id="dt-conversation-title">
+                <button
+                  type="button"
+                  className="dt-rail-section-toggle"
+                  aria-expanded={!conversationsCollapsed}
+                  aria-controls="dt-conversation-list"
+                  onClick={() => toggleSection('conversations')}
+                >
+                  <span>会话</span>
+                  <ChevronDown className="dt-rail-section-chevron" size={14} aria-hidden="true" />
+                </button>
+              </h2>
+              {onCreateFolder ? (
+                <button type="button" className="dt-rail-filter-toggle dt-rail-new-folder" aria-label="新建文件夹" title="新建文件夹"
+                  onClick={() => startNewFolder()}>
+                  <FolderPlus size={15} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
             {conversationList.rendered ? (
-              <ul id="dt-conversation-list" ref={conversationListRef} data-state={conversationList.state} inert={conversationList.closing || undefined} tabIndex={0} aria-labelledby="dt-conversation-title">
+              <ul id="dt-conversation-list" ref={conversationListRef} data-state={conversationList.state} inert={conversationList.closing || undefined} tabIndex={0} aria-label="会话文件夹">
+                {newFolderFor !== null ? (
+                  <li>
+                    <form className="dt-rail-rename-form" onSubmit={createFolder}>
+                      <input type="text" name="name" className="dt-rail-rename-input" aria-label="文件夹名称" placeholder="文件夹名称"
+                        maxLength={60} autoFocus onKeyDown={(event) => { if (event.key === 'Escape') setNewFolderFor(null); }} />
+                      <button type="submit" className="dt-rail-rename-btn" aria-label="创建文件夹" title="创建"><Check size={13} aria-hidden="true" /></button>
+                      <button type="button" className="dt-rail-rename-btn" aria-label="取消新建文件夹" title="取消" onClick={() => setNewFolderFor(null)}><X size={13} aria-hidden="true" /></button>
+                    </form>
+                    {folderError ? <p className="dt-rail-empty-note" role="alert">{folderError}</p> : null}
+                  </li>
+                ) : null}
                 {historyError ? <li className="dt-rail-empty-note"><span role="status">{formatUserError(historyError)}</span></li> : null}
                 {!historyError && conversations.length === 0 ? (
                   <li className="dt-rail-empty-note"><span role="status">{historyLoading ? '正在读取对话…' : '还没有历史对话'}</span></li>
                 ) : null}
-                {conversations.map((conversation) => renderManagedRow({
-                  item: conversationItem(conversation),
-                  current: conversation.id === activeConversationId,
-                  onOpen: () => onOpenConversation(conversation.id),
-                }))}
+                {groupConversations(conversations, folders).map((folder) => {
+                  const closed = Boolean(sectionCollapsed.chatFolders[folder.key]);
+                  const expanded = expandedFolders.has(folder.key);
+                  const items = folder.conversations;
+                  // The open conversation stays in sight even when it is an older one.
+                  const shown = expanded ? items : items.filter(({ id }, index) => index < FOLDER_PREVIEW || id === activeConversationId);
+                  const FolderIcon = folder.key === UNFILED_FOLDER.key ? Inbox : Folder;
+                  return (
+                    <li key={folder.key} className="dt-rail-chat-folder">
+                      <button type="button" className="dt-rail-item" aria-expanded={!closed} title={folder.name}
+                        aria-label={`${folder.name}，${items.length} 个会话`} onClick={() => toggleChatFolder(folder.key)}>
+                        <FolderIcon size={16} aria-hidden="true" />
+                        <span>{folder.name}</span>
+                        <small className="dt-rail-count">{items.length}</small>
+                      </button>
+                      {!closed && items.length ? (
+                        <ul aria-label={`${folder.name}的会话`}>
+                          {shown.map((conversation) => renderManagedRow({
+                            item: conversationItem(conversation),
+                            current: conversation.id === activeConversationId,
+                            onOpen: () => onOpenConversation(conversation.id),
+                          }))}
+                          {items.length > shown.length || expanded ? (
+                            <li><button type="button" className="dt-rail-item dt-rail-more" onClick={() => setExpandedFolders((current) => {
+                              const next = new Set(current);
+                              if (!next.delete(folder.key)) next.add(folder.key);
+                              return next;
+                            })}>{expanded ? '收起' : `显示全部 ${items.length} 个`}</button></li>
+                          ) : null}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
           </section>
@@ -611,6 +706,27 @@ export default function DesktopRail({
           aria-label={menuLabel}
           style={{ left: openMenu.x, top: openMenu.y }}
         >
+          {choosingFolder && menuItem.conversation ? (
+            <>
+              <button type="button" role="menuitem" className="dt-rail-menu-item" onClick={() => setChoosingFolder(false)}>
+                <ChevronLeft size={14} aria-hidden="true" /><span>返回</span>
+              </button>
+              <div className="dt-rail-menu-folders">
+                {[...folders.filter(({ key }) => key !== UNFILED_FOLDER.key), folders.find(({ key }) => key === UNFILED_FOLDER.key) || UNFILED_FOLDER].map((folder) => (
+                  <button key={folder.key} type="button" role="menuitemradio" aria-checked={folder.key === menuItem.folderKey}
+                    className="dt-rail-menu-item" title={folder.name} onClick={() => moveConversation(menuItem.id, folder.key)}>
+                    {folder.key === menuItem.folderKey ? <Check size={14} aria-hidden="true" /> : <Folder size={14} aria-hidden="true" />}
+                    <span>{folder.name}</span>
+                  </button>
+                ))}
+              </div>
+              {onCreateFolder ? (
+                <button type="button" role="menuitem" className="dt-rail-menu-item" onClick={() => startNewFolder(menuItem.id)}>
+                  <FolderPlus size={14} aria-hidden="true" /><span>新建文件夹</span>
+                </button>
+              ) : null}
+            </>
+          ) : (<>
           <button
             type="button"
             role="menuitem"
@@ -628,6 +744,12 @@ export default function DesktopRail({
             <Pencil size={14} aria-hidden="true" />
             <span>重命名</span>
           </button>
+          {menuItem.conversation ? (
+            <button type="button" role="menuitem" className="dt-rail-menu-item" aria-haspopup="menu" onClick={() => setChoosingFolder(true)}>
+              <FolderInput size={14} aria-hidden="true" />
+              <span>移动到文件夹</span>
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"
@@ -648,6 +770,7 @@ export default function DesktopRail({
             {menuItem.deleting ? <Loader2 className="spin" size={14} aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
             <span>{menuItem.deleting ? '删除中…' : confirmDelete ? '确认删除' : '删除'}</span>
           </button>
+          </>)}
         </div>, document.body) : null}
     </nav>
   );

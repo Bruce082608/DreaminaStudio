@@ -69,12 +69,16 @@ export function currentRoute(privateMedia = false) {
   return routeId;
 }
 
-export async function backendFetch(input: RequestInfo | URL, init?: RequestInit) {
+export async function backendFetch(input: RequestInfo | URL, options?: RequestInit) {
+  // Account data is always read live. A browser also keeps a permanent redirect
+  // for good: the desktop client cached those of the retired domain under its
+  // own address and never reached its proxy again. "no-store" skips them.
+  const init: RequestInit = { cache: 'no-store', ...options };
   const route = currentRoute();
   if (!endpoint || (!route && legacyUsed)) return fetch(input, init);
   const target = new URL(input instanceof Request ? input.url : input, window.location.origin);
   if (target.origin !== window.location.origin) return fetch(input, init);
-  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
   if (!route) {
     if (headers.has('Authorization') || target.pathname.includes('/auth/')) rememberLegacyUse();
     return fetch(input, init);

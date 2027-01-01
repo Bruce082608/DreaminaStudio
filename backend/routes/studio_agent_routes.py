@@ -29,6 +29,7 @@ from pydantic_ai.ui.vercel_ai.response_types import ToolInputAvailableChunk, Too
 try:
     from .. import account_service, agent_service, app_config, studio_actions, studio_agent, studio_conversations, studio_director, conversation_view, studio_gateway
     from ..app_config import get_state_store
+    from ..state_store import RecordNotFoundError
     from ..studio_references import select_images
     from ..runtime_state import uploaded_references
     from ..studio_director_identity import DirectorIdentity, public_messages
@@ -61,6 +62,7 @@ except ImportError:  # pragma: no cover - flat layout fallback (uvicorn main:app
     import conversation_view
     import studio_gateway
     from app_config import get_state_store
+    from state_store import RecordNotFoundError
     from studio_references import select_images
     from runtime_state import uploaded_references
     from studio_director_identity import DirectorIdentity, public_messages
@@ -479,6 +481,7 @@ def list_conversations(current_user: UserRecord = Depends(get_current_user)) -> 
 class ConversationUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=80)
     pinned: Optional[bool] = None
+    folderKey: Optional[str] = Field(None, max_length=80)
 
 
 @router.patch("/conversations/{conversation_id}")
@@ -487,13 +490,17 @@ async def update_conversation(
 ) -> Dict[str, Any]:
     ensure_enabled()
     title = update.title.strip() if update.title is not None else None
-    if title == "" or (title is None and update.pinned is None):
-        raise HTTPException(status_code=422, detail="请提供会话名称或置顶状态")
+    if title == "" or (title is None and update.pinned is None and not update.folderKey):
+        raise HTTPException(status_code=422, detail="请提供会话名称、置顶状态或文件夹")
     if (current_user.id, conversation_id) in studio_conversations.deleting_conversations:
         raise HTTPException(status_code=409, detail="对话正在删除")
-    result = get_state_store().update_studio_conversation(
-        conversation_id=conversation_id, user_id=current_user.id, title=title, pinned=update.pinned,
-    )
+    try:
+        result = get_state_store().update_studio_conversation(
+            conversation_id=conversation_id, user_id=current_user.id, title=title, pinned=update.pinned,
+            folder_key=update.folderKey,
+        )
+    except RecordNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="文件夹不存在或已删除") from exc
     if result is None:
         raise HTTPException(status_code=404, detail="对话不存在")
     return result

@@ -323,20 +323,24 @@ export function SingleDropdownControl({
     focusAfterViewChange(index);
   }
 
-  // Keep risk notices available on the selected trigger as well as inside the menu.
+  // Beside the menu when there is room, so the hint covers neither the other options nor the page.
   function showHint(option, element) {
-    const text = option?.lockedReason || option?.riskHint;
+    const text = option?.lockedReason;
     if (!text || !element) {
       setHint(null);
       return;
     }
     const rect = element.getBoundingClientRect();
-    const below = rect.top < (option.riskHint ? 130 : 72);
-    const inset = Math.min(option.riskHint ? 172 : 140, window.innerWidth / 2);
+    const menuRect = menuRef.current?.getBoundingClientRect();
+    if (menuRect && menuRect.right + 340 <= window.innerWidth) {
+      setHint({ option, element, text, side: true, left: menuRect.right + 8, top: rect.top + rect.height / 2 });
+      return;
+    }
+    const below = rect.top < 72;
+    const inset = Math.min(140, window.innerWidth / 2);
     setHint({
       option,
       element,
-      trigger: element === triggerRef.current,
       text,
       left: Math.min(Math.max(rect.left + rect.width / 2, inset), window.innerWidth - inset),
       top: below ? rect.bottom + 6 : rect.top - 6,
@@ -424,6 +428,7 @@ export function SingleDropdownControl({
     focusItem(nextIndex);
   }
 
+  const riskOption = options.find((option) => option.riskHint);
   const menuTitle = activeGroup ? `${activeGroup.label} · 选择${label}` : `选择${label}`;
 
   return (
@@ -442,15 +447,9 @@ export function SingleDropdownControl({
         className="single-dropdown-trigger"
         disabled={disabled}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
-        onMouseEnter={!isOpen && selectedOption?.riskHint ? (event) => showHint(selectedOption, event.currentTarget) : undefined}
-        onMouseLeave={!isOpen && selectedOption?.riskHint ? () => setHint(null) : undefined}
-        onFocus={!isOpen && selectedOption?.riskHint ? (event) => {
-          if (event.currentTarget.matches(':focus-visible')) showHint(selectedOption, event.currentTarget);
-        } : undefined}
-        onBlur={!isOpen && selectedOption?.riskHint ? () => setHint(null) : undefined}
         onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
-        title={selectedOption?.riskHint ? undefined : [`${label}：${selectedOption?.label || ''}`, triggerDescription].filter(Boolean).join('\n')}
+        title={isOpen ? undefined : [`${label}：${selectedOption?.label || ''}`, triggerDescription, selectedOption?.riskHint].filter(Boolean).join('\n')}
         type="button"
       >
         {triggerLogo ? (
@@ -573,11 +572,11 @@ export function SingleDropdownControl({
                   data-status={option.status}
                   className={`single-dropdown-option ${isSelected ? 'selected' : ''} ${option.lockedReason ? 'is-locked' : ''}`}
                   key={item.key}
-                  onBlur={option.lockedReason || option.riskHint ? () => setHint(null) : undefined}
+                  onBlur={option.lockedReason ? () => setHint(null) : undefined}
                   onClick={(event) => selectOption(option, event.currentTarget)}
                   onFocus={(event) => { setActiveIndex(index); showHint(option, event.currentTarget); }}
                   onMouseEnter={(event) => showHint(option, event.currentTarget)}
-                  onMouseLeave={option.lockedReason || option.riskHint ? () => setHint(null) : undefined}
+                  onMouseLeave={option.lockedReason ? () => setHint(null) : undefined}
                   ref={(node) => { optionRefs.current[index] = node; }}
                   role="option"
                   tabIndex={activeIndex === index ? 0 : -1}
@@ -599,15 +598,22 @@ export function SingleDropdownControl({
               );
             })}
           </div>
+          {riskOption ? (
+            // Options already carry this text for assistive technology.
+            <p className="single-dropdown-risk" aria-hidden="true">
+              <AlertTriangle size={14} />
+              <span><strong>{riskOption.label}</strong>{riskOption.riskHint}</span>
+            </p>
+          ) : null}
         </div>
       ) : null}
-      {hint && (hint.trigger ? !isOpen && selectedOption?.value === hint.option.value : isOpen) ? createPortal(
+      {hint && isOpen ? createPortal(
         <div
-          className={`single-dropdown-lock-hint${hint.below ? ' is-below' : ''}${hint.option.riskHint ? ' is-risk' : ''}`}
+          className={`single-dropdown-lock-hint${hint.side ? ' is-side' : hint.below ? ' is-below' : ''}`}
           role="tooltip"
           style={{ left: hint.left, top: hint.top }}
         >
-          {hint.option.riskHint ? <AlertTriangle size={14} aria-hidden="true" /> : <Lock size={12} aria-hidden="true" />}
+          <Lock size={12} aria-hidden="true" />
           {hint.text}
         </div>, document.body) : null}
     </div>

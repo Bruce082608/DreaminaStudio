@@ -952,16 +952,28 @@ aside.studio-agent-panel .local-connect-intro h2 {
   white-space: nowrap;
 }
 
-.single-dropdown-lock-hint.is-risk {
-  width: min(20rem, calc(100vw - 1.5rem));
-  padding: 0.7rem 0.85rem;
-  line-height: 1.65;
+.single-dropdown-risk {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.6rem 0.9rem 0.7rem;
+  border-top: 1px solid var(--studio-line);
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  line-height: 1.6;
   text-wrap: pretty;
-  box-shadow: 0 5px 18px rgb(0 0 0 / 14%);
 }
 
-.single-dropdown-lock-hint.is-risk svg {
-  color: #f2c28c;
+.single-dropdown-risk svg {
+  flex: none;
+  margin-top: 0.15rem;
+  color: var(--studio-warm-ink);
+}
+
+.single-dropdown-risk strong {
+  margin-right: 0.4rem;
+  color: var(--studio-ink);
+  font-weight: 500;
 }
 
 .workspace-shell .agent-composer-tools .single-dropdown-option > em {
@@ -1259,6 +1271,22 @@ aside.studio-agent-panel .agent-send:not(.stop):enabled:hover { background: #a64
   min-height: 0;
   padding: 0.6rem;
   overflow-y: auto;
+}
+
+.agent-history-folder {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.75rem 0.7rem 0.3rem;
+  color: var(--studio-muted);
+  font-size: var(--studio-text-xs);
+  font-weight: 500;
+}
+
+.agent-history-folder small {
+  font-size: inherit;
+  font-weight: 400;
 }
 
 :is(.studio-agent-panel, .agent-plan-portal) .agent-history-list {
