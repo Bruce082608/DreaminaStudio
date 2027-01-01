@@ -17,11 +17,6 @@ class ConversationRetentionTest(IsolatedDataMixin, unittest.TestCase):
         self.api_patches = [
             patch.object(app_config, "STUDIO_AGENT_ENABLED", True),
             patch.object(app_config, "DEEPSEEK_API_KEY", "sk-test"),
-            patch.object(
-                studio_agent_routes,
-                "message_limiter",
-                studio_agent_routes.BoundedFailureLimiter(window_seconds=3600, max_attempts=100),
-            ),
         ]
         for active_patch in self.api_patches:
             active_patch.start()

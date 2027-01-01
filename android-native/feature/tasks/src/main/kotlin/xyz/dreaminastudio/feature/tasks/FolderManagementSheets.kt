@@ -748,7 +748,7 @@ fun RunParamsDetailSheet(
             }
             ParamRow("创建时间", TasksFormatters.formatFullTime(run.createdAt))
 
-            if (!run.error.isNullOrBlank()) {
+            run.displayError?.let { message ->
                 HorizontalDivider(thickness = 1.dp, color = colors.lineSoft)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -756,7 +756,7 @@ fun RunParamsDetailSheet(
                     border = BorderStroke(1.dp, colors.dangerLine),
                 ) {
                     Text(
-                        text = run.error.orEmpty(),
+                        text = message,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),

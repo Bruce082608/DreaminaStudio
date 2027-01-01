@@ -141,10 +141,24 @@ if args[:2] == ["node", "create"]:
         create_fault.touch()
         fail("COMMAND_FAILED", "canvas runtime pipe closed; inspect canvas before retrying")
     state["nodes"][key] = {"status": "idle", "polls": 0, "prompt": opt("--prompt"), "type": opt("--type")}
+    params = dict(args[index + 1].split("=", 1) for index, arg in enumerate(args) if arg == "--param")
+    if "duration" in params:
+        params["duration"] = int(params["duration"])
+    state["nodes"][key]["params"] = params
+    if any(marker in opt("--prompt") for marker in ("[video-edit]", "[unsettled-video-edit]", "[duration-only-edit]")):
+        state["nodes"][key]["fixed_edit_parameters"] = (
+            params.get("taskType") != "edit" or params.get("duration") not in (None, -1)
+            or params.get("ratio") not in (None, "adaptive")
+        )
     save(state)
     if "[missing-reference]" in opt("--prompt"):
         out("success", {"key": key, "config": {"generation": {"references": [{"name": "图片2", "ref": "saved"}]}}})
     out("success", {"key": key, "nodeId": "n1", "created": True, "saved": True, "state": {"status": "ready"}})
+if args[:2] == ["node", "get"]:
+    node = state["nodes"].get(key)
+    if not node:
+        fail("TARGET_NOT_FOUND", "节点不存在")
+    out("success", {"key": key, "config": {"generation": node.get("params", {})}})
 if args[:2] == ["credit", "estimate"]:
     out("success", {"items": [{"key": key, "estimatedCredits": 15, "priceStatus": "available"}], "total": 15})
 if args[:2] == ["node", "finalize"]:
@@ -164,6 +178,8 @@ if args[:2] == ["node", "run"]:
     if node["status"] != "idle":
         fail("PRECONDITION_FAILED", "节点已有进行中的生成", False,
              {"items": [{"key": key, "status": "not_submitted"}]})
+    if "[edit-rejected-before-submit]" in node["prompt"] and node.get("params", {}).get("taskType") != "edit":
+        fail("SUBMIT_REJECTED", "模型识别到是视频编辑任务，时长（duration）必须传 -1 或不传。", False)
     if "[reject-credit]" in node["prompt"]:
         fail("SUBMIT_REJECTED", "积分不足，请充值后重试", False)
     if "[refused-once]" in node["prompt"] and not state.get("refused"):
@@ -188,9 +204,18 @@ if args[:2] == ["node", "result"]:
             save(state)
             out("running", {"items": [{"key": key, "status": "running", "canvas": "running",
                                        "credits": {"deducted": 0, "preDeducted": 15}}]})
-        node["status"] = "failed" if busy or "[fail-content]" in node["prompt"] else "succeeded"
+        node["status"] = "failed" if busy or node.get("fixed_edit_parameters") or "[fail-content]" in node["prompt"] else "succeeded"
         save(state)
     if node["status"] == "failed":
+        if node.get("fixed_edit_parameters"):
+            message = "模型根据提示词识别到这是视频编辑任务。比例（ratio）必须传 adaptive 或不传，时长（duration）必须传 -1 或不传。"
+            if "[duration-only-edit]" in node["prompt"]:
+                message = "模型根据提示词识别到这是视频编辑任务。该任务下输出时长必须跟随待编辑视频，因此时长（duration）必须传 -1 或不传。"
+            out("success", {"items": [{
+                "key": key, "status": "failed", "canvas": "failed", "completed": True,
+                "error_message": message,
+                "credits": {"deducted": 0, "preDeducted": 15 if "[unsettled-video-edit]" in node["prompt"] else 0},
+            }]})
         if busy:
             out("success", {"items": [{"key": key, "status": "failed", "canvas": "failed", "type": "image",
                                        "error_message": "服务器繁忙，请稍后重试",
@@ -1360,6 +1385,113 @@ print(reply.replace('"runId": "r1"', '"runId":"other","runId":"r1"'))
         self.assertFalse(raised.exception.retryable)
         self.assertTrue(novel_provider.is_lane_account_available(self.account_id))
 
+    async def test_video_edit_uses_source_parameters_after_a_settled_rejection_and_restart(self):
+        user = self.add_user("edit-user", "edit-user@example.com", balance=10000)
+        set_model_availability("novel_seedance2.5_flash", True)
+        path = self.data_dir / "original.mp4"
+        path.write_bytes(MP4_BYTES)
+        reference = main.UploadedReference(
+            id="source-video", userId=user.id, name=path.name, path=str(path),
+            mediaType="video", durationSeconds=5.135,
+        )
+        main.uploaded_references[reference.id] = reference
+        agent_service.persist_uploaded_reference(reference)
+        scheduler = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", scheduler):
+            run = await video_service.create_run(main.AgentCreatePayload(
+                taskType="multimodal2video", jimengModel="novel_seedance2.5_flash", ratio="16:9", duration=5,
+                resolution="720p", idea="[duration-only-edit] 给视频里的人物脸部打马赛克", videoIds=[reference.id],
+            ), user)
+        task = scheduler.tasks[0]
+        with self.assertRaises(novel_provider.NovelVideoEditParametersRequired) as raised:
+            await agent_service.execute_generation_task(task, self.lane_account)
+        self.assertTrue(agent_service.is_retryable_generation_error(raised.exception))
+        await agent_service.handle_generation_failure(task, self.lane_account, raised.exception, will_retry=True)
+
+        main.agent_runs.pop(run.id)
+        main.shots_db.pop(task.scene_id)
+        agent_service.load_agent_run_from_store(run.id)
+        self.assertTrue(main.shots_db[task.scene_id].novelFollowSourceVideo)
+        recovery = AcceptingScheduler()
+        with patch.object(agent_service, "generation_scheduler", recovery):
+            await agent_service.resume_persistent_tasks()
+        retry = recovery.tasks[0]
+        self.assertEqual(retry.attempt, 2)
+        await agent_service.execute_generation_task(retry, self.lane_account)
+
+        self.assertEqual(main.agent_runs[run.id].status, "completed")
+        first, second = [call for call in self.calls() if call[:2] == ["node", "create"]]
+        self.assertIn("ratio=16:9", first)
+        self.assertIn("duration=5", first)
+        self.assertIn("taskType=edit", second)
+        self.assertFalse(any(value.startswith(("ratio=", "duration=")) for value in second))
+        self.assertIn("node get", self.commands())
+        self.assertIn("Seedance_2.5_flash", second)
+        self.assertIn(f"视频1=file:{path}", second)
+        self.assertEqual(self.commands().count("node run"), 2)
+        store = app_config.get_state_store()
+        self.assertEqual(store.get_user(user_id=user.id)["creditBalance"], 10000 - run.creditCost)
+        self.assertEqual([(t["type"], t["amount"]) for t in store.list_credit_transactions(run_id=run.id)],
+                         [("debit", -run.creditCost)])
+
+    async def test_all_novel_video_reference_models_use_the_same_settled_edit_handling(self):
+        models = [
+            model for model in task_models("multimodal2video")
+            if capabilities.provider_for_model(model) == capabilities.NOVEL_PROVIDER
+            and capabilities.multimodal_reference_limits(model)["video"]
+        ]
+        self.assertIn("novel_seedance2.5", models)
+        self.assertIn("novel_seedance2.5_flash", models)
+        self.assertIn("novel_seedance2.5_draft", models)
+
+        async def reject(_context, _key, build_arguments, **_kwargs):
+            calls.append(build_arguments())
+            raise novel_provider.NovelVideoEditParametersRequired("视频编辑的比例和时长须跟随原视频")
+
+        for model in models:
+            with self.subTest(model=model), patch.object(novel_provider, "_generate_novel_node", side_effect=reject):
+                calls = []
+                run, scene, shot = self.job(model=model)
+                refs = dict(task_type="multimodal2video", video_paths=[Path("source.mp4")])
+                with self.assertRaises(novel_provider.NovelVideoEditParametersRequired) as first:
+                    await self.generate(run, scene, shot, **refs)
+                self.assertIn("ratio=16:9", calls[0])
+                self.assertIn("duration=5", calls[0])
+                self.assertTrue(first.exception.retryable)
+
+                shot.novelFollowSourceVideo = True
+                with self.assertRaises(novel_provider.NovelVideoEditParametersRequired) as repeated:
+                    await self.generate(run, scene, shot, **refs)
+                self.assertIn("taskType=edit", calls[1])
+                self.assertFalse(any(value.startswith(("ratio=", "duration=")) for value in calls[1]))
+                self.assertFalse(repeated.exception.retryable)
+
+    async def test_edit_retry_requires_a_verified_saved_edit_node_before_submission(self):
+        run, scene, shot = self.job()
+        shot.novelFollowSourceVideo = True
+        key = novel_provider.node_key(run.id, scene.id, 1)
+        task_ref = novel_provider.encode_task_ref("900001", key)
+        shot.novelPreparedNode = shot.externalTaskId = task_ref
+        self.set_node(key, status="idle", params={"taskType": "edit", "duration": 5})
+        with self.assertRaises(novel_provider.NovelVideoEditParametersRequired) as caught:
+            await self.generate(run, scene, shot, task_type="multimodal2video", video_paths=[Path("source.mp4")])
+        self.assertFalse(caught.exception.retryable)
+        self.assertNotIn("node run", self.commands())
+
+    async def test_unaccepted_edit_parameter_rejection_can_switch_modes(self):
+        run, scene, shot = self.job(prompt="[edit-rejected-before-submit] 给视频打码")
+        with self.assertRaises(novel_provider.NovelVideoEditParametersRequired) as caught:
+            await self.generate(run, scene, shot, task_type="multimodal2video", video_paths=[Path("source.mp4")])
+        self.assertTrue(caught.exception.retryable)
+        self.assertIsNone(shot.novelNodeReceipt)
+
+    async def test_video_edit_does_not_resubmit_while_upstream_credits_are_reserved(self):
+        run, scene, shot = self.job(prompt="[unsettled-video-edit] 给视频打码")
+        with self.assertRaises(ExternalProviderError) as raised:
+            await self.generate(run, scene, shot, task_type="multimodal2video", video_paths=[Path("source.mp4")])
+        self.assertFalse(agent_service.is_retryable_generation_error(raised.exception))
+        self.assertEqual(self.commands().count("node run"), 1)
+
     async def test_seedream_busy_retries_remaining_images_after_restart(self):
         user = self.add_user("image-user", "image-user@example.com", balance=30)
         set_model_availability("5.5", True)
@@ -1761,6 +1893,32 @@ class NovelCapabilityAndPricingTest(IsolatedDataMixin, unittest.TestCase):
                       resolution="720p", duration=5)
         values.update(overrides)
         return GenerationRequest(**values)
+
+    def test_verified_novel_reference_video_duration_limits(self):
+        for model, seconds, reason in (
+            ("novel_wan3.0", (15.117,), "总时长不能超过 15 秒"),
+            ("novel_wan3.0", (8.0, 8.0), "总时长不能超过 15 秒"),
+            ("novel_seedance2.0fast_vip", (1.79,), "1.8-15.2 秒"),
+            ("novel_seedance2.0fast_vip", (15.25,), "1.8-15.2 秒"),
+        ):
+            with self.subTest(model=model, seconds=seconds), self.assertRaisesRegex(CapabilityError, reason):
+                validate_generation_request_params(self.request(
+                    task_type="multimodal2video", model=model, video_count=len(seconds),
+                    reference_video_durations=seconds,
+                ))
+
+        for model, seconds in (
+            ("novel_wan3.0", (7.5, 7.5)),
+            ("novel_seedance2.0fast_vip", (1.8, 15.2)),
+            ("novel_wan3.0", (0,)),
+            ("novel_seedance2.5_flash", (5.135,)),
+        ):
+            with self.subTest(model=model, seconds=seconds):
+                request = validate_generation_request_params(self.request(
+                    task_type="multimodal2video", model=model, video_count=len(seconds),
+                    reference_video_durations=seconds,
+                ))
+                self.assertEqual(request.reference_video_durations, seconds)
 
     def test_models_only_appear_on_the_task_types_they_support(self):
         self.assertIn("novel_seedance2.5_flash", task_models("frames2video"))

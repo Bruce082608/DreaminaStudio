@@ -51,23 +51,6 @@ def native_resolution(options, brief: str) -> str:
     return options[0]
 
 
-def preflight(shots, brief: str) -> list[dict]:
-    """Only return remediable, verifiable conflicts to the planning tool."""
-    errors = []
-    for i, shot in enumerate(shots):
-        text = shot.prompt
-        if i and shot.acceptance and text.strip() == shots[i - 1].prompt.strip() and not re.search(
-            r"重复|相同|一样|循环|多版|备选|候选|原样|对比|同一|同样|各生成|多次", brief
-        ) and (shot.image_ids, shot.video_ids, shot.transition_prompts) == (
-            shots[i - 1].image_ids, shots[i - 1].video_ids, shots[i - 1].transition_prompts
-        ):
-            errors.append({"shot": i + 1, "error": "相邻分镜画面及素材完全重复，请明确每镜的叙事作用和动作。"})
-        spoken = re.findall(r'(?:台词|对白|说[道着]?|喊[道着]?)\s*[：:]\s*[「“"]([^」”"\n]+)', text)
-        if shot.duration and sum(len(line) for line in spoken) > 10 * shot.duration and not re.search(r"加速|快嘴|快进", brief):
-            errors.append({"shot": i + 1, "error": "对白过密，请重新分配节拍和台词，不得删词或改变指定总时长。"})
-    return errors
-
-
 def archive(brief: str, direction: Optional[Direction], summary: str, style: str, shots: list[dict]) -> dict:
     book = (direction or Direction()).model_dump()
     book["story"] = book["story"] or summary or shots[0]["request"]["idea"][:2000]
@@ -199,34 +182,39 @@ def _image(label: str, image: bytes):
     }}]
 
 
+async def _ask(user, gateway: bool, content: list) -> str:
+    if gateway:
+        # A private gateway conversation must never fall through to the normal endpoint.
+        settings = await run_blocking("quality_gateway", studio_gateway.available_settings, user)
+        async with studio_gateway.client_for(settings.apiKey, timeout=55, max_retries=0) as client:
+            if settings.protocol == "responses":
+                parts = [dict(type="input_text", text=p["text"]) if "text" in p else
+                         dict(type="input_image", image_url=p["image_url"]["url"]) for p in content]
+                reply = await client.responses.create(model=settings.model, instructions=PROMPT,
+                    input=[{"role": "user", "content": parts}], max_output_tokens=1600, store=False)
+                raw = reply.output_text
+            else:
+                reply = await client.chat.completions.create(model=settings.model, messages=[
+                    {"role": "system", "content": PROMPT}, {"role": "user", "content": content},
+                ], max_tokens=1600)
+                raw = reply.choices[0].message.content
+    else:
+        config = await run_blocking("quality_config", effective_studio_agent_config)
+        if not config.enabled or not config.api_key:
+            raise ValueError("review offline")
+        raw = await inspiration_deepseek.complete(config.api_key, PROMPT, content, origin=config.base_url,
+                                                  model=config.model, action="导演验收", max_tokens=1100)
+    return raw
+
+
 async def _judge(user, gateway: bool, data: dict, pictures: list) -> Report:
     if not app_config.STUDIO_AGENT_IMAGE_INPUT or not 1 <= len(pictures) <= 12:
         raise ValueError("images unavailable")
     content = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
     for label, image in pictures:
         content.extend(_image(label, image))
-    async with asyncio.timeout(60):
-        if gateway:
-            # A private gateway conversation must never fall through to the normal endpoint.
-            settings = await run_blocking("quality_gateway", studio_gateway.available_settings, user)
-            async with studio_gateway.client_for(settings.apiKey, timeout=55, max_retries=0) as client:
-                if settings.protocol == "responses":
-                    parts = [dict(type="input_text", text=p["text"]) if "text" in p else
-                             dict(type="input_image", image_url=p["image_url"]["url"]) for p in content]
-                    reply = await client.responses.create(model=settings.model, instructions=PROMPT,
-                        input=[{"role": "user", "content": parts}], max_output_tokens=1600, store=False)
-                    raw = reply.output_text
-                else:
-                    reply = await client.chat.completions.create(model=settings.model, messages=[
-                        {"role": "system", "content": PROMPT}, {"role": "user", "content": content},
-                    ], max_tokens=1600)
-                    raw = reply.choices[0].message.content
-        else:
-            config = await run_blocking("quality_config", effective_studio_agent_config)
-            if not config.enabled or not config.api_key:
-                raise ValueError("review offline")
-            raw = await inspiration_deepseek.complete(config.api_key, PROMPT, content, origin=config.base_url,
-                                                      model=config.model, action="导演验收", max_tokens=1100)
+    # asyncio.timeout needs Python 3.11; production runs 3.10.
+    raw = await asyncio.wait_for(_ask(user, gateway, content), 60)
     return Report.model_validate_json(raw)
 
 

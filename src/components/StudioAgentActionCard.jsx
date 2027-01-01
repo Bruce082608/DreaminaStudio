@@ -49,7 +49,7 @@ const PLAN_STATUS = {
 function planStatus(view) {
   if (view.awaitingRetryFollowup) return { label: '导演跟进中', tone: 'running' };
   if (view.managedQuality && view.status === 'running') {
-    if (view.filmReview?.status === 'unavailable' || view.shots?.some(s => s.quality?.status === 'unavailable')) {
+    if (view.filmReview?.retryAt || view.shots?.some(s => s.quality?.retryAt)) {
       return { label: '等待复核', tone: 'paused' };
     }
     if (view.filmReview?.status === 'reviewing') return { label: '整片联审中', tone: 'running' };
@@ -118,7 +118,7 @@ function DirectorReview({ view, shots }) {
   const retakes = shots.reduce((sum, shot) => sum + (shot.qualityRetakes || 0), 0);
   const pending = shots.find(s => s.quality?.retryAt);
   const reason = pending?.quality.reason || (film?.status === 'unavailable' && film.reason);
-  const stage = { passed: '整片联审通过', reviewing: '整片联审中', unavailable: '联审待复核', rejected: '联审未通过' };
+  const stage = { passed: '整片联审通过', reviewing: '整片联审中', unavailable: film?.retryAt ? '联审待复核' : '联审未完成', rejected: '联审未通过' };
   return (
     <details className="director-review">
       <summary>

@@ -463,7 +463,7 @@ async def create_agent_run(
     run = await video_service.create_run(
         payload, current_user, idempotency_key, max_credit_cost=payload.maxCreditCost,
     )
-    return video_service.run_for_viewer(run, current_user)
+    return video_service.run_for_viewer(run)
 
 
 @router.get("/agent/runs/{run_id}/follow-ups/quote")
@@ -496,7 +496,7 @@ async def create_agent_run_follow_up(
         idempotency_key=idempotency_key,
         max_credit_cost=payload.maxCreditCost,
     )
-    return video_service.run_for_viewer(run, current_user)
+    return video_service.run_for_viewer(run)
 
 
 @router.get("/agent/runs", response_model=List[AgentRun])
@@ -506,7 +506,7 @@ def get_my_agent_runs(
     active: bool = False,
 ):
     runs = video_service.list_runs(current_user, limit, active_only=active)
-    return [video_service.run_for_viewer(run, current_user) for run in runs]
+    return [video_service.run_for_viewer(run) for run in runs]
 
 
 
@@ -557,7 +557,7 @@ def cancel_agent_run(
     run_id: str,
     current_user: UserRecord = Depends(get_current_user),
 ):
-    return video_service.run_for_viewer(video_service.cancel_run(run_id, current_user), current_user)
+    return video_service.run_for_viewer(video_service.cancel_run(run_id, current_user))
 
 
 @router.delete("/agent/runs/{run_id}", status_code=204)
@@ -572,7 +572,7 @@ def delete_agent_run_record(
 
 @router.get("/agent/runs/{run_id}", response_model=AgentRun)
 def get_agent_run(run_id: str, current_user: UserRecord = Depends(get_current_user), follow_retry: bool = False):
-    return video_service.run_for_viewer(run_retries.get_run(run_id, current_user, follow=follow_retry), current_user)
+    return video_service.run_for_viewer(run_retries.get_run(run_id, current_user, follow=follow_retry))
 
 
 @router.patch("/agent/runs/{run_id}/auto-retry", response_model=AgentRun)
@@ -582,7 +582,7 @@ async def set_agent_run_auto_retry(
     updated = await run_retries.update_retry(
         run_id, current_user, payload.enabled, expected_revision=payload.expectedRevision,
     )
-    return video_service.run_for_viewer(updated, current_user)
+    return video_service.run_for_viewer(updated)
 
 
 @router.get("/agent/events")
@@ -620,7 +620,7 @@ async def stream_agent_events(
             for run in snapshot[-20:]:
                 # Same shape as GET /agent/runs/{id}: signed links and queue info.
                 payload = json.dumps(
-                    jsonable_encoder(video_service.run_for_viewer(agent_service.agent_run_with_queue_info(run), current_user)),
+                    jsonable_encoder(video_service.run_for_viewer(agent_service.agent_run_with_queue_info(run))),
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )

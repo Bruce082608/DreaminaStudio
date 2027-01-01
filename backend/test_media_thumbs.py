@@ -169,12 +169,31 @@ def subprocess_size(path: Path) -> tuple[int, int]:
 
 class HistorySummaryPreviewTest(unittest.TestCase):
     def summary(self, media_type, *, final=None, video=None, media=()):
+        return history_service.run_summary(self.run_model(media_type, final=final, video=video, media=media))
+
+    def run_model(self, media_type, *, final=None, video=None, media=()):
         scene = AgentRunScene(id="scene-1", number="01", time="00:00", title="Scene", prompt="p", duration=5,
                               status="completed", mediaType=media_type, videoUrl=video, mediaUrls=list(media))
         run = AgentRun(id="run-1", userId="user", userEmail="user@example.com", status="completed", stage="completed",
                        idea="idea", duration=5, style="", ratio="16:9", createdAt=1, updatedAt=1, scenes=[scene],
                        mediaType=media_type, finalVideoUrl=final)
-        return history_service.run_summary(run)
+        return run
+
+    def test_rest_realtime_and_history_ship_the_same_cover_without_storing_it(self):
+        from backend import agent_service, video_service
+
+        run = self.run_model("video", final="/api/outputs/run-1/scene-1/final.mp4")
+        cover = history_service.run_summary(run)["previewUrl"]
+        visible = video_service.run_for_viewer(run)
+        self.assertEqual(visible.previewUrl, cover)
+        stored = agent_service.agent_run_storage_payload(visible)
+        self.assertNotIn("previewUrl", stored)
+        self.assertEqual(agent_service.sign_run_payload_urls(stored)["previewUrl"], cover)
+
+        pending = visible.model_copy(update={"status": "generating", "stage": "result_ready"})
+        self.assertIsNone(video_service.run_for_viewer(pending).previewUrl)
+        self.assertNotIn("previewUrl", history_service.run_summary(pending))
+        self.assertNotIn("previewUrl", agent_service.sign_run_payload_urls(pending.model_dump()))
 
     def test_video_runs_preview_the_final_video(self):
         summary = self.summary("video", final="/api/outputs/run-1/scene-1/final.mp4?expires=1&signature=x",

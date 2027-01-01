@@ -100,9 +100,10 @@ class EditableDirectorPlanTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
                                   prompt="画风：{{画风预设}}\n@主角 走入庭院"), style=style)
         action_id = plan["actionId"]
         for changed in ("CG 写实风格", "画风：{{画风预设}}\n画风：次世代 3D 游戏 CG。"):
-            with self.assertRaises(HTTPException):
-                await studio_actions.edit_plan_shot(action_id, 0, self.user, studio_actions.ShotEdit(prompt=changed),
-                                                    director_style=style)
+            updated = await studio_actions.edit_plan_shot(
+                action_id, 0, self.user, studio_actions.ShotEdit(prompt=changed), director_style=style,
+            )
+            self.assertEqual(updated["status"], "pending")
         revised = await studio_actions.edit_plan_shot(
             action_id, 0, self.user, studio_actions.ShotEdit(prompt="画风：{{画风预设}}\n@主角 推开木门"),
             director_style=style,

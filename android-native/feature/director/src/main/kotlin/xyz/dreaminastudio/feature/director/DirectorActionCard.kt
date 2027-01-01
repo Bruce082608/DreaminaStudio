@@ -107,6 +107,7 @@ import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.StudioActionView
 import xyz.dreaminastudio.core.model.StudioPlanShot
 import xyz.dreaminastudio.core.model.StudioShotReference
+import xyz.dreaminastudio.core.model.generationErrorForDisplay
 import kotlin.math.roundToInt
 
 private val ACTIVE_STATUSES = setOf("queued", "generating", "reconciling")
@@ -1726,11 +1727,12 @@ fun RunChangeActionCard(
                                     run.taskLabel.takeIf { it.isNotBlank() },
                                     statusPart,
                                 ).joinToString(" · ")
-                                if (meta.isNotBlank() || !run.error.isNullOrBlank()) {
+                                val error = generationErrorForDisplay(run.error)
+                                if (meta.isNotBlank() || error != null) {
                                     Text(
-                                        text = meta + if (!run.error.isNullOrBlank()) "：${run.error}" else "",
+                                        text = meta + if (error != null) "：$error" else "",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (!run.error.isNullOrBlank()) colors.dangerInk else colors.muted,
+                                        color = if (error != null) colors.dangerInk else colors.muted,
                                     )
                                 }
                             }
@@ -1987,11 +1989,11 @@ internal fun formatShotStatusText(shot: StudioPlanShot): String {
         val label = RUN_STATUS_LABELS[run.status] ?: run.status
         return when (run.status) {
             "generating" -> "$label ${run.progress}%"
-            "failed" -> run.error?.takeIf { it.isNotBlank() } ?: "生成失败"
+            "failed" -> generationErrorForDisplay(run.error) ?: "生成失败"
             else -> label
         }
     }
-    if (shot.status == "failed") return shot.error?.takeIf { it.isNotBlank() } ?: "未提交"
+    if (shot.status == "failed") return generationErrorForDisplay(shot.error) ?: "未提交"
     return if (shot.attempt > 1) "等待重新生成" else "待生成"
 }
 

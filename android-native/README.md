@@ -14,7 +14,7 @@
 | `:core:network` | Library | Retrofit `DreaminaApi`、动态域名与前缀拦截器（`DynamicBaseUrlInterceptor`）、Keystore 加密凭证存储（`AndroidKeystoreTokenStore`）、3 条 SSE 长连接客户端（任务进度、AI 导演流、通知与公告流）及各业务 Repository。 |
 | `:core:media` | Library | Coil 3 鉴权图片加载、Media3 ExoPlayer 视频播放、双指缩放预览（`ZoomableImageViewer`）、基于 MediaStore / FileProvider 的图片视频导出与系统分享（`MediaExportManager`）。 |
 | `:core:updater` | Library | 应用内更新管理器（`AppUpdateManager`）：检测 `/api/app/android/latest`、带进度条下载、SHA-256 完整性校验与 Android 8+ 未知来源安装权限引导。 |
-| `:feature:auth` | Feature | 登录、邮箱验证码注册、两步验证（2FA）登录，以及支持自动探测 `/api` 前缀的服务器配置面板（`ServerConfigBottomSheet`）。 |
+| `:feature:auth` | Feature | 按服务器记住登录邮箱、可选的 Keystore 加密密码回填、邮箱验证码注册和找回密码、两步验证（2FA）登录，以及支持自动探测 `/api` 前缀的服务器配置面板（`ServerConfigBottomSheet`）。 |
 | `:feature:create` | Feature | 原生创作台（`CreateScreen`、`CreateViewModel`、`CreateDraftReducer`）：视频/图像 8 大任务模式、动态参数约束、实时积分与人民币估值、多参考素材分块上传、首尾帧/多帧过渡编辑，以及资产引入/分镜载入/作品复用。 |
 | `:feature:tasks` | Feature | 任务监控与作品管理（`TasksScreen`、`TasksViewModel`）：实时进度条、作品墙/文件夹双模式、分组重命名与移动、全屏图集/视频播放器、样片转正片与视频超分二创。 |
 | `:feature:director` | Feature | AI 导演（`DirectorScreen`、`DirectorViewModel`、`VercelAiStreamParser`）：流式思维链与工具调用渲染、生成方案分镜编辑器、试拍（Takes）报价与版本切换、澄清问答、跨模块简报/资产引入与多会话管理。 |
@@ -61,6 +61,12 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 - Release APK：`android-native/app/build/outputs/apk/release/app-release.apk`
 
 ---
+
+### 登录与上传联调
+
+- 登录成功后记住邮箱，勾选「记住密码」才保存加密密码。退出登录清除会话，取消勾选或改密后清除保存的密码。登录邮箱、密码按服务器地址和 API 前缀隔离。
+- 找回密码需要部署后端的 `POST /auth/password-reset/code` 和 `POST /auth/password-reset`，沿用注册邮件的投递配置。腾讯云 SES 的正文模板应适用于注册和重置两种用途。重置成功会撤销旧会话，仍需使用原有两步验证登录。
+- 旧官方域名会在构造请求前迁移到 `https://dreamer3.com/api`。测试迁移时请同时检查 `GET /auth/me`、`POST /agent/uploads` 和 `POST /agent/assets`，跨域重定向会导致鉴权头丢失。自定义地址应填写最终的 API 地址。
 
 ## 3. 签名配置（复用 `dreamina-release.jks` + `keystore.properties`）
 

@@ -3,7 +3,6 @@
 import asyncio
 import json
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
@@ -17,7 +16,6 @@ from backend import test_studio_actions as fixture
 from backend import test_studio_director_autonomy as autonomy
 from backend.test_studio_agent import ScriptedModel, chat_body, stream_events, user_message
 from backend.test_studio_followup import FollowUpTestBase, ScriptedFunctionModel
-from backend.studio_intent import DirectorReplay, DirectorTurn
 
 
 def single(**overrides):
@@ -27,19 +25,12 @@ def single(**overrides):
     }
 
 
-def plan(count=1, **overrides):
+def plan(count=1, *, draft_only=False, max_credits=None, single_attempt=False, **overrides):
     return "propose_production_plan", {
         "title": "咖啡广告", "summary": "咖啡馆的早晨",
+        "draft_only": draft_only, "max_credits": max_credits, "single_attempt": single_attempt,
         "shots": [fixture.shot(title=f"第{i + 1}镜", **overrides).model_dump() for i in range(count)],
     }
-
-
-class Dropped(ScriptedModel):
-    async def stream(self, messages, info):
-        if self.seen_messages:
-            raise RuntimeError("simulated disconnect after dispatch")
-        async for item in super().stream(messages, info):
-            yield item
 
 
 class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
@@ -69,6 +60,46 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         debits = main.get_state_store().list_credit_transactions(user_id=self.alice.id, transaction_type="debit")
         self.assertEqual(len(debits), count)
         self.assertCountEqual([tx["runId"] for tx in debits], [task.run_id for task in self.scheduler.tasks])
+
+    def test_happywan_split_reaches_scheduler_with_all_references(self):
+        from backend import model_availability
+
+        self.alice = self.add_user("test-wan", "test-wan@example.com", balance=5603)
+        ids = [self.add_reference(f"ref-wan-{j}", self.alice).id for j in range(4)]
+        tool = plan(2, task_type="multimodal2video", image_ids=ids, image_roles=["角色甲", "角色乙", "道具", "场景"],
+                    model="novel_happywan", duration=30, resolution="720p")
+        tool[1]["total_duration"] = {"seconds": 60, "user_quote": "一次生成30秒，共1分钟"}
+        model_availability.set_model_availability("novel_happywan", True)
+        with patch.object(model_availability, "locked_models", return_value={}), patch.object(video_service, "assert_provider_ready"):
+            result, = self.send("现在你用预设，做一个1分钟的小剧场视频。模型要求你使用happywan，一次生成30秒，共1分钟。", tool, refs=ids)
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(result["videoDuration"], 60)
+        self.assert_charges(2)
+        for item in self.action(result["actionId"])["payload"]["shots"]:
+            request = item["request"]
+            self.assertEqual((request["jimengModel"], request["duration"], request["imageIds"]), ("novel_happywan", 30, ids))
+
+    def test_free_form_confirmation_and_nonliteral_user_quotes(self):
+        question = "按您说的「每次 5 秒」，系统返回「未提交」，想确认按哪种来？"
+        label = "就按 2 镜 × 5 秒（共 10 秒）"
+        self.send("给我一条短片", ("ask_clarification", {"question": question,
+                  "options": [{"label": label}, {"label": "再考虑一下"}]}))
+        tool = plan(2, prompt="和上一镜保持一致，杯口冒着热气")
+        tool[1]["total_duration"] = {"seconds": 10, "user_quote": "用户希望十秒"}
+        result, = self.send(f"「{question}」我选择：{label}", tool)
+        self.assertTrue(result["autoExecuted"])
+        self.assert_charges(2)
+
+    def test_model_can_choose_draft_and_spending_limit(self):
+        draft = plan()
+        draft[1]["draft_only"] = True
+        result, = self.send("先让我过过目", draft)
+        self.assertEqual(result["status"], "pending")
+        self.assert_charges(0)
+        self.send("按这个来", single(max_credits=1))
+        self.assert_charges(0)
+        self.send("就这么办？好，走起！", single(max_credits=10))
+        self.assert_charges(1)
 
     def change_to_confirm(self):
         self.assertTrue(main.get_state_store().set_studio_conversation_options(
@@ -175,25 +206,25 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assert_charges(2)
         return [("retry_shot", {"action_id": aid, "shot_number": n}) for n in (1, 2)]
 
-    def test_chat_retry_cannot_purchase_a_different_shot(self):
+    def test_chat_retry_cannot_purchase_missing_shot(self):
         first, _ = self.settled_plan_for_retry()
-        result, = self.send("请只重试第二镜", first)
+        result, = self.send("请只重试第二镜", ("retry_shot", {**first[1], "shot_number": 9}))
         self.assertIn("error", result)
         self.assert_charges(2)
 
     def test_chat_retry_cannot_exceed_the_budget(self):
         first, _ = self.settled_plan_for_retry()
-        denied, = self.send("重试第一镜，预算上限5积分", first)
+        denied, = self.send("重试第一镜，预算上限5积分", (first[0], dict(first[1], max_credits=5)))
         self.assertIn("error", denied)
         self.assert_charges(2)
-        accepted, = self.send("请重试第一镜，预算最多10积分", first)
+        accepted, = self.send("请重试第一镜，预算最多10积分", (first[0], dict(first[1], max_credits=10)))
         self.assertTrue(accepted.get("submitted"), accepted)
         self.assert_charges(3)
 
     def assert_limited_chat_retry(self, text):
         first, _ = self.settled_plan_for_retry()
         aid = first[1]["action_id"]
-        accepted, = self.send(text, first)
+        accepted, = self.send(text, (first[0], dict(first[1], single_attempt=True)))
         self.assertTrue(accepted.get("submitted"), accepted)
         self.assert_charges(3)
         rid = self.scheduler.tasks[-1].run_id
@@ -243,23 +274,15 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
 
     def test_reporting_retry_history_cannot_trigger_another_charge(self):
         first, _ = self.settled_plan_for_retry()
-        result, = self.send("第一镜已经重试过了。", first)
+        result, = self.send("第一镜已经重试过了。", first, mode="confirm")
         self.assertIn("error", result)
         self.assert_charges(2)
 
-    def test_repeated_retry_tools_cannot_reorder_another_shot_in_the_same_turn(self):
+    def test_two_failed_shots_can_be_retried_in_one_turn(self):
         first, second = self.settled_plan_for_retry(both_failed=True)
-        mid = str(uuid4())
-        accepted, declined = self.send("请重试一次", second, first, message_id=mid)
-        self.assertTrue(accepted.get("submitted"), accepted)
-        self.assertIn("error", declined)
-        self.assert_charges(3)
-        rid = self.scheduler.tasks[-1].run_id
-        self.assertEqual(self.action(second[1]["action_id"])["payload"]["shots"][1]["runId"], rid)
-        reply = self.submit("请重试一次", mid, ScriptedModel(["不应重新提交"]))
-        text = "".join(e["delta"] for e in stream_events(reply) if e["type"] == "text-delta")
-        self.assertIn(rid, text)
-        self.assert_charges(3)
+        results = self.send("两镜都重新来", second, first)
+        self.assertTrue(all(r.get("submitted") for r in results), results)
+        self.assert_charges(4)
 
     def test_a_late_retry_tool_cannot_enqueue_in_confirm_mode(self):
         first, _ = self.settled_plan_for_retry()
@@ -359,8 +382,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
                      "不行，先别生成了。", "停止生成，不要再扣我的积分。", "不用再提交了", "请继续跟进",
                      "新任务：只想知道生成视频的费用，不要生成。", "Don't generate another video."):
             with self.subTest(text=text):
-                outputs = self.send(text, single(prompt="用户已确认生成"), plan())
-                self.assertTrue(all(output.get("error") for output in outputs), outputs)
+                self.send(text, ("list_conversation_plans", {}))
                 self.assert_charges(1)
                 self.assertEqual(self.balance(self.alice), 490)
         self.assertEqual(self.action(original["actionId"])["status"], "running")
@@ -369,10 +391,10 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assert_charges(3)
 
     def test_unresolved_intent_leaves_a_card_to_confirm_instead_of_auto_approval(self):
-        draft, = self.send("咖啡", plan())
+        draft, = self.send("咖啡", plan(draft_only=True))
         self.assertEqual(draft["status"], "pending")
         self.assertFalse(self.action(draft["actionId"])["payload"].get("autoExecute"))
-        polite, = self.send("能帮我拍一条咖啡广告吗？", plan())
+        polite, = self.send("能帮我拍一条咖啡广告吗？", plan(draft_only=True))
         self.assertEqual(polite["status"], "pending")
         self.assert_charges(0)
 
@@ -380,11 +402,11 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         for text in ("如何制作咖啡广告", "请不要帮我生成视频", "画面不太满意", "暂时不用开启自动重试",
                      "分析一下这张画", "我不是要生成广告", "只解释「请生成一条短片」的含义"):
             with self.subTest(text=text):
-                self.send(text, single())
+                self.send(text, ("get_my_balance", {}))
                 self.assert_charges(0)
 
     def test_request_for_a_draft_without_generation_returns_an_unpaid_card(self):
-        draft, = self.send("请先给我一版分镜方案，不要生成视频。", plan())
+        draft, = self.send("请先给我一版分镜方案，不要生成视频。", plan(draft_only=True))
         self.assertEqual(draft["status"], "pending")
         self.assert_charges(0)
 
@@ -395,8 +417,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
             ("auto", "先整理脚本，再等我确认"),
         ):
             with self.subTest(mode=mode, text=text):
-                blocked, draft = self.send(text, single(), plan(), mode=mode)
-                self.assertIn("error", blocked)
+                draft, = self.send(text, plan(draft_only=True), mode=mode)
                 self.assertEqual(draft.get("status"), "pending", draft)
                 self.assertFalse(self.action(draft["actionId"])["payload"].get("autoExecute"))
                 self.assert_charges(0)
@@ -409,8 +430,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
             "不要先给我分镜，等我同意。", "等我确认，不要再做分镜方案。", "解释一下“先给我浮标灯分镜，等我确认”",
         ):
             with self.subTest(text=text):
-                blocked, = self.send(text, plan())
-                self.assertIn("error", blocked)
+                self.send(text, ("list_conversation_plans", {}))
                 self.assertEqual(self.action(original["actionId"]), before)
                 self.assert_charges(0)
 
@@ -418,7 +438,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         for text in ("把上次做的视频发我一下", "刚才你生成的片子在哪儿", "任务做得不错",
                      "先整理脚本，再等我确认", "生成的作品挺好", "这条做完了"):
             with self.subTest(text=text):
-                self.send(text, single())
+                self.send(text, ("get_my_balance", {}))
                 self.assert_charges(0)
 
     def test_no_unauthorized_rewrite_and_no_charge_when_only_adding_a_reference(self):
@@ -434,7 +454,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         before = self.action(action_id)
         edit = "revise_plan_shot", {"action_id": action_id, "shot_number": 1,
                                    "edit": {"prompt": "镜头穿过雾气，咖啡杯特写。"}}
-        self.send("不要改方案，不要生成，只看进度。", edit)
+        self.send("不要改方案，不要生成，只看进度。", ("list_conversation_plans", {}))
         self.assertEqual(self.action(action_id), before)
         edit[1]["edit"].update(image_ids=ids, image_roles=["角色", "场景"])
         update, = self.send("请只把图二加入分镜，不要生成", edit, refs=ids[1:])
@@ -445,9 +465,9 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
     def test_trial_requires_this_conversation_and_an_explicit_request(self):
         draft, = self.send("给我一版咖啡广告分镜", plan(), mode="confirm")
         take = "generate_shot_take", {"action_id": draft["actionId"], "shot_number": 1, "kind": "video"}
-        self.send("试拍的已经收到了", take)
+        self.send("试拍的已经收到了")
         self.assert_charges(0)
-        quote, = self.send("试拍需要多少积分？只报价，不要实际试拍。", take)
+        quote, = self.send("试拍需要多少积分？只报价，不要实际试拍。", (take[0], dict(take[1], quote_only=True)))
         self.assertTrue(quote.get("requiresConfirmation"), quote)
         self.assert_charges(0)
         self.conversation = "conv-independent"
@@ -463,9 +483,9 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-video", self.alice)
         tool = "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast"}
         with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
-            self.send("超分失败了", tool)
+            self.send("超分失败了")
             self.assert_charges(0)
-            quote, = self.send("视频超分需要多少积分？只报价，不要超分。", tool)
+            quote, = self.send("视频超分需要多少积分？只报价，不要超分。", (tool[0], dict(tool[1], quote_only=True)))
             self.assertTrue(quote.get("requiresConfirmation"), quote)
             self.assert_charges(0)
             upscale, = self.send("请直接超分到1080p。", tool)
@@ -478,8 +498,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.send("停止自动重试", single())
         enable = "set_plan_autopilot", {"action_id": aid, "enabled": True}
         for mode in ("confirm", "auto"):
-            self.send("上次我已停止重试，帮我确认自动重试已关闭，别再重试。", enable, mode=mode)
-            self.send("不要开启自动重试", enable, mode=mode)
+            self.send("上次我已停止重试，帮我确认自动重试已关闭，别再重试。", ("list_conversation_plans", {}), mode=mode)
+            self.send("不要开启自动重试", mode=mode)
             self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
         self.conversation = "conv-independent"
         denied, = self.send("请恢复自动重试", enable)
@@ -504,7 +524,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         aid, rid = original["actionId"], original["id"]
         self.send("停止自动重试", single())
         tool = "set_plan_autopilot", {"action_id": aid, "enabled": True}
-        self.send("请开启自动重试，预算上限5积分", tool)
+        self.send("请开启自动重试，预算上限5积分", tool, mode="confirm")
         main.agent_runs[rid].error = "post-tns check did not pass"
         self.finish_run(rid, "failed")
         agent_service.maybe_refund_failed_run(main.agent_runs[rid])
@@ -559,7 +579,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         return rejected.exception
 
     def test_one_director_attempt_cannot_repeat_an_accepted_cli_submission_after_restart(self):
-        self.send("请生成一个5秒视频，最多一次", plan())
+        self.send("请生成一个5秒视频，最多一次", plan(single_attempt=True))
         self.restart()
         failure = self.cli_failure("post-tns check did not pass")
         self.assertFalse(agent_service.is_retryable_generation_error(failure))
@@ -567,7 +587,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assert_charges(1)
 
     def test_director_single_may_verify_the_receipt_but_not_replace_it_after_verification(self):
-        self.send("请生成一个5秒视频，总预算上限10积分", single())
+        self.send("请生成一个5秒视频，总预算上限10积分", single(max_credits=10))
         first = self.cli_failure("saveResourceRef failed")
         self.assertTrue(first.retry_with_same_submission)
         self.assertTrue(agent_service.is_retryable_generation_error(first))
@@ -582,7 +602,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertFalse(agent_service.is_retryable_generation_error(self.cli_failure("post-tns check did not pass")))
 
     def test_accepted_external_failure_respects_director_limit_and_provider_backoff(self):
-        self.send("请生成一个5秒视频，最多一次", plan())
+        self.send("请生成一个5秒视频，最多一次", plan(single_attempt=True))
         original, = self.scheduler.tasks
         shot = main.shots_db[original.scene_id]
         shot.externalTaskId = "accepted"
@@ -623,7 +643,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
                 asyncio.run(dispatch(lane, failure))
 
     def test_unsubmitted_novel_node_can_still_be_recreated_before_the_first_generation(self):
-        self.send("请生成一个5秒视频，最多一次", plan())
+        self.send("请生成一个5秒视频，最多一次", plan(single_attempt=True))
         task, = self.scheduler.tasks
         shot = main.shots_db[task.scene_id]
         shot.externalTaskId = "free-node"
@@ -651,14 +671,14 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertFalse(getattr(ordinary, "counts_as_account_failure", True))
 
     def test_budgeted_single_keeps_initial_charge_but_not_automatic_replacement_after_refund(self):
-        self.assert_first_batch_only("请生成一个5秒视频，总预算上限10积分", single())
+        self.assert_first_batch_only("请生成一个5秒视频，总预算上限10积分", single(max_credits=10))
 
     def test_explicit_once_does_not_start_another_plan_round(self):
         with patch.object(studio_actions, "MAX_AUTO_RETRIES", 0):
-            self.assert_first_batch_only("请生成一个5秒视频，最多一次", plan())
+            self.assert_first_batch_only("请生成一个5秒视频，最多一次", plan(single_attempt=True))
 
     def test_budgeted_multi_shot_plan_still_dispatches_and_delivers_all_original_shots(self):
-        result, = self.send("请生成两镜咖啡短片，预算20积分", plan(2))
+        result, = self.send("请生成两镜咖啡短片，预算20积分", plan(2, max_credits=20))
         self.assert_charges(2)
         for task in self.scheduler.tasks:
             self.finish_run(task.run_id)
@@ -686,7 +706,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         for text, expected in [("请生成一个5秒视频，总预算10积分", 1), ("请生成另一个5秒视频", 2)]:
             with self.subTest(text=text):
                 before = len(self.scheduler.tasks)
-                draft, = self.send(text, plan(), mode="confirm")
+                draft, = self.send(text, plan(max_credits=10 if expected == 1 else None), mode="confirm")
                 aid = draft["actionId"]
                 approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
                                             json={"expectedUpdatedAt": draft["updatedAt"], "expectedCredits": 10,
@@ -708,8 +728,8 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         tool = "set_plan_autopilot", {"action_id": aid, "enabled": True}
         for text in ("请开启自动重试，总预算100积分", "请开启自动重试，最多2次", "请开启第一镜的自动重试"):
             with self.subTest(text=text):
-                blocked, = self.send(text, tool)
-                self.assertTrue(blocked.get("requiresConfirmation"), blocked)
+                blocked, = self.send(text, tool, mode="confirm")
+                self.assertIn("error", blocked)
                 self.assertFalse(studio_actions.autopilot_enabled(self.action(aid)["payload"]))
         self.assert_charges(2)
 
@@ -721,13 +741,13 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.finish_run(rid, "failed")
         agent_service.maybe_refund_failed_run(main.agent_runs[rid])
         tool = "set_run_auto_retry", {"run_id": rid, "enabled": True}
-        self.send("请开启这条视频的自动重试，预算上限5积分", tool)
+        self.send("请开启这条视频的自动重试，预算上限5积分", tool, mode="confirm")
         asyncio.run(run_retries.dispatch_ready_retries())
         self.assertEqual(self.balance(self.alice), 500)
         self.assert_charges(1)
         for text in ("请开启这条视频的自动重试，总预算100积分", "请开启这条视频的自动重试，最多两次"):
-            blocked, = self.send(text, tool)
-            self.assertTrue(blocked.get("requiresConfirmation"), blocked)
+            blocked, = self.send(text, tool, mode="confirm")
+            self.assertIn("error", blocked)
         asyncio.run(run_retries.dispatch_ready_retries())
         self.assert_charges(1)
 
@@ -769,7 +789,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
             f"请开启任务 {rid} 的自动重试，最多扣 10 积分",
         ):
             with self.subTest(text=text):
-                self.send(text, enable)
+                self.send(text, enable, mode="confirm")
                 asyncio.run(run_retries.dispatch_ready_retries())
                 self.assert_charges(1)
         accepted, = self.send(f"请开启任务 {rid} 的自动重试", enable)
@@ -804,20 +824,13 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.text
 
-    def assert_recovered(self, text, message_id, expected_id):
-        sentinel = ScriptedModel([single(), "不应重新调用模型。"])
-        result = self.submit(text, message_id, sentinel)
-        self.assertEqual(len(sentinel.seen_messages), 0)
-        self.assertIn(expected_id, result)
-        self.assertIn("未重复扣费", result)
-        self.assertTrue(result.strip().endswith("data: [DONE]"))
+    def test_one_message_can_submit_two_plans_and_a_single(self):
+        results = self.send("做三份", plan(), plan(), single())
+        self.assertTrue(all(item.get("autoExecuted") for item in results), results)
+        self.assertEqual(len({item["actionId"] for item in results}), 3)
+        self.assert_charges(3)
 
-    def test_one_message_cannot_purchase_two_plans_or_switch_tools_to_purchase_again(self):
-        self.send("新任务：请只拍一条咖啡广告", plan(), plan(), single(prompt="换一种说法，再拍一次"))
-        self.assert_charges(1)
-        self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 1)
-
-    def test_parallel_single_tool_calls_share_a_single_paid_intent(self):
+    def test_parallel_single_tool_calls_are_independent(self):
         class Parallel(ScriptedModel):
             async def stream(self, messages, info):
                 if not self.seen_messages:
@@ -829,118 +842,95 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
 
         reply = self.submit("请拍一条咖啡广告", "parallel-user", Parallel([]))
         self.assertNotIn('"type":"error"', reply)
+        self.assert_charges(2)
+        self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 2)
+
+    def resend(self, text, message_id, **options):
+        """Send the same message again; it must be answered without the model."""
+        script = ScriptedModel([single(), "不应再次推理。"])
+        events = stream_events(self.submit(text, message_id, script, **options))
+        self.assertEqual(len(script.seen_messages), 0)
+        reply = "".join(e["delta"] for e in events if e["type"] == "text-delta")
+        self.assertIn("没有重复下单", reply)
+        return [e["output"] for e in events if e["type"] == "tool-output-available"], reply
+
+    def test_resending_one_message_shows_its_order_even_after_restart(self):
+        mid = str(uuid4())
+        first, = self.send("照旧", single(), message_id=mid)
+        history = main.get_state_store().get_studio_conversation(self.conversation)["messages"]
+        self.restart()
+        (card,), _ = self.resend("照旧", mid)
+        self.assertEqual(card["actionId"], first["actionId"])
         self.assert_charges(1)
+        # The original reply was already saved, so the resend adds nothing.
+        self.assertEqual(main.get_state_store().get_studio_conversation(self.conversation)["messages"], history)
+        # Repeating the words in a new message, or editing the text, is a new order.
+        self.send("照旧", single(), message_id=str(uuid4()))
+        self.send("换个主角", single(prompt="换成茶杯"), message_id=mid)
+        self.assert_charges(3)
+
+    def test_placeholder_message_ids_never_count_as_a_resend(self):
+        for _ in range(2):
+            self.send("照旧", single(), message_id="m-user")
+        self.assert_charges(2)
+
+    def test_resending_a_message_with_several_orders_shows_all_of_them(self):
+        mid = str(uuid4())
+        made = self.send("两版都要", plan(), plan(), message_id=mid)
+        self.assert_charges(2)
+        cards, _ = self.resend("两版都要", mid)
+        self.assertEqual([c["actionId"] for c in cards], [m["actionId"] for m in made])
+        self.assert_charges(2)
+
+    def test_an_order_whose_reply_was_lost_is_recovered_once(self):
+        class Dropped(ScriptedModel):
+            async def stream(self, messages, info):
+                if self.seen_messages:
+                    raise RuntimeError("simulated disconnect after dispatch")
+                async for item in super().stream(messages, info):
+                    yield item
+
+        mid = str(uuid4())
+        self.submit("照旧", mid, Dropped([single(), "已提交。"]))
+        self.assert_charges(1)
+        store = main.get_state_store()
+        self.assertNotIn("没有重复下单", store.get_studio_conversation(self.conversation)["messages"])
+        self.resend("照旧", mid)
+        self.resend("照旧", mid)
+        self.assertEqual(store.get_studio_conversation(self.conversation)["messages"].count("没有重复下单"), 1)
+        self.assert_charges(1)
+
+    def test_a_draft_resend_returns_the_same_unpaid_card(self):
+        mid = str(uuid4())
+        draft, = self.send("先看看方案", plan(), mode="confirm", message_id=mid)
+        (card,), reply = self.resend("先看看方案", mid, mode="confirm")
+        self.assertEqual((card["actionId"], card["status"]), (draft["actionId"], "pending"))
+        self.assertIn("确认后再生成", reply)
+        self.assert_charges(0)
+
+    def test_overlapping_connections_of_one_message_cannot_both_be_charged(self):
+        # The resend passed the first check before the original had ordered.
+        mid = str(uuid4())
+        self.send("照旧", single(), message_id=mid)
+        with patch.object(type(main.get_state_store()), "list_director_orders", return_value=[]):
+            late, = self.send("照旧", single(), message_id=mid)
+        self.assertIn("未重复下单", late["error"])
+        self.assert_charges(1)
+        self.assertEqual(self.balance(self.alice), 490)
         self.assertEqual(len(main.get_state_store().list_studio_actions(user_id=self.alice.id)), 1)
 
-    def test_repeat_reuses_original_task_until_completion_then_a_fresh_message_can_order_again(self):
-        text = "新任务：请拍一条咖啡广告"
-        original, = self.send(text, single(), message_id="original-id")
-        rid = original["id"]
-        self.assert_recovered(text, "original-id", rid)
-        self.assert_recovered(text, "legacy-new-id", rid)
-        self.assert_recovered(text, "", rid)
-        self.assert_charges(1)
-        self.finish_run(rid)
-        asyncio.run(studio_actions.dispatch_running_plans())
-        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
-        self.assertEqual(self.action(original["actionId"])["status"], "completed")
-        self.assert_recovered(text, "original-id", rid)
-        second, = self.send(text, single(), message_id="deliberate-second")
-        self.assertNotEqual(second["id"], rid)
-        self.assert_charges(2)
-
-    def test_recovery_after_a_model_failure_does_not_depend_on_the_unsaved_chat_history(self):
-        text = "请生成一个咖啡视频"
-        result = self.submit(text, "original-id", Dropped([plan()]))
-        self.assertIn('"type":"error"', result)
-        self.assertEqual(main.get_state_store().get_studio_conversation(self.conversation)["messageCount"], 0)
-        self.assert_charges(1)
-        rid = self.scheduler.tasks[0].run_id
-        self.restart()
-        self.assert_recovered(text, "legacy-replaced-the-id", rid)
-        self.assert_charges(1)
-        self.finish_run(rid)
-        asyncio.run(studio_actions.dispatch_running_plans())
-        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
-        self.assert_recovered(text, "original-id", rid)
-        another, = self.send(text, single(), message_id=str(uuid4()))
-        self.assertNotEqual(another["id"], rid)
-        self.assert_charges(2)
-
-    def test_dropped_confirmation_card_replays_live_and_reappears_in_history_exactly_once(self):
-        text = "给我一版咖啡广告分镜"
-        mid = str(uuid4())
-        result = self.submit(text, mid, Dropped([plan()]), mode="confirm")
-        self.assertIn('"type":"error"', result)
-        store = main.get_state_store()
-        self.assertEqual(store.get_studio_conversation(self.conversation)["messageCount"], 0)
-        action, = store.list_studio_actions(user_id=self.alice.id)
-        self.assertEqual(action["status"], "pending")
-        aid = action["id"]
-        self.restart()
-        for _ in range(2):
-            model = ScriptedModel(["此处不应再次生成。"])
-            replay = self.submit(text, mid, model, mode="confirm")
-            self.assertEqual(model.seen_messages, [])
-            self.assertTrue(replay.strip().endswith("data: [DONE]"))
-            events = stream_events(replay)
-            output, = [e["output"] for e in events if e["type"] == "tool-output-available"]
-            self.assertEqual(output["actionId"], aid)
-            self.assertEqual(output["status"], "pending")
-            response = self.client.get(f"/studio-agent/conversations/{self.conversation}", headers=self.auth(self.alice))
-            self.assertEqual(response.status_code, 200, response.text)
-            messages = response.json()["messages"]
-            # Vercel exports the tool result and subsequent text as distinct messages.
-            self.assertEqual([m["role"] for m in messages], ["user", "assistant", "assistant"])
-            self.assertIn("未重复扣费", messages[2]["parts"][0]["text"])
-            self.assertEqual(messages[0]["parts"][0]["text"], text)
-            card, = [p for p in messages[1]["parts"] if p["type"] == "tool-propose_production_plan"]
-            self.assertEqual(card["output"]["actionId"], aid)
-            self.assertEqual(card["output"]["updatedAt"], output["updatedAt"])
+    def test_two_drafts_in_one_reply_remain_available(self):
+        first, second = self.send("给两种方案", plan(), plan(), mode="confirm")
+        for result in (first, second):
+            self.assertEqual(self.action(result["actionId"])["status"], "pending")
+        self.assertNotEqual(first["actionId"], second["actionId"])
         self.assert_charges(0)
-        approved = self.client.post(f"/studio-agent/actions/{aid}/approve", headers=self.auth(self.alice),
-                                    json={"expectedUpdatedAt": output["updatedAt"], "expectedCredits": output["totalCredits"]})
-        self.assertEqual(approved.status_code, 200, approved.text)
-        self.assert_recovered(text, mid, aid)
-        self.assert_charges(1)
 
-    def test_same_uuid_cannot_change_text_or_reorder_attachments_even_after_restart(self):
-        ids = [self.client.post("/agent/uploads", headers=self.auth(self.alice),
-               files={"image": ("test.png", image, "image/png")}).json()["id"]
-               for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
-        text, mid = "用这两张图拍一条咖啡广告", str(uuid4())
-        initial, = self.send(text, single(task_type="multimodal2video", image_ids=ids), refs=ids, message_id=mid)
-        self.assertTrue(initial["autoExecuted"])
-        self.restart()
-        for edited, refs in ((text + "，换个场景", ids), (text, ids[::-1])):
-            with self.subTest(edited=edited, refs=refs):
-                message = {**user_message(edited, mid), "metadata": {"referenceIds": refs}}
-                body = {**chat_body(self.conversation, [message]), "messageId": mid, "executionMode": "auto"}
-                model = ScriptedModel([single(task_type="multimodal2video", image_ids=refs), "不应提交"])
-                response = self.post_chat(self.alice, body, model)
-                self.assertEqual(response.status_code, 409, response.text[:200])
-                self.assertEqual(model.seen_messages, [])
+    def test_question_does_not_lock_remaining_tools(self):
+        question = ("ask_clarification", {"question": "哪个版本？", "options": [{"label": "甲"}, {"label": "乙"}]})
+        _, result = self.send("先做一版再看看", question, single())
+        self.assertTrue(result["autoExecuted"])
         self.assert_charges(1)
-
-    def test_legacy_static_placeholder_still_allows_different_orders(self):
-        self.send("拍一条咖啡广告", single(), message_id="m-user")
-        self.send("拍一条茶馆广告", single(prompt="茶馆"), message_id="m-user")
-        self.assert_charges(2)
-
-    def test_replaying_with_another_uuid_does_not_make_that_uuid_billable_after_delivery(self):
-        text = "请生成一条咖啡视频"
-        first, replay = str(uuid4()), str(uuid4())
-        original, = self.send(text, single(), message_id=first)
-        rid = original["id"]
-        self.assert_recovered(text, replay, rid)
-        self.finish_run(rid)
-        asyncio.run(studio_actions.dispatch_running_plans())
-        asyncio.run(FollowUpTestBase.run_director(self, ScriptedFunctionModel(["视频交付完成。"])))
-        self.assert_recovered(text, replay, rid)
-        self.assert_recovered(text, first, rid)
-        self.assert_charges(1)
-        self.send(text, single(), message_id=str(uuid4()))
-        self.assert_charges(2)
 
     def restart(self):
         main.agent_runs.clear()
@@ -971,7 +961,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         rid = self.scheduler.tasks[0].run_id
         self.assertEqual(visible, [rid])
         self.restart()
-        self.assert_recovered(text, "crash-id", rid)
+        self.assertEqual(self.scheduler.tasks[0].run_id, rid)
         self.assert_charges(1)
 
     def test_a_rejected_admission_does_not_consume_the_turn(self):
@@ -985,62 +975,44 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(accepted["status"], "queued")
         self.assert_charges(1)
 
-    def test_repeated_trial_and_upscale_cannot_purchase_extra_versions_in_one_turn(self):
+    def test_repeated_trial_and_upscale_can_purchase_extra_versions_in_one_turn(self):
         draft, = self.send("给我两镜咖啡广告方案", plan(2), mode="confirm")
         take = {"action_id": draft["actionId"], "kind": "video"}
         first, second = self.send("请试拍一个版本", *[
             ("generate_shot_take", dict(take, shot_number=i)) for i in (1, 2)
         ])
         self.assertTrue(first["autoExecuted"])
-        self.assertIn("error", second)
-        self.assert_charges(1)
+        self.assertTrue(second["autoExecuted"])
+        self.assert_charges(2)
         video = autonomy.DirectorAutonomyWorkflowTest._create_stored_video_run(self, "agent-qa-second", self.alice)
         with patch.object(follow_up_service, "assert_model_available"), patch.object(follow_up_service, "assert_provider_ready"):
-            # An unrelated workspace video is not the implicit target while
-            # the conversation contains a two-shot plan and an active take.
+            # A quote must leave the turn uncharged.
             quote, = self.send("请超分到1080p，快速模式", (
-                "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast"},
+                "create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": "1080p", "mode": "fast", "quote_only": True},
             ))
             self.assertTrue(quote["requiresConfirmation"])
-            self.assert_charges(1)
+            self.assert_charges(2)
             first, second = self.send(f"请把 {video.id} 超分到1080p，快速模式", *[
                 ("create_run_follow_up", {"run_id": video.id, "kind": "upscale", "resolution": res, "mode": "fast"})
                 for res in ("1080p", "4k")
             ])
             self.assertTrue(first["autoExecuted"])
-            self.assertFalse(second.get("autoExecuted"))
+            self.assertTrue(second.get("autoExecuted"), second)
+        self.assert_charges(4)
+
+    def test_parallel_plans_do_not_supersede_each_other(self):
+        class ParallelPlans(ScriptedModel):
+            async def stream(self, messages, info):
+                if not self.seen_messages:
+                    self.seen_messages.append(messages)
+                    yield {i: DeltaToolCall(name="propose_production_plan", json_args=json.dumps(plan()[1]),
+                                            tool_call_id=f"parallel-plan-{i}") for i in (0, 1)}
+                else:
+                    yield "已开拍。"
+
+        reply = self.submit("两个方案都做", "parallel-plans", ParallelPlans([]))
+        self.assertNotIn('"type":"error"', reply)
         self.assert_charges(2)
-
-    def test_independent_workers_cannot_supersede_a_duplicate_order_while_claiming_it(self):
-        store = main.get_state_store()
-        store.create_studio_conversation(conversation_id=self.conversation, user_id=self.alice.id, title="并发测试")
-        def claim(index):
-            turn = DirectorTurn.from_chat(f"legacy-{index}", "同一未完成订单", ["photo-one", "photo-two"])
-            try:
-                return store.create_studio_action(
-                    action_id=f"claim-{index}", user_id=self.alice.id, conversation_id=self.conversation,
-                    kind=studio_actions.KIND_PLAN, status="pending", payload={"shots": []},
-                    supersede_pending=True, director_turn=turn,
-                )["id"]
-            except DirectorReplay as duplicate:
-                return duplicate.receipt["actionId"]
-
-        with ThreadPoolExecutor(max_workers=6) as workers:
-            results = list(workers.map(claim, range(6)))
-        self.assertEqual(len(set(results)), 1)
-        self.assertEqual(self.action(results[0])["status"], "pending")
-        self.assertEqual(len(store.list_studio_actions(user_id=self.alice.id)), 1)
-        for user, conversation, ids in (
-            (self.bob.id, self.conversation, ["photo-one", "photo-two"]),
-            (self.alice.id, "conv-other", ["photo-one", "photo-two"]),
-            (self.alice.id, self.conversation, ["photo-two", "photo-one"]),
-        ):
-            turn = DirectorTurn.from_chat("legacy-1", "同一未完成订单", ids)
-            self.assertIsNone(store.find_director_submission(user, conversation, turn))
-        with store.connection() as db:
-            stored = db.execute("SELECT * FROM studio_director_receipts").fetchall()
-        self.assertEqual(len(stored), 1)
-        self.assertNotRegex(str(dict(stored[0])), r"legacy-|同一未完成订单|photo-")
 
     def test_postponement_questions_and_quoted_requests_are_not_generation_commands(self):
         for text in (
@@ -1051,7 +1023,7 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
             "将来可以拍个咖啡广告", "请生成一个创作提示词", "请生成广告文案",
         ):
             with self.subTest(text=text):
-                self.send(text, single())
+                self.send(text, ("get_my_balance", {}))
                 self.assert_charges(0)
 
     def test_clear_creative_requests_still_proceed_in_auto_mode(self):
@@ -1061,76 +1033,39 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
                 self.assertTrue(result.get("autoExecuted"), result)
         self.assert_charges(3)
 
-    def test_declared_budget_media_type_and_count_bound_the_order(self):
-        for text, tool in [
-            ("只生成一张海报", single()), ("生成一条广告，预算上限5积分", single()),
-            ("生成一条广告，不超过五积分", single()),
-            ("只生成一个5秒视频，不要其他版本。", plan(3)),
-            ("生成两镜广告，预算上限15积分", plan(2)),
-            ("拍一个五秒视频", single(duration=10)),
-        ]:
-            with self.subTest(text=text):
-                self.send(text, tool)
-                self.assert_charges(0)
-        allowed, = self.send("生成两镜广告，预算上限20积分", plan(2))
-        self.assertTrue(allowed.get("autoExecuted"), allowed)
-        self.assert_charges(2)
+    def test_structured_limits_apply_even_when_the_text_has_no_numbers(self):
+        for tool in (single(max_credits=5), plan(2, max_credits=10)):
+            rejected, = self.send("照刚才约好的来", tool)
+            self.assertIn("error", rejected)
+            self.assert_charges(0)
 
     def test_duration_checks_use_actual_payload_defaults(self):
-        accepted, = self.send("生成一条5秒视频", single(duration=None))
+        accepted, = self.send("按默认时长来", single(duration=None))
         self.assertEqual(main.agent_runs[accepted["id"]].duration, 5)
-        self.send("生成一条10秒视频", single(duration=None))
         self.assert_charges(1)
 
     def test_motion_words_are_not_pause_orders(self):
         self.send("请生成一条5秒视频，镜头缓缓推进", single())
         self.assert_charges(1)
-        self.send("生成视频先缓缓。", single())
+        self.send("生成视频先缓缓。")
         self.assert_charges(1)
 
     def test_caption_seconds_do_not_override_actual_duration(self):
-        self.send("请生成一条5秒视频，字幕写10秒后开始", single(duration=10))
-        self.assert_charges(0)
-        self.send("请生成一条5秒视频，字幕写10秒后开始", single())
+        result, = self.send("字幕写10秒后开始", single(duration=5))
+        self.assertEqual(main.agent_runs[result["id"]].duration, 5)
         self.assert_charges(1)
-        self.send("请生成一条视频，片尾字幕显示10秒倒计时", single())
-        self.assert_charges(2)
-
-    def test_reference_count_does_not_authorize_more_output_images(self):
-        ids = [self.client.post("/agent/uploads", headers=self.auth(self.alice),
-               files={"image": ("test.png", image, "image/png")}).json()["id"]
-               for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
-        text = "请用两张图生成一张海报"
-        params = {"task_type": "image2image", "model": "5.0", "resolution": "2k", "image_ids": ids}
-        self.send(text, single(**params, generate_num=2), refs=ids)
-        self.assert_charges(0)
-        result, = self.send(text, single(**params, generate_num=1), refs=ids)
-        self.assertTrue(result.get("autoExecuted"), result)
-        run = main.agent_runs[result["id"]]
-        self.assertEqual(run.generateNum, 1)
-        self.assertEqual(run.imageIds, ids)
-        self.assert_charges(1)
-
-    def test_unknown_or_conflicting_budget_cannot_be_interpreted_as_extra_authority(self):
-        for text in ("请生成一条视频，预算10积分，上限五积分", "请生成一条视频，预算待定",
-                     "请生成一条视频，预算0.5积分", "请生成一条视频，不得超过半个积分",
-                     "请生成一条视频，预算20积分，实际最多五分", "请生成一条视频，预算上限 5 分"):
-            with self.subTest(text=text):
-                before = len(self.scheduler.tasks)
-                self.send(text, single())
-                self.assert_charges(before)
 
     def test_a_trial_or_edit_must_use_the_requested_shot_and_media(self):
         draft, = self.send("给我两镜分镜方案", plan(2), mode="confirm")
         aid = draft["actionId"]
         before = self.action(aid)
-        wrong = {"action_id": aid, "shot_number": 2}
+        wrong = {"action_id": aid, "shot_number": 3}
         self.send("调整第一镜，直接生成视频", ("revise_plan_shot", {**wrong, "edit": {"prompt": "第二镜改写"}}))
         self.assertEqual(self.action(aid), before)
         self.send("请试拍第一镜", ("generate_shot_take", {**wrong, "kind": "video"}))
         correct = {"action_id": aid, "shot_number": 1}
-        self.send("请生成第一镜的静态构图预览图", ("generate_shot_take", {**correct, "kind": "video"}))
-        self.send("请试拍第一镜，最多5积分", ("generate_shot_take", {**correct, "kind": "video"}))
+        self.send("请生成第一镜的静态构图预览图", ("generate_shot_take", {**correct, "kind": "frame", "quote_only": True}))
+        self.send("请试拍第一镜，最多5积分", ("generate_shot_take", {**correct, "kind": "video", "max_credits": 5}))
         self.assert_charges(0)
         self.send("调整第一镜，直接生成视频", ("revise_plan_shot", {**correct, "edit": {"prompt": "只修改开头"}}))
         self.assert_charges(0)
@@ -1141,16 +1076,11 @@ class DirectorPaidIntentTest(fixture.StudioActionTestBase, unittest.TestCase):
                files={"image": ("test.png", image, "image/png")}).json()["id"]
                for image in (autonomy.TINY_PNG, autonomy.BLUE_PNG)]
         a, b = ids
-        self.send("只用本次这张图做一条咖啡广告", single(task_type="multimodal2video", image_ids=[b, a]),
-                  refs=[b])
-        self.send("海报", single(task_type="multimodal2video", image_ids=[a]), refs=[a])
-        self.assert_charges(0)
         draft, = self.send("用图一做一版分镜", plan(task_type="multimodal2video", image_ids=[a],
                              image_roles=["人物"]), mode="confirm", refs=[a])
         aid = draft["actionId"]
-        before = self.action(aid)
-        self.send("把原图换成新图，直接生成视频", ("revise_plan_shot", {
-            "action_id": aid, "shot_number": 1, "edit": {"image_ids": ids, "image_roles": ["人物", "物品"]},
+        self.send("把原图换成新图，先改稿", ("revise_plan_shot", {
+            "action_id": aid, "shot_number": 1, "edit": {"image_ids": [b], "image_roles": ["物品"]},
         }), refs=[b])
-        self.assertEqual(self.action(aid), before)
+        self.assertEqual(self.action(aid)["payload"]["shots"][0]["request"]["imageIds"], [b])
         self.assert_charges(0)

@@ -67,34 +67,32 @@ class ManagedProductionTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
 
     async def settle(self, aid):
         await studio_actions.dispatch_plan(aid)
-        async with asyncio.timeout(8):
+        async def idle():
             while any(key[0] == aid for key in studio_actions._review_tasks) or studio_actions.plan_is_busy(aid):
                 await asyncio.sleep(.01)
+        await asyncio.wait_for(idle(), 8)
         return self.action(aid)["payload"]
 
-    async def test_local_agent_handoff_uses_user_intent_idempotency_and_same_pipeline(self):
+    async def test_local_agent_repeated_submissions_create_independent_plans(self):
         data = {**self.proposal(1), "brief": "生成一条咖啡馆视频", "requestId": str(uuid4())}
         endpoint = "/studio-agent/managed-plans"
-        for text in ("只给我方案，先不生成", "视频多少钱？", "停止重试"):
-            self.assertEqual((await self.client.post(endpoint, json={**data, "brief": text})).status_code, 409)
-        self.assertFalse(self.scheduler.tasks)
+        data["brief"] = "就照刚才那个想法来吧？好，开始！"
         response = await self.client.post(endpoint, json=data)
         self.assertEqual(response.status_code, 200, response.text)
         view = response.json()
         self.assertTrue(view.get("autoExecuted"), view)
         self.assertEqual(view["directorBook"]["cast"], "红衣店员")
         self.assertEqual(view["managedQuality"]["threshold"], 90)
-        replay = await self.client.post(endpoint, json=data)
-        self.assertEqual(replay.json()["actionId"], view["actionId"])
-        self.assertTrue(replay.json()["replayed"])
         self.assertEqual(len(self.scheduler.tasks), 1)
-        self.assertEqual((await self.client.post(endpoint, json={**data, "brief": "生成别的视频"})).status_code, 409)
         self.complete(view["shots"][0]["run"]["id"])
         with patch.object(studio_quality, "review_shot", AsyncMock(return_value=verdict())):
             payload = await self.settle(view["actionId"])
         self.assertEqual(payload["events"][0]["type"], studio_actions.EVENT_ALL_SUCCEEDED)
         self.assertEqual(await self.run_director(ScriptedFunctionModel(["画面已通过。"])), 1)
         self.assertTrue(self.action(view["actionId"])["payload"]["delivered"])
+        repeated = await self.client.post(endpoint, json=data)
+        self.assertNotEqual(repeated.json()["actionId"], view["actionId"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def send(self, text, steps):
         body = {**chat_body(self.conversation_id, [user_message(text, str(uuid4()))]),
@@ -106,49 +104,36 @@ class ManagedProductionTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertFalse([e for e in events if e["type"] in {"error", "tool-output-error"}], events)
         return [e["output"] for e in events if e["type"] == "tool-output-available"]
 
-    async def test_passive_answer_gets_one_correction_and_starts_a_single_managed_plan(self):
-        results = await self.send("制作一条咖啡馆视频", [
-            "好的，我打算先设计一下。", ("propose_production_plan", self.proposal(1)), "开始制作。",
-        ])
-        self.assertEqual(len(results), 1, results)
-        self.assertTrue(results[0]["autoExecuted"])
-        self.assertTrue(results[0]["managedQuality"])
-        self.assertEqual(len(self.scheduler.tasks), 1)
+    async def test_model_reply_is_not_rewritten_into_an_order(self):
+        results = await self.send("制作一条咖啡馆视频", ["好的，我打算先设计一下。"])
+        self.assertEqual(results, [])
+        self.assertFalse(self.scheduler.tasks)
 
     async def test_explicit_draft_never_becomes_a_paid_production(self):
         await self.send("先不生成，只给我方案", ["这是你的方案。"])
         self.assertFalse(self.scheduler.tasks)
 
-    async def test_quality_first_preference_is_not_a_numeric_cap_and_cannot_erase_a_real_cap(self):
-        for words in ["不用省积分", "不以省积分为目标", "请不要省积分"]:
-            def intent(suffix):
-                return studio_agent.DirectorIntent.from_message(
-                    f"生成一条咖啡视频，{words}{suffix}", has_images=False, quality_first=True)
-            self.assertTrue(intent("").create)
-            self.assertIsNone(intent("").budget)
-            self.assertEqual(intent("，但最多 150 积分").budget, 150)
-            self.assertEqual(intent("，预算待定").budget, 0)
-        self.assertFalse(studio_agent.DirectorIntent.from_message(
-            "只想了解一下，不用省积分", has_images=False, quality_first=True).create)
-
-    async def test_invalid_storyboard_is_returned_before_any_charge(self):
+    async def test_repeated_storyboard_is_allowed_without_magic_words(self):
         args = self.proposal(1)
         args["shots"] *= 2
         response = await self.client.post("/studio-agent/managed-plans", json={
             **args, "brief": "制作咖啡馆宣传视频", "requestId": str(uuid4()),
         })
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("重复", response.json()["shotErrors"][0]["error"])
-        self.assertFalse(self.scheduler.tasks)
+        self.assertTrue(response.json()["autoExecuted"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def test_director_decides_camera_and_reviews_standalone_video(self):
         results = await self.send("生成一条咖啡视频", [
             ("ask_clarification", {"question": "需要什么运镜？", "options": [{"label": "推镜"}, {"label": "拉镜"}]}),
+            "请选一个。",
+        ])
+        self.assertEqual(results[0]["question"], "需要什么运镜？")
+        results = await self.send("推镜", [
             ("create_single_run", {"task_type": "text2video", "prompt": "咖啡杯蒸汽特写", "duration": 5,
                                    "model": "seedance2.0fast"}), "已开拍。",
         ])
-        self.assertIn("自行判断", results[0]["error"])
-        self.assertTrue(results[1]["autoExecuted"])
+        self.assertTrue(results[0]["autoExecuted"])
         plan = self.store.list_studio_actions(conversation_id=self.conversation_id)[0]
         self.assertTrue(plan["payload"]["review"]["enabled"])
         self.complete(plan["payload"]["shots"][0]["runId"])
@@ -224,6 +209,53 @@ class ManagedProductionTest(FollowUpTestBase, unittest.IsolatedAsyncioTestCase):
         with patch.object(studio_quality, "review_shot", AsyncMock(return_value=verdict())):
             self.assertEqual((await self.settle(aid))["events"][0]["type"], "all_succeeded")
         self.assertEqual(len(self.scheduler.tasks), 1)
+
+    async def test_review_that_never_works_ends_and_delivers_as_unreviewed(self):
+        view = await self.managed()
+        aid = view["actionId"]
+        for item in view["shots"]:
+            self.complete(item["run"]["id"])
+        film = AsyncMock()
+        with patch.object(studio_quality, "review_shot", AsyncMock(side_effect=AttributeError("broken"))) as inspect, \
+                patch.object(studio_quality, "review_film", film):
+            for _ in range(studio_actions.MAX_REVIEW_FAILURES):
+                state = await self.settle(aid)
+                for item in state["shots"]:
+                    if (item.get("quality") or {}).get("retryAt"):
+                        item["quality"]["retryAt"] = 1
+                self.store.update_studio_action(aid, payload=state)
+            state = await self.settle(aid)
+            self.assertEqual(inspect.await_count, 2 * studio_actions.MAX_REVIEW_FAILURES)
+            self.assertEqual([s["outcome"] for s in state["shots"]], ["succeeded"] * 2)
+            self.assertEqual([s["quality"]["status"] for s in state["shots"]], ["unavailable"] * 2)
+            self.assertEqual(state["filmReview"]["status"], "unavailable")
+            self.assertEqual([e["type"] for e in state["events"]], ["all_succeeded"])
+            notice = studio_actions.describe_events(self.action(aid), state["events"])
+            self.assertIn("画面验收通过 0 镜", notice)
+            self.assertIn("2 镜未能完成画面审阅", notice)
+            self.assertEqual(await self.run_director(ScriptedFunctionModel(["已交付。"])), 1)
+        film.assert_not_called()
+        self.assertTrue(self.action(aid)["payload"]["delivered"])
+        self.assertEqual(self.action(aid)["status"], "completed")
+        self.assertEqual(len(self.scheduler.tasks), 2)
+
+    async def test_plan_already_stuck_before_the_fix_ends_without_a_late_paid_verdict(self):
+        view = await self.managed()
+        aid = view["actionId"]
+        for item in view["shots"]:
+            self.complete(item["run"]["id"])
+        with patch.object(studio_quality, "review_shot", AsyncMock(side_effect=AttributeError("broken"))):
+            state = await self.settle(aid)
+        for item in state["shots"]:
+            item["quality"].update(checks=6, retryAt=1)
+        self.store.update_studio_action(aid, payload=state)
+        with patch.object(studio_quality, "review_shot", AsyncMock(return_value=verdict(failed=True))) as inspect, \
+                patch.object(studio_quality, "review_film", AsyncMock(return_value=verdict(2, True, film=True))) as film:
+            state = await self.settle(aid)
+        inspect.assert_not_called()
+        film.assert_not_called()
+        self.assertEqual([e["type"] for e in state["events"]], ["all_succeeded"])
+        self.assertEqual(len(self.scheduler.tasks), 2)
 
     async def test_budgeted_plan_still_reviews_but_does_not_charge_an_extra_take(self):
         view = await self.managed(count=1, delivery_only=True)
@@ -312,6 +344,16 @@ class VisualEvidenceTest(unittest.IsolatedAsyncioTestCase):
         for changes in [{}, {"reason": "穿模", "second": 99}, {"reason": "穿模", "shot": 2}]:
             with self.assertRaises(ValueError):
                 studio_quality._outcome(report.model_copy(update=changes), 1, 5)
+
+    async def test_the_reviewer_reads_a_model_report(self):
+        # Runs the real call path: it once used an API missing from production's Python 3.10.
+        report = studio_quality.Report(status="passed", category="none", reason="", second=0, shot=1,
+            scores=studio_quality.Scores(**{k: 96 for k in studio_quality.Scores.model_fields}))
+        config = SimpleNamespace(enabled=True, api_key="k", base_url="http://test", model="m")
+        with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True), \
+                patch.object(studio_quality, "effective_studio_agent_config", return_value=config), \
+                patch.object(studio_quality.inspiration_deepseek, "complete", AsyncMock(return_value=report.model_dump_json())):
+            self.assertEqual(await studio_quality._judge(SimpleNamespace(), False, {}, [("片段", b"data")]), report)
 
     async def test_gateway_review_never_falls_back_to_another_provider(self):
         with patch.object(app_config, "STUDIO_AGENT_IMAGE_INPUT", True), \

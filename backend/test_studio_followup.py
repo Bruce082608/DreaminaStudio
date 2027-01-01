@@ -245,7 +245,7 @@ class LastStepTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.stop_actions()
 
     async def test_a_long_reply_ends_with_text_instead_of_a_limit_error(self):
-        limit = studio_agent.MAX_STEPS_PER_REPLY
+        limit = 26
         scripted = ScriptedFunctionModel(
             [("get_my_balance", {})] * (limit - 1) + ["目前查到余额 50 积分，回复「继续」我接着做。"]
         )
@@ -258,9 +258,7 @@ class LastStepTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
         self.assertIn("继续", result.output)
         self.assertEqual(len(scripted.seen), limit)
         self.assertIn("get_my_balance", scripted.tool_names[0])
-        self.assertEqual(scripted.tool_names[-1], [], "the last step offers no tools")
-        last_request = scripted.seen[-1][-1]
-        self.assertEqual(last_request.parts[0].content, studio_agent.LAST_STEP_NOTE)
+        self.assertIn("get_my_balance", scripted.tool_names[-1])
 
 
 class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTestCase):
@@ -271,17 +269,17 @@ class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
     async def asyncTearDown(self):
         self.stop_actions()
 
-    async def test_thinking_requests_keep_reasoning_fields_and_the_last_step_sends_no_tools(self):
+    async def test_thinking_requests_keep_reasoning_fields_and_keep_tools_after_many_steps(self):
         import httpx2
         from openai import AsyncOpenAI
 
         captured = []
-        limit = studio_agent.MAX_STEPS_PER_REPLY
+        limit = 26
 
         def handler(request):
             body = json.loads(request.content)
             captured.append(body)
-            if "tools" in body:
+            if "tools" in body and len(captured) < limit:
                 message = {
                     "role": "assistant",
                     "content": "",
@@ -322,7 +320,7 @@ class DeepSeekRequestShapeTest(StudioActionTestBase, unittest.IsolatedAsyncioTes
             )
             self.assertIn("继续", first.output)
             self.assertEqual(len(captured), limit)
-            self.assertNotIn("tools", captured[-1])
+            self.assertIn("tools", captured[-1])
             self.assertIn("tools", captured[-2])
 
             await studio_agent.studio_agent.run(
@@ -1431,9 +1429,10 @@ class FollowUpApiTest(FollowUpTestBase, unittest.TestCase):
                 "id": self.conversation_id,
                 "messages": [{"id": "m1", "role": "user", "parts": [{"type": "text", "text": "进度如何"}]}],
             }
-            busy = self.client.post("/studio-agent/chat", json=body, headers=self.auth())
-            self.assertEqual(busy.status_code, 409)
-            self.assertIn("根据生成结果处理", busy.json()["detail"])
+            from backend.test_studio_agent import ScriptedModel
+            with patch.object(studio_agent, "build_model", return_value=ScriptedModel(["处理中"]).model()):
+                busy = self.client.post("/studio-agent/chat", json=body, headers=self.auth())
+            self.assertEqual(busy.status_code, 200)
         finally:
             studio_director.director_tasks.pop(self.conversation_id, None)
             studio_agent.active_conversations.discard(self.conversation_id)

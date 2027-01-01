@@ -20,13 +20,11 @@ from fastapi.encoders import jsonable_encoder
 try:
     from .app_config import get_state_store
     from . import studio_actions, video_service
-    from .auth import sign_output_thumb_url
     from .generation_errors import public_generation_error
     from .performance import observe, run_blocking
     from .state_store import HISTORY_FOLDER_KEY, PLAN_RUN_KEY, UNFILED_FOLDER_KEY
 except ImportError:  # pragma: no cover
     from app_config import get_state_store
-    from auth import sign_output_thumb_url
     from generation_errors import public_generation_error
     import studio_actions
     import video_service
@@ -46,15 +44,6 @@ MAX_FOLDER_NAME = 60
 FOLDER_PAGE_SIZE = 48
 
 
-def _preview_source(summary):
-    """The output a history card shows; same choice as RunPreview in WorkspaceHistory.jsx."""
-    scene = summary['scenes'][0] if summary['scenes'] else {}
-    first_media = (scene.get('mediaUrls') or [None])[0]
-    if summary.get('mediaType') == 'image':
-        return first_media or summary.get('finalVideoUrl') or scene.get('videoUrl')
-    return summary.get('finalVideoUrl') or scene.get('videoUrl') or first_media
-
-
 def run_summary(run, *, retry_pending=False, auto_retry=None):
     data = jsonable_encoder(run)
     result = {key: value for key, value in data.items() if key in SUMMARY_FIELDS}
@@ -66,7 +55,7 @@ def run_summary(run, *, retry_pending=False, auto_retry=None):
         reason = next((scene.get('error') for scene in data.get('scenes', []) if scene.get('error')), run.error)
         result['error'] = public_generation_error(reason)
     # A small cached cover instead of the original file (see media_thumbs).
-    if preview_url := sign_output_thumb_url(_preview_source(result)):
+    if preview_url := video_service.run_preview_url(run):
         result['previewUrl'] = preview_url
     result['summaryOnly'] = True
     if retry_pending and run.status == 'failed':
@@ -247,7 +236,7 @@ def list_history(user, *, limit=12, cursor=None, category='all', query=''):
                 payloads.append(store._decode_agent_run(row))
                 covers[row['id']] = (row['group_key'], row['retry_pending'])
     previews = {}
-    for run in (video_service.run_for_viewer(item, user) for item in video_service.hydrate_runs(payloads)):
+    for run in (video_service.run_for_viewer(item) for item in video_service.hydrate_runs(payloads)):
         group_key, retry_pending = covers[run.id]
         previews.setdefault(group_key, []).append(run_summary(run, retry_pending=retry_pending))
     items = []
@@ -405,7 +394,7 @@ def get_group(user, group_key, *, limit=None, offset=0):
     runs = []
     trials = {}
     hydrated = video_service.hydrate_runs([store._decode_agent_run(row) for row in rows + trial_rows])
-    for run in (video_service.run_for_viewer(item, user) for item in hydrated if item.userId == user.id):
+    for run in (video_service.run_for_viewer(item) for item in hydrated if item.userId == user.id):
         if run.id not in retry_rows:
             if run.status == 'completed':
                 trials[run.id] = run_summary(run)

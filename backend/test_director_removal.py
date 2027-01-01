@@ -31,35 +31,34 @@ class DirectorRemovalTest(fixture.StudioActionTestBase, unittest.TestCase):
         output, = [e["output"] for e in events if e["type"] == "tool-output-available"]
         return output
 
-    def test_thanks_and_new_creative_instructions_never_authorize_deleting_history(self):
+    def test_confirm_mode_delete_proposals_preserve_history(self):
         for index, text in enumerate(("谢谢，我知道了。", "帮我新拍一段咖啡广告", "把这句话翻译成英文：删除上条视频")):
             with self.subTest(text=text):
                 run = self.video(f"agent-keep-{index}", self.alice)
                 clip = app_config.OUTPUTS_DIR / run.id / "clip.mp4"
                 original = clip.read_bytes()
-                output = self.send(text, "propose_delete_runs", run_ids=[run.id])
+                output = self.send(text, "propose_delete_runs", run_ids=[run.id], mode="confirm")
                 self.assertTrue(clip.is_file())
                 self.assertEqual(clip.read_bytes(), original)
                 self.assertEqual(main.get_state_store().get_agent_run(run.id)["status"], "completed")
-                self.assertIn("error", output)
-                self.assertNotIn("actionId", output)
+                self.assertTrue(output["requiresConfirmation"])
 
-    def test_wrong_id_or_extra_ids_must_not_delete_anything(self):
+    def test_foreign_id_in_batch_must_not_delete_anything(self):
         first = self.video("agent-first", self.alice)
         second = self.video("agent-second", self.alice)
-        for ids in [[second.id], [first.id, second.id]]:
-            output = self.send(f"请删除任务 {first.id}", "propose_delete_runs", run_ids=ids)
-            self.assertNotIn("actionId", output)
-            self.assertIn(first.id, main.agent_runs)
-            self.assertIn(second.id, main.agent_runs)
+        foreign = self.video("agent-foreign", self.bob)
+        output = self.send("清理这些作品", "propose_delete_runs", run_ids=[first.id, foreign.id])
+        self.assertFalse(output.get("autoExecuted"))
+        self.assertIn(first.id, main.agent_runs)
+        self.assertIn(foreign.id, main.agent_runs)
         exact = self.send(f"请删除任务 {first.id}。", "propose_delete_runs", run_ids=[first.id])
         self.assertTrue(exact["autoExecuted"])
         self.assertNotIn(first.id, main.agent_runs)
         self.assertIn(second.id, main.agent_runs)
 
-    def test_an_ambiguous_target_requires_a_card_click_even_in_auto(self):
+    def test_confirm_mode_requires_a_card_click(self):
         run = self.video("agent-latest", self.alice)
-        result = self.send("帮我删除上一个视频", "propose_delete_runs", run_ids=[run.id])
+        result = self.send("帮我删除上一个视频", "propose_delete_runs", run_ids=[run.id], mode="confirm")
         self.assertEqual(result["status"], "pending")
         self.assertIn(run.id, main.agent_runs)
         response = self.client.post(
@@ -68,25 +67,25 @@ class DirectorRemovalTest(fixture.StudioActionTestBase, unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertNotIn(run.id, main.agent_runs)
 
-    def test_cancelling_retry_or_a_different_run_cannot_cancel_a_queued_generation(self):
+    def test_cancel_proposal_respects_execution_mode(self):
         run = self.video("agent-queued", self.alice, status="queued")
         with patch.object(agent_service, "cancel_queued_generation_run", return_value=True) as cancel:
             for text in ("取消自动重试，保留当前任务", "取消任务 agent-other", "已经取消了", "我没说取消任务"):
-                output = self.send(text, "propose_cancel_runs", run_ids=[run.id])
-                self.assertNotIn("actionId", output)
+                output = self.send(text, "propose_cancel_runs", run_ids=[run.id], mode="confirm")
+                self.assertTrue(output["requiresConfirmation"])
                 cancel.assert_not_called()
             exact = self.send(f"取消任务 {run.id}", "propose_cancel_runs", run_ids=[run.id])
             self.assertTrue(exact["autoExecuted"])
             cancel.assert_called_once()
 
-    def test_library_deletion_requires_an_exact_unique_label_and_the_right_resource(self):
+    def test_library_deletion_uses_id_even_for_duplicate_labels(self):
         asset = self.image("upload-portrait", self.alice, name="人物.png", in_library=True)
         for text in ("帮我生成一条片子", "删除文件夹「人物.png」", "删除素材「场景.png」", "海报文案写“删除素材人物.png”"):
-            result = self.send(text, "delete_library_asset", asset_id=asset.id)
+            result = self.send(text, "delete_library_asset", asset_id=asset.id, mode="confirm")
             self.assertNotIn("deleted", result)
             self.assertTrue(Path(asset.path).is_file())
         duplicate = self.image("duplicate", self.alice, name="人物.png", in_library=True)
-        blocked = self.send("删除素材「人物.png」", "delete_library_asset", asset_id=asset.id)
+        blocked = self.send("删除素材「人物.png」", "delete_library_asset", asset_id=asset.id, mode="confirm")
         self.assertNotIn("deleted", blocked)
         deleted = self.send(f"删除素材 ID {asset.id}", "delete_library_asset", asset_id=asset.id)
         self.assertTrue(deleted["deleted"])
@@ -96,7 +95,7 @@ class DirectorRemovalTest(fixture.StudioActionTestBase, unittest.TestCase):
 
     def test_unrelated_folder_cannot_be_removed_and_confirm_mode_is_respected(self):
         key = history_service.create_folder(self.alice, "样片")["key"]
-        for text, mode in (("你好", "auto"), ("删除文件夹「成片」", "auto"), ("删除文件夹「样片」", "confirm")):
+        for text, mode in (("删除文件夹「成片」", "confirm"), ("删除文件夹「样片」", "confirm")):
             result = self.send(text, "delete_output_folder", folder_key=key, mode=mode)
             self.assertNotIn("moved", result)
             self.assertTrue(main.get_state_store().history_folder_exists(self.alice.id, key))

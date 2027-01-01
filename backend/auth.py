@@ -453,6 +453,14 @@ def sign_output_thumb_url(url: Optional[str]) -> Optional[str]:
     return f"/api/thumbs/{encoded_path}?expires={expires_at}&signature={signature}"
 
 
+def sign_run_preview_url(
+    media_type: Optional[str], final_url: Optional[str], scene_url: Optional[str], media_urls: list[str],
+) -> Optional[str]:
+    first_media = media_urls[0] if media_urls else None
+    sources = (first_media, final_url, scene_url) if media_type == "image" else (final_url, scene_url, first_media)
+    return next((cover for source in sources if (cover := sign_output_thumb_url(source))), None)
+
+
 def sign_upload_thumb_url(image_id: Optional[str]) -> Optional[str]:
     """Bucketed signed thumbnail URL for an uploaded reference image.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import sqlite3
 import stat
 import time
@@ -632,6 +633,8 @@ class StateStore:
                 connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_request_id TEXT")
             if "retry_shot" not in columns:
                 connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN retry_shot INTEGER")
+            if "attempt_id" not in columns:
+                connection.execute("ALTER TABLE studio_director_receipts ADD COLUMN attempt_id TEXT")
             connection.execute("""CREATE INDEX IF NOT EXISTS ix_director_receipts_retry
                                   ON studio_director_receipts(retry_request_id) WHERE retry_request_id IS NOT NULL""")
             self._backfill_retired_conversations(connection)
@@ -2218,7 +2221,7 @@ class StateStore:
     def append_studio_conversation_messages(
         self, *, conversation_id: str, user_id: str, messages: List[Dict[str, Any]],
         title: Optional[str] = None, connection: Optional[sqlite3.Connection] = None,
-        director_request_id: Optional[str] = None, expected_created_at: Optional[float] = None,
+        expected_created_at: Optional[float] = None, director_turn: Optional[DirectorTurn] = None,
     ) -> None:
         """Append a completed turn without overwriting a concurrent stop message."""
         with self._write_scope(connection) as connection:
@@ -2228,19 +2231,18 @@ class StateStore:
             ).fetchone()
             if row is None or (expected_created_at is not None and row["created_at"] != expected_created_at):
                 return
-            if director_request_id:
-                # A second worker may have recovered the response while the
-                # original stream was still finishing. Append at most once.
-                saved = connection.execute(
-                    """SELECT response_saved FROM studio_director_receipts
-                       WHERE request_id=? AND user_id=? AND conversation_id=?""",
-                    (director_request_id, user_id, conversation_id),
-                ).fetchone()
-                if saved:
-                    if saved["response_saved"]:
-                        return
-                    connection.execute("UPDATE studio_director_receipts SET response_saved=1 WHERE request_id=?",
-                                       (director_request_id,))
+            if director_turn and director_turn.message_digest:
+                # The original stream and a reconnect can both hold this reply.
+                scope = (user_id, conversation_id, director_turn.message_digest)
+                if connection.execute(
+                    """SELECT 1 FROM studio_director_receipts
+                       WHERE user_id=? AND conversation_id=? AND message_digest=? AND response_saved=1""", scope,
+                ).fetchone():
+                    return
+                connection.execute(
+                    """UPDATE studio_director_receipts SET response_saved=1
+                       WHERE user_id=? AND conversation_id=? AND message_digest=?""", scope,
+                )
             history = json.loads(row["messages"])
             history.extend(messages)
             connection.execute(
@@ -2366,126 +2368,62 @@ class StateStore:
             "updatedAt": row["updated_at"],
         }
 
-    def find_director_submission(
-        self, user_id: str, conversation_id: str, turn: DirectorTurn,
-        *, connection: Optional[sqlite3.Connection] = None,
-    ) -> Optional[dict]:
-        if connection is None:
-            with self.connection() as connection:
-                return self.find_director_submission(user_id, conversation_id, turn, connection=connection)
-        if turn.stable_message_id and connection.execute(
-            """SELECT 1 FROM studio_director_receipts
-               WHERE user_id=? AND conversation_id=? AND message_digest=? AND brief_digest<>? LIMIT 1""",
-            (user_id, conversation_id, turn.message_digest, turn.brief_digest),
-        ).fetchone():
-            raise DirectorConflict("此消息的正文或素材顺序已更改，请使用新消息重新确认。")
-        # Older clients can generate another message ID when retrying a lost
-        # stream. Preserve an unfinished order across those retries. A fresh
-        # message after a completed, recorded order can intentionally repeat it.
-        receipt = connection.execute(
-            """
-            SELECT d.action_id AS actionId,
-                   COALESCE(d.run_id, CASE WHEN d.retry_request_id IS NULL AND json_array_length(a.payload, '$.shots')=1
-                                           THEN json_extract(a.payload, '$.shots[0].runId') END) AS runId,
-                   d.retry_shot AS retryShot, d.retry_request_id AS retryRequestId,
-                   d.retry_request_id IS NOT NULL AND d.run_id IS NULL AND
-                     json_extract(a.payload, '$.shots[' || (d.retry_shot - 1) || '].chatRetry.requestId')
-                         = d.retry_request_id AS retryPending,
-                   d.request_id AS requestId, d.response_saved AS responseSaved, d.message_digest AS messageDigest
-            FROM studio_director_receipts d
-            LEFT JOIN studio_agent_actions a ON a.id=d.action_id AND a.user_id=d.user_id
-            LEFT JOIN agent_runs r ON r.id=d.run_id AND r.user_id=d.user_id
-            WHERE d.user_id=? AND d.conversation_id=? AND d.brief_digest=?
-              AND (d.request_id=? OR (d.message_digest<>'' AND d.message_digest=?) OR d.response_saved=0
-                   OR (d.run_id IS NULL AND d.retry_request_id IS NULL AND a.status IN ('pending','running','partial'))
-                   OR retryPending
-                   OR r.status IN ('queued','generating','reconciling'))
-            ORDER BY (d.message_digest<>'' AND d.message_digest=?) DESC, d.rowid DESC LIMIT 1
-            """,
-            (user_id, conversation_id, turn.brief_digest, turn.request_id, turn.message_digest, turn.message_digest),
-        ).fetchone()
-        return dict(receipt) if receipt else None
-
-    def acknowledge_director_replay(
-        self, user_id: str, conversation_id: str, created_at: float, turn: DirectorTurn, receipt: dict,
-        *, history: Optional[list], action_revision: Optional[float],
-    ) -> None:
-        """Recover a missing response and, for a new UUID, remember the result it received."""
-        alias = turn.stable_message_id and turn.message_digest != receipt["messageDigest"]
-        if history is None and not alias:
-            return
-        with self.transaction() as db:
-            current = db.execute(
-                """SELECT d.request_id FROM studio_director_receipts d
-                   JOIN studio_agent_conversations c ON c.id=d.conversation_id AND c.user_id=d.user_id
-                   WHERE d.request_id=? AND d.user_id=? AND d.conversation_id=? AND c.created_at=?""",
-                (receipt["requestId"], user_id, conversation_id, created_at),
-            ).fetchone()
-            if not current:
-                raise DirectorConflict("原对话已变化，请刷新后查看任务历史。")
-            if receipt["actionId"]:
-                action = self.get_studio_action(receipt["actionId"], connection=db)
-                if not action or action["updatedAt"] != action_revision or action["payload"].get("historyScrubbed"):
-                    raise DirectorConflict("原方案已变化，请刷新后再查看。")
-            if history is not None:
-                self.append_studio_conversation_messages(
-                    conversation_id=conversation_id, user_id=user_id, connection=db, messages=history,
-                    expected_created_at=created_at, director_request_id=receipt["requestId"],
-                )
-            if alias:
-                # The order may have completed since the first read. Anchor
-                # this UUID to that exact order, never to a later same-text one.
-                prior = db.execute(
-                    """SELECT brief_digest,action_id,run_id,retry_request_id FROM studio_director_receipts
-                       WHERE user_id=? AND conversation_id=? AND message_digest=?""",
-                    (user_id, conversation_id, turn.message_digest),
-                ).fetchone()
-                if prior:
-                    if (prior["brief_digest"] != turn.brief_digest or prior["action_id"] != receipt["actionId"]
-                            or prior["retry_request_id"] != receipt["retryRequestId"]
-                            or (prior["run_id"] and prior["run_id"] != receipt["runId"])):
-                        raise DirectorConflict("消息编号已绑定其他请求，请使用新消息。")
-                    return
-                db.execute(
-                    """INSERT INTO studio_director_receipts
-                       (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,response_saved,
-                        retry_request_id,retry_shot)
-                       SELECT ?,user_id,conversation_id,brief_digest,?,action_id,run_id,1,retry_request_id,retry_shot
-                       FROM studio_director_receipts WHERE request_id=?""",
-                    (turn.request_id, turn.message_digest, receipt["requestId"]),
-                )
-
     def bind_director_submission(
         self, connection: sqlite3.Connection, user_id: str, conversation_id: str, turn: DirectorTurn,
         *, action_id: Optional[str] = None, run_id: Optional[str] = None, retry_shot: Optional[int] = None,
+        order: bool = False,
     ) -> None:
-        # Must run inside the same BEGIN IMMEDIATE as the action, edit or
-        # charged run. A duplicate aborts all side effects of the losing tool.
+        # Validate the active account and mode independently for each tool call.
         current = connection.execute(
             """SELECT created_at, updated_at, COALESCE(execution_mode, 'confirm') AS mode
                FROM studio_agent_conversations WHERE id=? AND user_id=?""", (conversation_id, user_id),
         ).fetchone()
         if (not current or current["mode"] != turn.execution_mode
                 or (turn.conversation_id and turn.conversation_id != conversation_id)
-                or (turn.conversation_updated_at is not None and current["updated_at"] != turn.conversation_updated_at)
                 or (turn.conversation_created_at is not None and current["created_at"] != turn.conversation_created_at)):
             raise DirectorConflict("对话或执行模式已变化，请核对最新设置后重新确认。")
-        prior = self.find_director_submission(user_id, conversation_id, turn, connection=connection)
-        if prior:
-            raise DirectorReplay(prior)
+        if retry_shot is None and not (order and turn.message_digest):
+            return
+        # Runs inside the transaction that debits. When a dropped message and
+        # its resend overlap, the first connection to order keeps the message.
+        if turn.message_digest and connection.execute(
+            """SELECT 1 FROM studio_director_receipts
+               WHERE user_id=? AND conversation_id=? AND message_digest=? AND attempt_id IS NOT ? LIMIT 1""",
+            (user_id, conversation_id, turn.message_digest, turn.attempt_id),
+        ).fetchone():
+            raise DirectorReplay()
         connection.execute(
             """INSERT INTO studio_director_receipts
-               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,retry_request_id,retry_shot)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (turn.request_id, user_id, conversation_id, turn.brief_digest, turn.message_digest, action_id, run_id,
-             turn.request_id if retry_shot else None, retry_shot),
+               (request_id,user_id,conversation_id,brief_digest,message_digest,action_id,run_id,retry_request_id,retry_shot,
+                attempt_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (turn.request_id if retry_shot else secrets.token_hex(16), user_id, conversation_id, "", turn.message_digest,
+             action_id, run_id, turn.request_id if retry_shot else None, retry_shot, turn.attempt_id),
         )
+
+    def list_director_orders(self, user_id: str, conversation_id: str, turn: DirectorTurn) -> List[Dict[str, Any]]:
+        """Orders an earlier connection already placed for this same message."""
+        if not turn.message_digest:
+            return []
+        with self.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT d.action_id AS actionId, d.run_id AS runId, d.retry_shot AS retryShot,
+                       d.retry_request_id IS NOT NULL AND d.run_id IS NULL AND
+                         json_extract(a.payload, '$.shots[' || (d.retry_shot - 1) || '].chatRetry.requestId')
+                             = d.retry_request_id AS retryPending
+                FROM studio_director_receipts d
+                LEFT JOIN studio_agent_actions a ON a.id=d.action_id AND a.user_id=d.user_id
+                WHERE d.user_id=? AND d.conversation_id=? AND d.message_digest=? ORDER BY d.rowid
+                """, (user_id, conversation_id, turn.message_digest),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def attach_director_retry(
         self, connection: sqlite3.Connection, request_id: str, action_id: str, user_id: str,
         created_at: float, run_id: str,
     ) -> bool:
-        """Bind all acknowledged reconnects of this precise retry to its actual new run."""
+        """Attach the queued retry to its actual run."""
         return connection.execute(
             """UPDATE studio_director_receipts SET run_id=?
                WHERE retry_request_id=? AND action_id=? AND user_id=? AND run_id IS NULL AND EXISTS (
@@ -2511,10 +2449,6 @@ class StateStore:
         now = time.time()
         with self._write_scope(connection) as connection:
             if supersede_pending:
-                if director_turn and (prior := self.find_director_submission(
-                    user_id, conversation_id, director_turn, connection=connection,
-                )):
-                    raise DirectorReplay(prior)
                 # Supersession and insertion are one operation. Update only
                 # the marker so a concurrent trial or cleanup isn't overwritten.
                 connection.execute(
@@ -2544,7 +2478,8 @@ class StateStore:
                 ),
             )
             if director_turn:
-                self.bind_director_submission(connection, user_id, conversation_id, director_turn, action_id=action_id)
+                self.bind_director_submission(connection, user_id, conversation_id, director_turn, action_id=action_id,
+                                              order=True)
             row = connection.execute(
                 "SELECT * FROM studio_agent_actions WHERE id = ?",
                 (action_id,),

@@ -90,13 +90,16 @@ class DirectorChatAdmissionTest(fixture.StudioActionTestBase, unittest.TestCase)
             self.assert_stale()
         self.assertIn("先别生成", store.get_studio_conversation(self.conversation)["messages"])
 
-    def test_newer_history_during_generation_admission_rolls_back_the_order(self):
+    def test_newer_history_during_generation_admission_keeps_the_order(self):
+        # A later message no longer revokes a request that is being submitted.
         store = self.prime_auto()
         with self.before_commit(self.append_correction):
-            response, _ = self.request_video(executionMode="auto")
+            response = self.post("请拍一条咖啡广告视频", ScriptedModel([paid.single(), "收到。"]), executionMode="auto")
         self.assertEqual(response.status_code, 200)
         self.assertIn("先别生成", store.get_studio_conversation(self.conversation)["messages"])
-        self.assertEqual(store.list_studio_actions(user_id=self.alice.id), [])
+        self.assertEqual(len(store.list_studio_actions(user_id=self.alice.id)), 1)
+        self.assertEqual(self.balance(self.alice), 490)
+        self.assert_charges(1)
 
     def test_racing_first_message_cannot_overwrite_another_tabs_confirmation_mode(self):
         store = main.get_state_store()
@@ -121,21 +124,21 @@ class DirectorChatAdmissionTest(fixture.StudioActionTestBase, unittest.TestCase)
         self.assertNotIn(self.scheduler.tasks[1].run_id, reply)
         return reply
 
-    def test_waiting_retry_and_its_reconnect_alias_follow_the_actual_second_shot(self):
+    def test_waiting_retry_resend_follows_the_actual_second_shot(self):
         _, second = self.settled_plan_for_retry(both_failed=True)
-        original, reconnect = str(uuid4()), str(uuid4())
+        original = str(uuid4())
         with patch.object(studio_actions, "dispatch_plan", return_value=None):
             staged, = self.send("请重试第二镜", second, message_id=original)
         self.assertFalse(staged["submitted"])
-        for message in (original, reconnect):
-            reply = self.replay_second_retry(message)
+        for _ in range(2):
+            reply = self.replay_second_retry(original)
             self.assertIn("第 2 镜", reply)
             self.assertIn("等待提交", reply)
         self.assert_charges(2)
         asyncio.run(studio_actions.dispatch_running_plans())
         self.assert_charges(3)
-        for message in (original, reconnect):
-            self.assertIn(self.scheduler.tasks[2].run_id, self.replay_second_retry(message))
+        for _ in range(2):
+            self.assertIn(self.scheduler.tasks[2].run_id, self.replay_second_retry(original))
         self.assert_charges(3)
 
     def test_failed_admission_is_not_a_success_receipt_or_a_permanent_block_on_new_consent(self):

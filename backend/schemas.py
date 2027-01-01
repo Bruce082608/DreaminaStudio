@@ -125,6 +125,7 @@ class Shot(BaseModel):
     # Only the free node-creation step grants permission for the first paid run.
     novelPreparedNode: Optional[str] = Field(default=None, exclude=True, repr=False)
     novelNodeReceipt: Optional[NovelNodeReceipt] = Field(default=None, exclude=True, repr=False)
+    novelFollowSourceVideo: bool = Field(default=False, exclude=True, repr=False)
     novelImageParts: List[NovelImagePart] = Field(default_factory=list)
 
 class UserRecord(BaseModel):
@@ -831,6 +832,7 @@ class AgentRun(BaseModel):
     transitionDurations: List[float] = Field(default_factory=list)
     scenes: List[AgentRunScene] = Field(default_factory=list)
     finalVideoUrl: Optional[str] = None
+    previewUrl: Optional[str] = None
     error: Optional[str] = None
     idempotencyKey: Optional[str] = None
     folderKey: Optional[str] = None

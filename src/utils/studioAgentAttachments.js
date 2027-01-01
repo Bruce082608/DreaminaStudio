@@ -1,6 +1,5 @@
 // Must match ATTACHMENT_MARKER in backend/routes/studio_agent_routes.py.
 export const ATTACHMENT_MARKER = '〔参考素材〕';
-export const MAX_DIRECTOR_ATTACHMENTS = 9;
 
 export const ATTACHMENT_ACCEPT = [
   'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/avif',

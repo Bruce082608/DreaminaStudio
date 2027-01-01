@@ -98,6 +98,7 @@ def hide_run_faults(payload: dict) -> dict:
 # generated output, on the other hand, does not rule out a later attempt.
 INPUT_CHANGE_KINDS = frozenset({
     "ark_parameter", "minimax_parameter", "novel_parameter", "zexi_parameter", "cli_parameter", "duration_metadata",
+    "video_edit_parameters", "novel_reference_video_total", "novel_reference_video_length",
     "ark_real_person", "input_text_block", "pre_moderation", "ark_input_moderation", "ark_input_copyright",
     "zexi_input_moderation",
     "minimax_moderation", "minimax_identity",
@@ -182,7 +183,7 @@ def _jimeng_feedback(error: Any, reason: str) -> str:
 def public_generation_error(error: Any) -> str:
     reason = extract_reason(error)
     rule = next(((kind, text) for kind, pattern, text in RULES if pattern.search(reason)), None)
-    if rule and (rule[0] in ACCOUNT_FAULT_KINDS or rule[0] == 'submission_uncertain'):
+    if rule and (rule[0] in ACCOUNT_FAULT_KINDS or rule[0] in {'submission_uncertain', 'video_edit_parameters'}):
         return rule[1]
     if feedback := _jimeng_feedback(error, reason):
         return feedback

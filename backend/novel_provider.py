@@ -46,6 +46,7 @@ try:
         novel_model_key,
         task_media_kind,
     )
+    from .generation_errors import failure_kind
     from .jimeng_cli import (
         CliCommunicationError,
         CliProcessCancelled,
@@ -71,6 +72,7 @@ except ImportError:  # pragma: no cover - flat layout fallback
         novel_model_key,
         task_media_kind,
     )
+    from generation_errors import failure_kind
     from jimeng_cli import (
         CliCommunicationError,
         CliProcessCancelled,
@@ -498,6 +500,13 @@ class NovelCommandTimeout(RuntimeError):
     """The local CLI process did not finish in time (nothing is known upstream)."""
 
 
+class NovelVideoEditParametersRequired(ExternalProviderError):
+    """A finished node rejected fixed dimensions and settled without a charge."""
+
+    counts_as_account_failure = False
+    cooldown_account = False
+
+
 # ---------------------------------------------------------------------------
 # Error mapping
 # ---------------------------------------------------------------------------
@@ -756,11 +765,14 @@ def build_node_arguments(
     video_paths: Iterable[Path] = (),
     audio_paths: Iterable[Path] = (),
     image_labels: Iterable[str] = (),
+    source_edit: bool = False,
 ) -> List[str]:
     """``node create`` arguments after ``--project-id`` / ``--key``."""
     images = [Path(path) for path in image_paths]
     videos = [Path(path) for path in video_paths]
     audios = [Path(path) for path in audio_paths]
+    if source_edit and (task_type != "multimodal2video" or not videos):
+        raise ExternalProviderError("视频编辑需要上传待编辑的视频", code="MissingReference")
     media_kind = task_media_kind(task_type)
     arguments = ["--type", media_kind, "--model", novel_model_key(model)]
     alias_count = 0
@@ -787,10 +799,15 @@ def build_node_arguments(
         raise ExternalProviderError("该任务类型不支持参考素材", code="InvalidReferences")
     arguments += ["--prompt", novel_prompt(prompt, alias_count, image_labels if task_type == "multimodal2video" else ())]
     arguments += references
-    if media_kind == "video":
-        arguments += ["--param", f"duration={int(duration or 5)}"]
-    if ratio:
-        arguments += ["--param", f"ratio={ratio}"]
+    if source_edit:
+        # Auto mode can reapply an output duration even if the node stores -1.
+        # Explicit edit mode leaves both fields to the source video.
+        arguments += ["--param", "taskType=edit"]
+    else:
+        if media_kind == "video":
+            arguments += ["--param", f"duration={int(duration or 5)}"]
+        if ratio:
+            arguments += ["--param", f"ratio={ratio}"]
     # Sample models have a fixed 480p output and no resolution parameter.
     if resolution and model not in NOVEL_DRAFT_FINAL_MODELS:
         arguments += ["--param", f"resolution={novel_resolution(resolution, media_kind)}"]
@@ -1105,6 +1122,19 @@ async def wait_for_node(
             )
         if status in FAILED_STATUSES:
             code, message = _item_error(item)
+            credits = item.get("credits")
+            if (
+                media_kind == "video" and not reconciling
+                and status in {"failed", "fail"} and item.get("completed") is True
+                and isinstance(credits, dict)
+                and all(type(value) in (int, float) and value == 0
+                        for value in (credits.get("deducted"), credits.get("preDeducted")))
+                and failure_kind(message) == "video_edit_parameters"
+            ):
+                raise NovelVideoEditParametersRequired(
+                    "视频编辑的比例和时长须跟随原视频",
+                    reason=message, code="VideoEditParametersRequired", submit_id=task_ref, result=envelope.payload,
+                )
             raise classify_rejection(
                 code, message, account_id=context.account_id, task_ref=task_ref,
                 result=envelope.payload, finished=True,
@@ -1184,6 +1214,17 @@ async def _submit_node(
     if code in {"PRECONDITION_FAILED", "GUARD_REJECTED"}:
         # The node already has a generation (running or finished): query it.
         return
+    if (
+        code == "SUBMIT_REJECTED"
+        and receipt is None
+        and envelope.error.get("submitted") is False
+        and failure_kind(envelope.error.get("message")) == "video_edit_parameters"
+    ):
+        raise NovelVideoEditParametersRequired(
+            "视频编辑的比例和时长须跟随原视频",
+            reason=envelope.error["message"], code="VideoEditParametersRequired",
+            submit_id=task_ref, result=envelope.payload,
+        )
     try:
         raise_for_error(envelope, account_id=context.account_id, task_ref=task_ref, submitted=False)
     except ExternalProviderBusy as exc:
@@ -1212,6 +1253,7 @@ async def _run_and_wait(
     timeout_seconds: float,
     fresh: bool = False,
     resubmit_failed: bool = False,
+    source_edit: bool = False,
 ) -> JimengCliResult:
     """Submit the node unless it already has a generation, then wait for it.
 
@@ -1242,6 +1284,8 @@ async def _run_and_wait(
     status = str(item.get("status") or "").lower()
     prepared = getattr(shot, "novelPreparedNode", None) == task_ref
     if prepared and (status in NOT_SUBMITTED_STATUSES or (resubmit_failed and status in FAILED_STATUSES)):
+        if source_edit:
+            await _verify_saved_source_edit(context, task_ref, project_id, key)
         estimate = await _estimate_node(context, project_id, key)
         if estimate is not None:
             logger.info("jimeng-novel node %s official quote: %s credit(s).", key, estimate)
@@ -1261,6 +1305,32 @@ async def _run_and_wait(
     )
 
 
+async def _verify_saved_source_edit(
+    context: NovelAccountContext, task_ref: str, project_id: str, key: str,
+) -> None:
+    """Read the actual canvas configuration before allowing a paid edit."""
+    try:
+        saved = await run_novel(
+            ["node", "get", "--project-id", project_id, "--key", key],
+            env=context.env, cwd=context.cwd,
+        )
+    except (NovelCommandTimeout, OSError) as exc:
+        raise ExternalTaskPending(task_ref, "即梦编辑参数暂未核实，将继续查询原节点") from exc
+    if saved.status != "success" or saved.data.get("key") != key or _conflicting_node(saved, project_id, key):
+        raise ExternalTaskPending(task_ref, "即梦编辑参数暂未核实，将继续查询原节点")
+    config = saved.data.get("config")
+    generation = config.get("generation") if isinstance(config, dict) else None
+    if (
+        not isinstance(generation, dict)
+        or generation.get("taskType") != "edit"
+        or generation.get("duration") not in (None, -1)
+        or generation.get("ratio") not in (None, "", "adaptive")
+    ):
+        raise NovelVideoEditParametersRequired(
+            "即梦画布未正确保存随原视频编辑的参数", code="VideoEditParametersRequired", submit_id=task_ref,
+        )
+
+
 async def _generate_novel_node(
     context: NovelAccountContext,
     key: str,
@@ -1273,6 +1343,7 @@ async def _generate_novel_node(
     before_node_run: Optional[Callable[[str], Awaitable[Any]]],
     on_update: Optional[Callable[[JimengCliTaskUpdate], Awaitable[Any]]],
     timeout_seconds: float,
+    source_edit: bool = False,
 ) -> JimengCliResult:
     task_ref = (getattr(shot, "externalTaskId", None) or "").strip()
     fresh = False
@@ -1308,6 +1379,7 @@ async def _generate_novel_node(
     return await _run_and_wait(
         context, task_ref, media_kind=media_kind, output_dir=output_dir, shot=shot,
         on_update=on_update, before_node_run=before_node_run, timeout_seconds=timeout_seconds, fresh=fresh,
+        source_edit=source_edit,
     )
 
 
@@ -1380,6 +1452,11 @@ async def generate_novel_media(
     legacy_node = decode_task_ref(task_ref) and image_part_number(task_ref) is None
     split_images = media_kind == "image" and generate_num > 1 and not legacy_node
     image_paths = tuple(image_paths)
+    video_paths = tuple(video_paths)
+    # The provider classifies the prompt as reference generation or source
+    # editing. Only its settled edit-parameter rejection switches modes.
+    has_video_reference = task_type == "multimodal2video" and bool(video_paths)
+    follow_source_video = has_video_reference and getattr(shot, "novelFollowSourceVideo", False)
 
     def build_arguments() -> List[str]:
         return build_node_arguments(
@@ -1394,14 +1471,20 @@ async def generate_novel_media(
             video_paths=video_paths,
             audio_paths=audio_paths,
             image_labels=image_labels,
+            source_edit=follow_source_video,
         )
 
     if not split_images:
-        return await _generate_novel_node(
-            context, node_key(run.id, scene.id, attempt), build_arguments, shot=shot, media_kind=media_kind,
-            output_dir=output_dir, on_submit=on_submit, before_node_run=before_node_run,
-            on_update=on_update, timeout_seconds=timeout_seconds,
-        )
+        try:
+            return await _generate_novel_node(
+                context, node_key(run.id, scene.id, attempt), build_arguments, shot=shot, media_kind=media_kind,
+                output_dir=output_dir, on_submit=on_submit, before_node_run=before_node_run,
+                on_update=on_update, timeout_seconds=timeout_seconds,
+                source_edit=follow_source_video,
+            )
+        except NovelVideoEditParametersRequired as exc:
+            exc.retryable = has_video_reference and not follow_source_video
+            raise
 
     batch_dir = image_batch_directory(output_dir)
     deadline = time.monotonic() + timeout_seconds

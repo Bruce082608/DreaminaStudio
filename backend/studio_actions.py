@@ -33,6 +33,8 @@ import logging
 import re
 import secrets
 import sqlite3
+import os
+import traceback
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -122,7 +124,6 @@ STATUS_FAILED = "failed"
 STATUS_DISMISSED = "dismissed"
 STATUS_SUPERSEDED = "superseded"
 
-MAX_PLAN_SHOTS = 10
 MAX_RUNS_PER_ACTION = 20
 MAX_AUTO_RETRIES = 30
 # The model selects a key, never a replacement prompt. These short production
@@ -407,88 +408,18 @@ class ReferenceImageInput(BaseModel, extra="forbid"):
     image_ids: List[str] = Field(default_factory=list, max_length=30, description="可选的已有参考图 id，有图用图生图，否则用文生图")
 
 
-# Each shot is generated on its own, so a prompt that points at another shot
-# leaves the generator without the details. Rejected so the model rewrites it.
-CROSS_SHOT_REFERENCES = (
-    "同上",
-    "如上",
-    "上述",
-    "前述",
-    "如前",
-    "同前",
-    "上一镜",
-    "上个镜头",
-    "上一个镜头",
-    "前一镜",
-    "前一个镜头",
-    "前面的镜头",
-    "之前的镜头",
-    "上一段",
-    "前一段",
-    "上一场景",
-    "上一个场景",
-    "下一镜",
-    "下一个镜头",
-    "其他镜头",
-    "其它镜头",
-    "前面提到",
-    "前文",
-    "与前面",
-    "和前面",
-    "跟前面",
-    "延续上",
-    "承接上",
-    "接上一",
-    "保持一致",
-    "与之前",
-    "和之前",
-    "同一场景",
-    "相同场景",
-    "同样的场景",
-)
-
-
-def cross_shot_reference(prompt: str) -> Optional[str]:
-    compact = "".join(prompt.split())
-    for phrase in CROSS_SHOT_REFERENCES:
-        if phrase in compact:
-            return phrase
-    return None
-
-
-def cross_shot_error(phrase: str) -> str:
-    return (
-        f"提示词里有「{phrase}」，引用了其他镜头。每个镜头单独生成、看不到其他镜头，"
-        "请把人物外观、服装、场景、光线等完整写进这个镜头的提示词，不要依赖其他镜头"
-    )
-
-
 STYLE_SLOT = "{{画风预设}}"
-STYLE_DECLARATION = re.compile(r"(?:画风|画面风格|视觉风格|渲染风格|美术风格)\s*(?:[:：]|采用|使用|设为|改为|为)")
 
 
 def director_prompt(prompt: str, style: str) -> str:
+    """Expand the style placeholder without policing prompt wording."""
     if not style.strip():
-        if prompt.startswith(f"画风：{STYLE_SLOT}\n"):
-            raise HTTPException(status_code=400, detail="当前没有画风预设，请移除占位行并直接描述画面")
+        return prompt.removeprefix(f"画风：{STYLE_SLOT}\n").replace(STYLE_SLOT, "").strip()
+    if STYLE_SLOT in prompt:
+        return prompt.replace(STYLE_SLOT, style)
+    if style in prompt or prompt.lstrip().startswith(("画风：", "画风:")):
         return prompt
-    for header in (f"画风：{STYLE_SLOT}\n", f"画风：{style}\n"):
-        if prompt.startswith(header) and (scene := prompt[len(header):].strip()):
-            if STYLE_DECLARATION.search(scene) or STYLE_SLOT in scene:
-                raise HTTPException(status_code=400, detail="已有画风预设，请删除镜头描述中重复指定的画风")
-            return f"画风：{style}\n{scene}"
-    # An existing complete prompt can already contain the exact style sentence.
-    # Require word boundaries so e.g. a preset of “写实” cannot match “超写实主义”.
-    left = r"(?<!\w)" if style[0].isalnum() else ""
-    right = r"(?!\w)" if style[-1].isalnum() else ""
-    other_content = prompt.replace(f"画风：{style}", "").replace(style, "")
-    if (not STYLE_DECLARATION.search(other_content) and STYLE_SLOT not in other_content
-            and re.search(left + re.escape(style) + right, prompt.strip())):
-        return prompt
-    raise HTTPException(status_code=400, detail=(
-        "画风必须与个人中心预设逐字一致。请用「画风：{{画风预设}}」作为首行，"
-        "换行后只写主体、动作、构图和光线等画面内容，删除自行改写的画风。"
-    ))
+    return f"画风：{style}\n{prompt}"
 
 
 def _new_action_id() -> str:
@@ -570,28 +501,6 @@ def _check_approved_request(shot: Dict[str, Any], request: AgentCreatePayload, *
         shot["approvedSignature"] = _request_signature(AgentCreatePayload(**shot["request"]), shot.get("limitTuning"))
     if _request_signature(request, note) != shot["approvedSignature"]:
         raise HTTPException(409, "参考图、角色顺序、提示词或参数与原方案不符，已阻止提交。请核对原方案。")
-
-
-def check_image_mentions(payload: AgentCreatePayload, *, other_roles: Sequence[str] = ()) -> None:
-    """A role in the script cannot borrow another shot's attachment."""
-    prompt = payload.idea.replace(payload.directorStyle, "") if payload.directorStyle else payload.idea
-    if "@" not in prompt:
-        return
-    slots = agent_service.build_reference_slots(payload.imageIds, payload.imageNames, payload.imageRoles)
-    resolved = agent_service.resolve_reference_mentions(prompt, slots)
-    for match in re.finditer(r"@(?:image_file_|图片?)([0-9]+)(?![a-zA-Z0-9_])", resolved):
-        if len(match[1]) > 2 or not 1 <= int(match[1]) <= len(slots):
-            raise HTTPException(status_code=400, detail=f"{match[0]} 没有对应的参考图，请核对本镜 image_ids 及顺序")
-    # Match against the entire cast, so @主角助理 cannot accidentally bind to
-    # a shorter @主角 in a shot where the assistant's image is missing.
-    bound = {slot["label"] for slot in slots}
-    known = bound | {role for role in other_roles if role and len(role) <= 80}
-    if known - bound:
-        names = "|".join(map(re.escape, sorted(known, key=len, reverse=True)))
-        for match in re.finditer(rf"@(?!image_file_[0-9]+)({names})(?![a-zA-Z0-9_])", prompt):
-            role = match[1]
-            if role not in bound and not re.fullmatch(r"图片?[0-9]+", role):
-                raise HTTPException(status_code=400, detail=f"本镜提到了 @{role}，请在本镜的 image_ids 和 image_roles 绑定对应参考图")
 
 
 def build_shot_payload(shot: PlanShotInput, *, style: str = "") -> AgentCreatePayload:
@@ -700,13 +609,6 @@ def propose_plan(
     """Validate and price a plan; store it as pending. Errors come back per shot."""
     if not shots:
         return {"error": "方案里至少需要一个镜头"}
-    if len(shots) > MAX_PLAN_SHOTS:
-        return {"error": f"一个方案最多 {MAX_PLAN_SHOTS} 个镜头，请拆成多个方案"}
-    if auto_execute and managed_production and (conflicts := studio_quality.preflight(shots, brief)):
-        return {"error": "开拍前自检发现冲突，请主动修正原方案再提交。", "shotErrors": conflicts}
-    max_images = MAX_PLAN_SHOTS + sum(shot.task_type == "frames2video" for shot in shots)
-    if len(reference_images) > max_images:
-        return {"error": f"这个方案最多生成 {max_images} 张参考图"}
     reference_ids = {f"asset:{image.key}": f"ref-{secrets.token_hex(12)}" for image in reference_images}
     if len(reference_ids) != len(reference_images):
         return {"error": "待生成素材的代号不可重复"}
@@ -762,14 +664,9 @@ def propose_plan(
 
     stored_shots: List[Dict[str, Any]] = []
     shot_errors: List[Dict[str, Any]] = []
-    plan_roles = list(dict.fromkeys(role.strip() for shot in shots for role in shot.image_roles))
     for index, shot in enumerate([*image_shots, *shots]):
         is_reference = index < len(image_shots)
         error_location = {"reference": index + 1} if is_reference else {"shot": index - len(image_shots) + 1}
-        phrase = cross_shot_reference(shot.prompt.replace(style, "") if style else shot.prompt)
-        if phrase:
-            shot_errors.append({**error_location, "error": cross_shot_error(phrase)})
-            continue
         try:
             if shot.task_type != "image_upscale":
                 shot = shot.model_copy(update={
@@ -793,7 +690,6 @@ def propose_plan(
                     "image_ids": [reference_ids.get(image_id.strip(), image_id) for image_id in shot.image_ids],
                 })
             payload = build_shot_payload(shot, style=style)
-            check_image_mentions(payload, other_roles=() if is_reference else plan_roles)
             credits = price_shot(
                 payload, user, pending_image_ids=() if is_reference else pending_image_ids,
             )
@@ -842,7 +738,7 @@ def propose_plan(
         conversation_id=conversation_id,
         kind=KIND_PLAN,
         status=STATUS_PENDING,
-        supersede_pending=True,
+        supersede_pending=director_turn is None,
         director_turn=director_turn,
         payload={
             "title": title.strip()[:60] or "视频制作方案",
@@ -1169,7 +1065,7 @@ def _renew_generated_reference(payload: Dict[str, Any], shot: Dict[str, Any]) ->
 
 async def edit_plan_shot(
     action_id: str, index: int, user: UserRecord, edit: ShotEdit, *, director_style: Optional[str] = None,
-    additional_images: Sequence[str] = (), director_turn: Optional[DirectorTurn] = None,
+    director_turn: Optional[DirectorTurn] = None,
 ) -> Dict[str, Any]:
     async with plan_lock(action_id):
         action = _editable_plan(action_id, user)
@@ -1182,21 +1078,12 @@ async def edit_plan_shot(
             raise HTTPException(status_code=409, detail="这张参考图已用于分镜")
         status = action["status"]
         request = dict(shot["request"])
-        if isinstance(edit, DirectorShotEdit) or director_style is not None:
-            if (status in {STATUS_RUNNING, STATUS_PARTIAL} or shot.get("attempt") or shot.get("runId")) and (
-                request.get("imageIds") or shot.get("outcome") == "failed"
-            ):
-                raise HTTPException(409, "已提交的参考图或失败镜头只能按原方案重试，导演不能改稿或换图。可在方案卡片手动编辑。")
         if isinstance(edit, DirectorShotEdit) and (edit.image_ids is not None or edit.image_roles is not None):
             old_ids = request.get("imageIds") or []
             ids = edit.image_ids if edit.image_ids is not None else old_ids
             previous_roles = dict(zip(old_ids, request.get("imageRoles") or []))
             roles = edit.image_roles if edit.image_roles is not None else [previous_roles.get(key, "") for key in ids]
             images = _shot_images(request["taskType"], ids, roles)
-            allowed_ids = old_ids + [key for key in additional_images if key not in old_ids]
-            if (images["imageIds"] != allowed_ids
-                    or images["imageRoles"][:len(old_ids)] != (request.get("imageRoles") or [])):
-                raise HTTPException(409, "不能删除、替换或重排原参考图和角色。草稿只能在原图之后追加用户指定的新图。")
             request.update(images)
         if edit.prompt is not None:
             if director_style is not None:
@@ -1206,8 +1093,6 @@ async def edit_plan_shot(
             if not request["idea"]:
                 raise HTTPException(status_code=400, detail="请输入生成提示词")
             style = request.get("directorStyle") or ""
-            if phrase := cross_shot_reference(request["idea"].replace(style, "") if style else request["idea"]):
-                raise HTTPException(status_code=400, detail=cross_shot_error(phrase))
             if len(request["idea"]) > 5000:
                 raise HTTPException(status_code=400, detail="含画风的提示词不能超过 5000 字，请缩短镜头描述")
         if edit.duration is not None and request.get("taskType") == "multiframe2video":
@@ -1221,9 +1106,6 @@ async def edit_plan_shot(
                 updated_request = AgentCreatePayload(**request)
             except ValidationError as exc:
                 raise HTTPException(status_code=400, detail="请核对本镜的参考图 id、数量和名称") from exc
-            check_image_mentions(updated_request, other_roles=[
-                role for item in _video_shots(payload) for role in item["request"].get("imageRoles", [])
-            ])
             new_price = price_shot(updated_request, user, pending_image_ids=_pending_reference_names(payload))
             if shot.get("runId"):
                 _note_finished_runs(payload, user)
@@ -1261,7 +1143,6 @@ async def edit_plan_shot(
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
             if director_turn:
-                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id)
             if not store.update_studio_action(
@@ -1377,11 +1258,8 @@ async def generate_take(
         # the response can still retrieve it with its original nonce.
         if any(take["nonce"] == nonce for take in takes):
             return action_view(action, user)
-        _check_plan_revision(action, expected_updated_at)
-        if len(takes) >= MAX_SHOT_HISTORY:
-            raise HTTPException(status_code=409, detail="这个镜头的试拍版本已达上限")
-        if any((run := _owned_run(take["runId"], user)) and run.status in ACTIVE_RUN_STATUSES for take in takes):
-            raise HTTPException(status_code=409, detail="这个镜头已有试拍正在处理")
+        if director_turn is None:
+            _check_plan_revision(action, expected_updated_at)
         request = _take_request(payload, shot, kind)
         store = get_state_store()
 
@@ -1389,9 +1267,8 @@ async def generate_take(
             # Link the trial in the same transaction as the debit and run.
             # A concurrent edit, dismissal or cleanup must abort all three.
             if director_turn:
-                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
-                                               action_id=action_id, run_id=run.id)
+                                               action_id=action_id, run_id=run.id, order=True)
             takes.append({"nonce": nonce, "kind": kind, "runId": run.id})
             if not store.update_studio_action(
                 action_id, payload=payload, expected_updated_at=action["updatedAt"], connection=connection,
@@ -1458,7 +1335,6 @@ async def select_take(
                     or not _take_url(current)):
                 raise HTTPException(409, "视频版本已变化，请刷新后重新选择。")
             if director_turn:
-                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id, run_id=run_id)
             if not store.update_studio_action(
@@ -1887,6 +1763,15 @@ def _review_stamp(payload, shots, runs):
     ], sort_keys=True).encode()).hexdigest()
 
 
+MAX_REVIEW_FAILURES = 6
+REVIEW_INCOMPLETE = "画面审阅多次未能完成，已保留成片，请自行查看画面"
+
+
+def _review_closed(review) -> bool:
+    """Reviewing was given up. The clip is delivered as unreviewed, never as passed."""
+    return bool(review and review.get("status") == "unavailable" and not review.get("retryAt"))
+
+
 def _schedule_film(action_id, payload, user):
     videos = _directed_videos(payload)
     if len(videos) < 2 or payload.get("delivered"):
@@ -1903,7 +1788,7 @@ def _schedule_film(action_id, payload, user):
         payload["events"] = [e for e in payload.get("events", []) if e["type"] != EVENT_ALL_SUCCEEDED]
         payload["filmReview"] = film = {"status": "reviewing", "stamp": stamp}
     key = (action_id, "film")
-    if (film["status"] in {"passed", "rejected"} or key in _review_tasks
+    if (film["status"] in {"passed", "rejected"} or _review_closed(film) or key in _review_tasks
             or len(_review_tasks) >= 3 or film.get("retryAt", 0) > time.time()):
         return
     _review_tasks.add(key)
@@ -1911,7 +1796,9 @@ def _schedule_film(action_id, payload, user):
 
 
 def _waiting_review(previous, reason):
-    failures = min(6, (previous or {}).get("checks", 0) + 1)
+    failures = min(MAX_REVIEW_FAILURES, (previous or {}).get("checks", 0) + 1)
+    if failures == MAX_REVIEW_FAILURES:
+        return {"status": "unavailable", "reason": REVIEW_INCOMPLETE, "checks": failures}
     return {"status": "unavailable", "reason": reason, "checks": failures,
             "retryAt": time.time() + min(300, 10 * 2**(failures - 1))}
 
@@ -1934,9 +1821,17 @@ async def _managed_review(action_id, user, index, key):
             return
         stamp = _review_stamp(payload, shots, runs)
         previous = payload.get("filmReview") if film else shots[0].get("quality")
+        if not film and (previous or {}).get("waitingFor") != runs[0].id:
+            previous = None
         gateway = payload["managedQuality"]["gateway"]
         digests = []
         try:
+            if (previous or {}).get("checks", 0) >= MAX_REVIEW_FAILURES:
+                # Plans stuck by an older release end here, without a late verdict that could charge a retake.
+                raise ValueError("review attempts used up")
+            if film and any(_review_closed(s.get("quality")) for s in shots):
+                previous = {"checks": MAX_REVIEW_FAILURES}
+                raise ValueError("a shot was not reviewed")
             if gateway != _conversation_uses_uncensored(action.get("conversationId")):
                 raise ValueError("director provider changed")
             if not app_config.STUDIO_AGENT_IMAGE_INPUT:
@@ -1958,13 +1853,20 @@ async def _managed_review(action_id, user, index, key):
                 return
         except Exception as exc:
             # Review outages never trigger a generation or masquerade as a pass.
-            logger.warning("Director review deferred: %s %s (%s)", action_id, index, type(exc).__name__)
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning("Director review deferred: %s %s (%s at %s:%s)", action_id, index,
+                           type(exc).__name__, os.path.basename(frame.filename), frame.lineno)
             reason = "画面审阅暂不可用或证据不足，后台将自动复核"
             if not app_config.STUDIO_AGENT_IMAGE_INPUT:
                 reason = "导演图片输入未开启，启用后将自动复核"
             elif gateway != _conversation_uses_uncensored(action.get("conversationId")):
                 reason = "审阅通道已切换，请恢复原通道后继续"
             result = _waiting_review(previous, reason)
+            if _review_closed(result):
+                digests = [await _read_review_digest(r) for r in runs]
+                if not all(digests):
+                    # Delivery needs the file itself. Wait for storage to return.
+                    result["retryAt"] = time.time() + 300
         async with plan_lock(action_id):
             current = store.get_studio_action(action_id)
             if not current or current["status"] not in {STATUS_RUNNING, STATUS_PARTIAL}:
@@ -1991,7 +1893,7 @@ async def _managed_review(action_id, user, index, key):
                 shot = selected[0]
                 if not shot.get("reviewPending"):
                     return
-                if result["status"] == "unavailable":
+                if result.get("retryAt"):
                     shot["quality"] = {**result, "waitingFor": actual[0].id}
                 else:
                     shot.update(quality=result, qualityRunId=actual[0].id, qualityRevision=_review_revision(actual[0]),
@@ -2125,7 +2027,7 @@ def _settle_status(payload: Dict[str, Any], pause_reason: Optional[str]) -> str:
             if film.get("status") == "rejected":
                 payload["pauseReason"] = "联审发现已手动采用的镜头存在问题，请核对选定版本。"
                 return STATUS_PARTIAL
-            if film.get("status") != "passed":
+            if film.get("status") != "passed" and not _review_closed(film):
                 return STATUS_RUNNING
         if notifications_enabled(payload) and not payload.get("delivered"):
             if not any(event["type"] == EVENT_ALL_SUCCEEDED for event in payload.get("events", [])):
@@ -2576,9 +2478,9 @@ async def retry_shot(
                 "succeeded": "这个镜头已经生成成功，不需要重试",
                 "cancelled": "这个镜头的任务已被取消或删除，不能自动重试",
             }.get(state, "这个镜头正在生成或等待提交，不需要重试")}
-        if not payload.get("perShotRetries") and batch_has_pending_results(payload):
+        if not director_turn and not payload.get("perShotRetries") and batch_has_pending_results(payload):
             return {"error": "本轮还有镜头等待提交或生成中，请等全部镜头返回结果后统一重试失败镜头"}
-        if _round_retries(shot) >= MAX_AUTO_RETRIES:
+        if not director_turn and _round_retries(shot) >= MAX_AUTO_RETRIES:
             if payload.get("autoExecute"):
                 return {"error": "本轮已达原样重试上限，下一轮由全托管调度器跟进，请勿重复提交。"}
             return {"error": (
@@ -2596,7 +2498,6 @@ async def retry_shot(
         with store.transaction() as connection:
             if director_turn:
                 video_service.current_submission_user(store, user, connection)
-                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(
                     connection, user.id, conversation_id, director_turn, action_id=action_id, retry_shot=shot["index"] + 1,
                 )
@@ -2846,7 +2747,6 @@ async def set_autopilot(
         with store.transaction() as connection:
             video_service.current_submission_user(store, user, connection)
             if director_turn:
-                director_turn.check_target(action_id, action["updatedAt"])
                 store.bind_director_submission(connection, user.id, action["conversationId"], director_turn,
                                                action_id=action_id)
             if not store.update_studio_action(action_id, payload=payload, connection=connection,
@@ -2893,7 +2793,6 @@ def stage_limit_tunings(
             assert_task_submission_allowed(user)
             key, request = _choose_tuning(shot, choices.get(str(number)))
             _check_approved_request(shot, request, tuning=key)
-            check_image_mentions(request)
             price = price_shot(request, user)
             if price > shot.get("approvedCredits", shot["credits"]):
                 raise HTTPException(409, "报价高于原方案，请确认新价格")
@@ -3051,12 +2950,13 @@ def delivery_available(payload: Dict[str, Any], user: UserRecord, connection) ->
                 and not _review_current(shot, current)):
             return False
     videos = _directed_videos(payload)
-    if any(not s.get("preferredRunId") and ((s.get("quality") or {}).get("status") != "passed"
+    if any(not s.get("preferredRunId") and (
+           ((s.get("quality") or {}).get("status") != "passed" and not _review_closed(s.get("quality")))
            or s.get("qualityRunId") != _selected_run_id(s)) for s in videos):
         return False
     if len(videos) > 1:
         film = payload.get("filmReview") or {}
-        return film.get("status") == "passed" and film.get("stamp") == _review_stamp(
+        return (film.get("status") == "passed" or _review_closed(film)) and film.get("stamp") == _review_stamp(
             payload, videos, [versions[s["index"]] for s in videos])
     return True
 
@@ -3078,6 +2978,10 @@ def describe_events(action: Dict[str, Any], events: List[Dict[str, Any]]) -> str
                 retakes = sum(s.get("qualityRetakes", 0) for s in shots)
                 cut = "，整片联审通过" if (payload.get("filmReview") or {}).get("status") == "passed" else ""
                 summary_lines.append(f"- 画面验收通过 {reviewed} 镜，质量重拍 {retakes} 次{cut}。")
+                if unreviewed := sum(_review_closed(s.get("quality")) for s in shots):
+                    summary_lines.append(f"- {unreviewed} 镜未能完成画面审阅，成片已保留，请自行查看画面。")
+                elif _review_closed(payload.get("filmReview")):
+                    summary_lines.append("- 整片联审未能完成，请自行查看镜头之间的衔接。")
                 details.append("只汇报可核对的画面验收结果。人工采用的版本按人工选择说明，不推断声音或未检查的内容。")
             details.append(
                 "请按以下播放顺序交付用户选定的版本，列出镜头标题和内容要点。"
