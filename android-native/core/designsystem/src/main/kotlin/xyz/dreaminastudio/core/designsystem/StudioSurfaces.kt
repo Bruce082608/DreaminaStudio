@@ -626,7 +626,9 @@ fun StudioDrawerHost(
     val colors = DreaminaTheme.colors
     val motion = DreaminaTheme.motion
     val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(if (open) 1f else 0f) }
+    // Kept between closed and open: a quick flick to the left on a closed drawer would carry it
+    // below zero, and a corner size below zero crashes the app.
+    val progress = remember { Animatable(if (open) 1f else 0f).apply { updateBounds(0f, 1f) } }
     val shown by remember { derivedStateOf { progress.value > 0f } }
     val currentOpen by rememberUpdatedState(open)
     LaunchedEffect(open, motion) { progress.animateTo(if (open) 1f else 0f, motion.page(0.0005f)) }
@@ -716,8 +718,8 @@ fun <T : Any> StudioPushHost(
 ) {
     val motion = DreaminaTheme.motion
     val dim = if (DreaminaTheme.colors.isDark) 0.45f else 0.16f
-    val at = remember { Animatable(if (page != null) 1f else 0f) }
-    val pull = remember { Animatable(0f) }
+    val at = remember { Animatable(if (page != null) 1f else 0f).apply { updateBounds(0f, 1f) } }
+    val pull = remember { Animatable(0f).apply { updateBounds(0f, 1f) } }
     var fromRight by remember { mutableStateOf(false) }
     var last by remember { mutableStateOf(page) }
     if (page != null) last = page
