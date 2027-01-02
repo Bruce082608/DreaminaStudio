@@ -160,6 +160,29 @@ class CreateDraftReducerTest {
     }
 
     @Test
+    fun `the site default replaces the built-in one when it arrives, but never a picked model`() {
+        val site = ModelAvailabilityResponse(defaultVideoModel = "seedance2.0_vip")
+        val contract = sampleContract()
+        val both = contract.copy(
+            videoTaskModels = contract.videoTaskModels + ("text2video" to listOf("seedance2.0fast", "seedance2.0_vip")),
+        )
+        val before = sampleContractState(availability = null).copy(contract = both)
+        val opened = CreateDraftReducer.reconcile(
+            CreateUiState(draft = CreationDraft(taskType = AgentTaskType.TEXT2VIDEO.raw), contractState = before),
+        )
+        assertEquals("seedance2.0fast", opened.draft.model)
+
+        val synced = CreateDraftReducer.reconcile(opened.copy(contractState = before.copy(availability = site)))
+        assertEquals("seedance2.0_vip", synced.draft.model)
+
+        val picked = CreateDraftReducer.reconcile(
+            opened.copy(draft = opened.draft.copy(model = "seedance2.0fast"), autoModel = ""),
+        )
+        val pickedSynced = CreateDraftReducer.reconcile(picked.copy(contractState = before.copy(availability = site)))
+        assertEquals("seedance2.0fast", pickedSynced.draft.model)
+    }
+
+    @Test
     fun `comfyui model falls back for non-admin user`() {
         val state = CreateUiState(
             mediaKind = MediaKind.VIDEO,

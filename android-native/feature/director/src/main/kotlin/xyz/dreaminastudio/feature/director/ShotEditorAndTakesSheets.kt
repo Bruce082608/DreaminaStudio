@@ -45,6 +45,7 @@ import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.sheetScroll
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.media.DreaminaVideoPlayer
+import xyz.dreaminastudio.core.media.FullscreenImagePreviewDialog
 import xyz.dreaminastudio.core.model.ServerConfig
 import xyz.dreaminastudio.core.model.ShotEditPayload
 import xyz.dreaminastudio.core.model.StudioPlanShot

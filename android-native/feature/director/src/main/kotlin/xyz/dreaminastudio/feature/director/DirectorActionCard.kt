@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import xyz.dreaminastudio.core.designsystem.BadgeTone
-import xyz.dreaminastudio.core.designsystem.DreaminaGlassIconButton
 import xyz.dreaminastudio.core.designsystem.DreaminaLiveProgressBar
 import xyz.dreaminastudio.core.designsystem.DreaminaSelectablePill
 import xyz.dreaminastudio.core.designsystem.DreaminaShimmerText
@@ -60,12 +58,10 @@ import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
 import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioIcons
-import xyz.dreaminastudio.core.designsystem.StudioMetrics
 import xyz.dreaminastudio.core.designsystem.StudioNote
 import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioPillButton
 import xyz.dreaminastudio.core.designsystem.StudioReveal
-import xyz.dreaminastudio.core.designsystem.StudioStage
 import xyz.dreaminastudio.core.designsystem.StudioSwitch
 import xyz.dreaminastudio.core.designsystem.StudioTap
 import xyz.dreaminastudio.core.designsystem.StudioTurnArrow
@@ -73,8 +69,7 @@ import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioFill
 import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioResize
-import xyz.dreaminastudio.core.media.StagePoster
-import xyz.dreaminastudio.core.media.ZoomableImageViewer
+import xyz.dreaminastudio.core.media.FullscreenImagePreviewDialog
 import xyz.dreaminastudio.core.model.ActionApprovalPayload
 import xyz.dreaminastudio.core.model.CreationContract
 import xyz.dreaminastudio.core.model.CreationEngine
@@ -1000,31 +995,6 @@ private fun CollapsibleSectionHeader(title: String, expanded: Boolean, onToggle:
     ) {
         Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = colors.ink)
         StudioTurnArrow(expanded, Modifier.semantics { contentDescription = if (expanded) "收起" else "展开" })
-    }
-}
-
-@Composable
-internal fun FullscreenImagePreviewDialog(
-    url: String,
-    onDismiss: () -> Unit,
-) {
-    StudioStage(
-        onClosed = onDismiss,
-        chrome = { stage ->
-            DreaminaGlassIconButton(
-                onClick = stage.close,
-                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
-                    .padding(start = StudioMetrics.PageMargin, top = StudioMetrics.TopBarAbove),
-            ) { Icon(StudioIcons.Close, contentDescription = "关闭预览", modifier = Modifier.size(20.dp)) }
-        },
-    ) { stage ->
-        ZoomableImageViewer(
-            url = url,
-            contentDescription = "图片预览",
-            modifier = Modifier.fillMaxSize(),
-            onTap = stage.close,
-            placeholder = stage.poster?.let { small -> { StagePoster(small) } },
-        )
     }
 }
 

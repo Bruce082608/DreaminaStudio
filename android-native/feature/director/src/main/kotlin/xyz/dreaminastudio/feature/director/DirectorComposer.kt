@@ -60,6 +60,7 @@ import xyz.dreaminastudio.core.designsystem.DreaminaBottomSheet
 import xyz.dreaminastudio.core.designsystem.DreaminaTheme
 import xyz.dreaminastudio.core.designsystem.LocalSheetClose
 import xyz.dreaminastudio.core.designsystem.LocalStudioFill
+import xyz.dreaminastudio.core.designsystem.LocalStudioHeroes
 import xyz.dreaminastudio.core.designsystem.StudioComposerFrame
 import xyz.dreaminastudio.core.designsystem.StudioDialog
 import xyz.dreaminastudio.core.designsystem.StudioGroup
@@ -72,8 +73,11 @@ import xyz.dreaminastudio.core.designsystem.StudioMenuItem
 import xyz.dreaminastudio.core.designsystem.StudioPicture
 import xyz.dreaminastudio.core.designsystem.StudioSectionTitle
 import xyz.dreaminastudio.core.designsystem.StudioStepSlider
+import xyz.dreaminastudio.core.designsystem.rememberHeroSpot
 import xyz.dreaminastudio.core.designsystem.sheetScroll
+import xyz.dreaminastudio.core.designsystem.studioHeroSpot
 import xyz.dreaminastudio.core.designsystem.studioItem
+import xyz.dreaminastudio.core.media.FullscreenImagePreviewDialog
 import xyz.dreaminastudio.core.model.DirectorClarificationQuestion
 import xyz.dreaminastudio.core.model.DirectorContextUsage
 import xyz.dreaminastudio.core.model.DirectorExecutionMode
@@ -417,7 +421,7 @@ private fun ExecutionModeSheet(
         val close = LocalSheetClose.current
         StudioGroup {
             row(
-                "先确认", subtitle = "每次生成前，先给你看方案和积分", selected = mode == DirectorExecutionMode.CONFIRM,
+                "先确认", selected = mode == DirectorExecutionMode.CONFIRM,
                 enabled = enabled,
                 onClick = {
                     onSelect(DirectorExecutionMode.CONFIRM)
@@ -425,7 +429,7 @@ private fun ExecutionModeSheet(
                 },
             )
             row(
-                "全托管", subtitle = "直接生成并自动扣积分，重试不限次", selected = mode == DirectorExecutionMode.AUTO,
+                "全托管", selected = mode == DirectorExecutionMode.AUTO,
                 enabled = enabled,
                 onClick = { if (mode == DirectorExecutionMode.AUTO) close() else asking = true },
             )
@@ -447,7 +451,7 @@ private fun ExecutionModeSheet(
                 "切换对话后本机恢复确认模式。改回确认不会停止已开始的任务或重试。",
             onDismissRequest = { asking = false },
             dismissText = "保持确认",
-            confirmText = "允许自动扣积分",
+            confirmText = "开启全托管",
             onConfirm = {
                 asking = false
                 onSelect(DirectorExecutionMode.AUTO)
@@ -495,6 +499,11 @@ private fun ComposerAttachmentTile(
     val colors = DreaminaTheme.colors
     val motion = DreaminaTheme.motion
     val hasError = !item.error.isNullOrBlank()
+    val picture = item.localUriString?.takeIf { item.mediaType == "image" && it.isNotBlank() }
+    val heroes = LocalStudioHeroes.current
+    val spot = rememberHeroSpot(item.localKey)
+    var previewing by remember(item.localKey) { mutableStateOf(false) }
+    if (previewing && picture != null) FullscreenImagePreviewDialog(picture, onDismiss = { previewing = false })
 
     Box(modifier = modifier.size(width = 70.dp, height = 74.dp)) {
         Surface(
@@ -506,9 +515,14 @@ private fun ComposerAttachmentTile(
             border = if (hasError) BorderStroke(1.dp, colors.danger) else null,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                if (item.mediaType == "image" && !item.localUriString.isNullOrBlank()) {
+                if (picture != null) {
                     StudioPicture(
-                        remember(item.localUriString) { Uri.parse(item.localUriString) }, item.name, Modifier.fillMaxSize(), shimmer = false,
+                        remember(picture) { Uri.parse(picture) }, item.name,
+                        Modifier.fillMaxSize().studioHeroSpot(spot).clickable(onClickLabel = "预览") {
+                            heroes.leave(spot, picture)
+                            previewing = true
+                        },
+                        shimmer = false,
                     )
                 } else {
                     Column(

@@ -40,18 +40,6 @@ object CreateDraftReducer {
         MediaKind.IMAGE -> IMAGE_TASKS
     }
 
-    fun taskShortDescription(taskType: String): String = when (taskType) {
-        AgentTaskType.TEXT2VIDEO.raw -> "文字描述生成动态视频"
-        AgentTaskType.IMAGE2VIDEO.raw -> "单图驱动镜头与动态演绎"
-        AgentTaskType.MULTIMODAL2VIDEO.raw -> "图片、视频、音频 @ 引用融合"
-        AgentTaskType.FRAMES2VIDEO.raw -> "锁定首帧与尾帧精准过渡"
-        AgentTaskType.MULTIFRAME2VIDEO.raw -> "2-20 张关键帧串联叙事"
-        AgentTaskType.TEXT2IMAGE.raw -> "文字直出高清质感图像"
-        AgentTaskType.IMAGE2IMAGE.raw -> "多图风格融合与重绘参考"
-        AgentTaskType.IMAGE_UPSCALE.raw -> "无损超分放大至 2K / 4K / 8K"
-        else -> ""
-    }
-
     fun reconcile(state: CreateUiState): CreateUiState {
         val contract = state.contractState.contract
         val availability = state.contractState.availability
@@ -64,10 +52,13 @@ object CreateDraftReducer {
             allowedTasks.first().raw
         }
 
+        // A model the app filled in follows the site's default, which arrives after the first
+        // screen is drawn. Only a model the user picked stays put.
+        val chosenModel = state.draft.model.takeIf { it != state.autoModel }.orEmpty()
         val resolvedModel = resolveModel(
             contract = contract,
             taskType = taskType,
-            currentModel = state.draft.model,
+            currentModel = chosenModel,
             availability = availability,
             isAdmin = state.isAdmin,
         )
@@ -210,6 +201,7 @@ object CreateDraftReducer {
 
         val reconciled = state.copy(
             draft = reconciledDraft,
+            autoModel = if (reconciledDraft.model == chosenModel) "" else reconciledDraft.model,
             imageRefs = finalImages,
             videoRefs = trimmedVideos,
             audioRefs = trimmedAudios,
@@ -528,6 +520,7 @@ object CreateDraftReducer {
         val nextState = state.copy(
             mediaKind = targetKind,
             draft = nextDraft,
+            autoModel = "",
             imageRefs = restoredImages,
             videoRefs = restoredVideos,
             audioRefs = restoredAudios,
@@ -655,6 +648,7 @@ object CreateDraftReducer {
         val nextState = state.copy(
             mediaKind = targetKind,
             draft = nextDraft,
+            autoModel = "",
             imageRefs = imageRefs,
             videoRefs = videoRefs,
             audioRefs = audioRefs,

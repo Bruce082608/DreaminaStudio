@@ -117,7 +117,7 @@ private fun StepSection(title: String, note: String, content: @Composable () -> 
     content()
 }
 
-/** 文生视频, 图生视频 and the rest, each with one line on what it does. */
+/** 文生视频, 图生视频 and the rest. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModePickerSheet(
@@ -132,7 +132,6 @@ fun ModePickerSheet(
             CreateDraftReducer.tasksForMediaKind(mediaKind).forEach { task ->
                 row(
                     title = task.label,
-                    subtitle = CreateDraftReducer.taskShortDescription(task.raw),
                     selected = task.raw == selected,
                     onClick = {
                         onSelect(task.raw)

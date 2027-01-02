@@ -81,8 +81,8 @@ import xyz.dreaminastudio.feature.tasks.TasksScreen
 import xyz.dreaminastudio.feature.tasks.TasksViewModel
 
 private enum class MainTab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
-    CREATE("创作", StudioIcons.Palette, StudioIcons.CreateFilled),
     TASKS("任务", StudioIcons.Tabs, StudioIcons.TasksFilled),
+    CREATE("创作", StudioIcons.Palette, StudioIcons.CreateFilled),
     DIRECTOR("AI 导演", StudioIcons.MovieCreation, StudioIcons.DirectorFilled),
     ASSETS("资产库", StudioIcons.Image, StudioIcons.AssetsFilled),
 }
@@ -347,6 +347,7 @@ fun MainShellScreen(
                                             selectedIcon = tab.selectedIcon,
                                             dot = tab == MainTab.DIRECTOR && directorActive,
                                             badge = if (tab == MainTab.TASKS) inFlightCount else 0,
+                                            main = tab == MainTab.CREATE || tab == MainTab.DIRECTOR,
                                         )
                                     },
                                     selected = selectedTab.ordinal,
